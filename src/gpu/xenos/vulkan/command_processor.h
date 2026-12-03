@@ -142,6 +142,9 @@ class VulkanCommandProcessor : public CommandProcessor {
                           std::vector<u32>& spirv_out, std::string& error_out) const;
 
   /** Returns the deferred drawing command list for the open submission. */
+  // Called after shared memory uploads pages from guest memory (see the .cpp).
+  void RestoreDeferredMemexportAfterUpload(
+      const std::vector<std::pair<u32, u32>>& upload_page_ranges, u32 page_size_log2);
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
     REX_ASSERT(submission_open_);
     return deferred_command_buffer_;
@@ -451,6 +454,33 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+  // Copies the current guest contents of memexport_ranges_ (concatenated) into snapshot.
+  void CaptureMemexportSnapshot(std::vector<u8>& snapshot, u32 total_size);
+  // Writes to guest memory only the dwords where the readback differs from the snapshot
+  // taken when the draw was issued, so CPU writes made in the meantime to the parts of a
+  // (possibly very large) declared stream that the shader didn't touch are kept.
+  void ApplyMemexportReadback(const u8* readback_bytes, const std::vector<u8>& snapshot,
+                              const std::vector<draw_state::MemExportRange>& ranges);
+  // Asynchronous readback: records the copy and applies it to guest memory once the submission
+  // has completed (checked whenever fences are polled), without stalling the GPU per draw.
+  bool IssueDrawMemexportReadbackDeferred(u32 total_size);
+  void ProcessDeferredMemexportReadbacks();
+  void DestroyDeferredMemexportReadbacks();
+  struct DeferredMemexportBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapping = nullptr;
+    u32 size = 0;
+  };
+  struct DeferredMemexportReadback {
+    u64 submission = 0;
+    DeferredMemexportBuffer buffer;
+    std::vector<draw_state::MemExportRange> ranges;
+    std::vector<u8> snapshot;
+  };
+  std::deque<DeferredMemexportReadback> deferred_memexport_readbacks_;
+  std::vector<DeferredMemexportBuffer> deferred_memexport_free_buffers_;
+  bool processing_deferred_memexport_ = false;
 
   void SplitPendingBarrier();
 
@@ -471,6 +501,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 written_size[2] = {0, 0};
     u32 current_index = 0;
     u64 last_used_frame = 0;
+    // Guest contents of the memexport ranges when each slot's copy was issued.
+    std::vector<u8> snapshots[2];
   };
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
   struct ResolveDownscaleConstants {
@@ -798,6 +830,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   SPIRVShaderTranslator::SystemConstants system_constants_;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
+  std::vector<u8> memexport_snapshot_;
 };
 
 }  // namespace rex::gpu::vulkan

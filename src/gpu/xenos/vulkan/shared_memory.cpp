@@ -320,6 +320,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                                    upload_regions_.data());
     upload_regions_.clear();
   }
+  command_processor_.RestoreDeferredMemexportAfterUpload(upload_page_ranges, GetPageSizeLog2());
   return successful;
 }
 

@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 #include <rex/assert.h>
@@ -17,6 +18,7 @@
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -392,6 +394,140 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
       ranges_out.emplace_back(static_cast<u32>(stream.base_address), stream_size_bytes);
     }
   }
+}
+
+namespace {
+
+// Collects the byte extent written by memexport (eA followed by eM0-eM4) while interpreting.
+class MemExportExtentSink : public ShaderInterpreter::ExportSink {
+ public:
+  void Export(xenos::ucode::ExportRegister export_register, const f32* value,
+              u32 value_mask) override {
+    if (export_register == xenos::ucode::ExportRegister::kExportAddress) {
+      for (u32 i = 0; i < 4; ++i) {
+        address_[i] = std::bit_cast<u32>(value[i]);
+      }
+      return;
+    }
+    u32 element = static_cast<u32>(export_register) -
+                  static_cast<u32>(xenos::ucode::ExportRegister::kExportData0);
+    if (element >= xenos::ucode::kMaxMemExportElementCount || !value_mask) {
+      return;
+    }
+    // Same validation and addressing as the shader translators.
+    if ((address_[0] >> 30) != 0x1 || (address_[1] >> 23) != 0x96 ||
+        (address_[2] >> 23) != 0x96 || (address_[3] >> 23) != 0x96) {
+      return;
+    }
+    const u32 index = (address_[1] & 0x7FFFFF) + element;
+    if (index >= (address_[3] & 0x7FFFFF)) {
+      return;
+    }
+    const auto format = static_cast<xenos::TextureFormat>((address_[2] >> 8) & 0x3F);
+    const u32 element_bytes = std::max(xenos::FormatInfo::Get(format)->bits_per_pixel >> 3, 1u);
+    const u32 start = (address_[0] << 2) + index * element_bytes;
+    extent_start = std::min(extent_start, start);
+    extent_end = std::max(extent_end, start + element_bytes);
+  }
+
+  u32 extent_start = UINT32_MAX;
+  u32 extent_end = 0;
+
+ private:
+  u32 address_[4] = {};
+};
+
+}  // namespace
+
+bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs, IPhysicalMemory& memory,
+                                 const Shader& vertex_shader, std::vector<MemExportRange>& ranges) {
+  // Walking more vertices than this costs more than the readback it saves.
+  constexpr u32 kMaxVertices = 1u << 18;
+  if (ranges.empty() || !ShaderInterpreter::CanInterpretShader(vertex_shader)) {
+    return false;
+  }
+  auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  if (!vgt_draw_initiator.num_indices || vgt_draw_initiator.num_indices > kMaxVertices ||
+      (vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA &&
+       vgt_draw_initiator.source_select != xenos::SourceSelect::kAutoIndex)) {
+    return false;
+  }
+  if (xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
+      regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
+          xenos::VGTOutputPath::kTessellationEnable) {
+    return false;
+  }
+
+  // Index fetching as in DrawExtentEstimator::EstimateVertexMaxY.
+  auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
+  const u16* index_buffer_16 = nullptr;
+  const u32* index_buffer_32 = nullptr;
+  xenos::Endian index_endian = vgt_dma_size.swap_mode;
+  if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
+    u32 index_buffer_base = regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)];
+    if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16) {
+      if (index_endian == xenos::Endian::k8in32) {
+        index_endian = xenos::Endian::k8in16;
+      } else if (index_endian == xenos::Endian::k16in32) {
+        index_endian = xenos::Endian::kNone;
+      }
+      index_buffer_16 = GetPhysicalToEndForRead<u16>(memory, index_buffer_base & ~u32(1));
+      if (!index_buffer_16) {
+        return false;
+      }
+    } else {
+      index_buffer_32 = GetPhysicalToEndForRead<u32>(memory, index_buffer_base & ~u32(3));
+      if (!index_buffer_32) {
+        return false;
+      }
+    }
+  }
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  u32 reset_index = regs.Get<xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx;
+  u32 index_offset = regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset;
+  u32 min_index = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
+  u32 max_index = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
+
+  ShaderInterpreter interpreter(regs, memory);
+  interpreter.SetShader(vertex_shader);
+  MemExportExtentSink sink;
+  interpreter.SetExportSink(&sink);
+  for (u32 i = 0; i < vgt_draw_initiator.num_indices; ++i) {
+    u32 vertex_index = i;
+    if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
+      vertex_index = 0;
+      if (i < vgt_dma_size.num_words) {
+        vertex_index = index_buffer_16 ? u32(index_buffer_16[i]) : index_buffer_32[i];
+        vertex_index = xenos::GPUSwap(vertex_index, index_endian) & 0xFFFFFF;
+      }
+      if (pa_su_sc_mode_cntl.multi_prim_ib_ena && vertex_index == reset_index) {
+        continue;
+      }
+    }
+    vertex_index =
+        std::min(max_index, std::max(min_index, (vertex_index + index_offset) & 0xFFFFFF));
+    std::fill_n(interpreter.GetTempRegisters(), 4 * 4, 0.0f);
+    interpreter.GetTempRegisters()[0] = static_cast<f32>(vertex_index);
+    interpreter.Execute();
+  }
+  interpreter.SetExportSink(nullptr);
+
+  // Keep the declared ranges as the bound: never widen, and drop streams nothing was written to.
+  std::vector<MemExportRange> narrowed;
+  if (sink.extent_start < sink.extent_end) {
+    const u32 written_start = sink.extent_start & ~u32(3);
+    const u32 written_end = (sink.extent_end + 3) & ~u32(3);
+    for (const MemExportRange& range : ranges) {
+      const u32 range_start = range.base_address_dwords << 2;
+      const u32 start = std::max(range_start, written_start);
+      const u32 end = std::min(range_start + range.size_bytes, written_end);
+      if (start < end) {
+        narrowed.emplace_back(start >> 2, end - start);
+      }
+    }
+  }
+  ranges = std::move(narrowed);
+  return true;
 }
 
 xenos::CopySampleSelect SanitizeCopySampleSelect(xenos::CopySampleSelect copy_sample_select,
