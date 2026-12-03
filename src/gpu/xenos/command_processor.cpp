@@ -322,7 +322,15 @@ bool CommandProcessor::SetupContext() {
 void CommandProcessor::ShutdownContext() {}
 
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
-  CallInThreadNoWait([this, ptr, size_log2]() {
+  // A title can shut its D3D device down and initialize a new ring buffer (e.g. a loader
+  // DLL with its own device, then the game DLL). The write pointer from the old ring is
+  // stale for the new one: with read reset to 0 it would make the CP execute
+  // uninitialized memory as packets. Reset it too, unless the title already wrote a
+  // new write pointer before this runs on the CP thread.
+  const u32 stale_write_ptr = write_ptr_index_.load();
+  CallInThreadNoWait([this, ptr, size_log2, stale_write_ptr]() {
+    u32 expected = stale_write_ptr;
+    write_ptr_index_.compare_exchange_strong(expected, 0);
     read_ptr_index_ = 0;
     primary_buffer_ptr_ = ptr;
     primary_buffer_size_ = static_cast<u32>(1) << (size_log2 + 3);

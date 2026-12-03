@@ -1,3 +1,6 @@
+#include <format>
+#include <cstdlib>
+#include <filesystem>
 /**
  ******************************************************************************
  * Xenia : Xbox 360 Emulator Research Project                                 *
@@ -1791,6 +1794,7 @@ void VulkanCommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
+  DestroyDeferredMemexportReadbacks();
 
   resolve_downscale_buffer_size_ = 0;
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
@@ -3408,6 +3412,65 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// LOCAL DEBUG TOOL (not for upstream): one-frame draw log and draw skipping, driven by env vars.
+//   REX_FRAMELOG_TRIGGER=<path>  when <path> exists, log every draw/resolve of the next frame
+//                                (warn level, "FRAMELOG") and delete <path>.
+//   REX_SKIP_PS=<hex,hex,...>    skip draws whose pixel shader ucode hash is listed.
+//   REX_SKIP_VS=<hex,hex,...>    same for vertex shaders.
+namespace {
+struct DebugDrawTool {
+  std::string trigger_path;
+  std::vector<u64> skip_ps, skip_vs;
+  u64 logging_frame = UINT64_MAX;
+  u64 last_checked_frame = UINT64_MAX;
+  u32 event_index = 0;
+  DebugDrawTool() {
+    if (const char* t = std::getenv("REX_FRAMELOG_TRIGGER")) trigger_path = t;
+    auto parse = [](const char* env, std::vector<u64>& out) {
+      if (const char* v = std::getenv(env)) {
+        std::string list(v);
+        size_t pos = 0;
+        while (pos < list.size()) {
+          size_t comma = list.find(',', pos);
+          std::string item = list.substr(pos, comma == std::string::npos ? std::string::npos
+                                                                         : comma - pos);
+          if (!item.empty()) out.push_back(std::strtoull(item.c_str(), nullptr, 16));
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+      }
+    };
+    parse("REX_SKIP_PS", skip_ps);
+    parse("REX_SKIP_VS", skip_vs);
+  }
+  // Returns true while the current frame is being logged.
+  bool Logging(u64 frame) {
+    if (frame != last_checked_frame) {
+      last_checked_frame = frame;
+      if (logging_frame != UINT64_MAX && frame != logging_frame) {
+        REXGPU_WARN("FRAMELOG end frame {}", logging_frame);
+        logging_frame = UINT64_MAX;
+      }
+      if (logging_frame == UINT64_MAX && !trigger_path.empty() &&
+          std::filesystem::exists(trigger_path)) {
+        std::error_code ec;
+        std::filesystem::remove(trigger_path, ec);
+        logging_frame = frame;
+        event_index = 0;
+        REXGPU_WARN("FRAMELOG begin frame {}", frame);
+      }
+    }
+    return logging_frame == frame;
+  }
+};
+DebugDrawTool& GetDebugDrawTool() {
+  static DebugDrawTool tool;
+  return tool;
+}
+}  // namespace
+
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -3456,6 +3519,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   "vertexPipelineStoresAndAtomics support");
     }
     draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
+    // LOCAL DEBUG: report how memexport ranges get narrowed.
+    const bool narrowed = draw_state::NarrowVertexMemExportRanges(regs, physical_memory_,
+                                                                  *vertex_shader, memexport_ranges_);
+    if (std::getenv("REX_LOG_MEMEXPORT")) {
+      u32 total = 0;
+      for (const auto& r : memexport_ranges_) total += r.size_bytes;
+      REXGPU_WARN("MEMEXPORT vs {:016X} narrowed {} ranges {} first {:08X} bytes {} n {}",
+                  vertex_shader->GetUcodeDataHash(), narrowed, memexport_ranges_.size(),
+                  memexport_ranges_.empty() ? 0u : memexport_ranges_[0].base_address_dwords << 2,
+                  total, regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().num_indices);
+    }
   }
 
   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
@@ -3483,6 +3557,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
   bool memexport_used_pixel = pixel_shader && (pixel_shader->GetMemExportEMWritten() != 0);
+  if (memexport_used_pixel && std::getenv("REX_LOG_MEMEXPORT")) {
+    REXGPU_WARN("MEMEXPORT pixel shader {:016X}", pixel_shader->GetUcodeDataHash());
+  }
   if (is_rasterization_done &&
       !draw_state::IsRasterizationDone(regs, primitive_polygonal, memexport_used_pixel)) {
     is_rasterization_done = false;
@@ -3502,6 +3579,104 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
   xenos::reg::RB_DEPTHCONTROL normalized_depth_control =
       draw_state::GetNormalizedDepthControl(regs);
+
+  {
+    // LOCAL DEBUG TOOL, see DebugDrawTool.
+    DebugDrawTool& tool = GetDebugDrawTool();
+    const u64 vs_hash = vertex_shader->GetUcodeDataHash();
+    const u64 ps_hash = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0;
+    const bool skip =
+        std::find(tool.skip_vs.begin(), tool.skip_vs.end(), vs_hash) != tool.skip_vs.end() ||
+        (ps_hash &&
+         std::find(tool.skip_ps.begin(), tool.skip_ps.end(), ps_hash) != tool.skip_ps.end());
+    if (tool.Logging(frame_current_)) {
+      auto surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
+      auto color_mask = regs.Get<xenos::reg::RB_COLOR_MASK>();
+      std::string rts;
+      for (u32 i = 0; i < 4; ++i) {
+        if (!((color_mask.value >> (i * 4)) & 0xF) || !pixel_shader) continue;
+        auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
+        rts += std::format(" rt{}=b{}:{}", i, static_cast<u32>(ci.color_base),
+                           xenos::GetColorRenderTargetFormatName(ci.color_format));
+      }
+      auto depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
+      std::string depth = (normalized_depth_control.z_enable || normalized_depth_control.stencil_enable)
+                              ? std::format(" z=b{}{}{}", static_cast<u32>(depth_info.depth_base),
+                                            normalized_depth_control.z_write_enable ? "w" : "",
+                                            normalized_depth_control.stencil_enable ? "s" : "")
+                              : std::string();
+      std::string texs;
+      if (pixel_shader) {
+        for (const auto& binding : pixel_shader->GetTextureBindings()) {
+          xenos::TextureFetch tf = regs.GetTextureFetch(binding.fetch_constant);
+          u32 w = 0, h = 0;
+          if (tf.dimension == xenos::DataDimension::k3D) {
+            w = tf.size_3d.width + 1; h = tf.size_3d.height + 1;
+          } else if (tf.dimension != xenos::DataDimension::k1D) {
+            w = tf.size_2d.width + 1; h = tf.size_2d.height + 1;
+          } else {
+            w = tf.size_1d.width + 1; h = 1;
+          }
+          if (const char* dump_hash = std::getenv("REX_LOG_PSCONST");
+              dump_hash && std::strtoull(dump_hash, nullptr, 16) == ps_hash) {
+            // Raw guest bytes of the base level (generously sized) for offline decoding.
+            const u32 addr = static_cast<u32>(tf.base_address) << 12;
+            const u32 len = std::max<u32>(w, 32) * std::max<u32>(h, 32) * 8 *
+                            (tf.dimension == xenos::DataDimension::k3D ? (tf.size_3d.depth + 1) : 1);
+            if (const u8* src = GetPhysicalForRead(physical_memory_, addr, len)) {
+              std::string path = std::format("/tmp/claude-1000/s/544508971366/scratchpad/tex_{:08X}_{}_{}x{}{}.bin", addr,
+                                             static_cast<u32>(tf.format), w, h, tf.tiled ? "T" : "");
+              if (FILE* f = std::fopen(path.c_str(), "wb")) { std::fwrite(src, 1, len, f); std::fclose(f); }
+            }
+            if (const u32 mip_addr = static_cast<u32>(tf.mip_address) << 12) {
+              const u32 mip_len = len;
+              if (const u8* msrc = GetPhysicalForRead(physical_memory_, mip_addr, mip_len)) {
+                std::string mpath = std::format("/tmp/claude-1000/s/544508971366/scratchpad/tex_{:08X}_mips_{:08X}.bin", addr, mip_addr);
+                if (FILE* f = std::fopen(mpath.c_str(), "wb")) { std::fwrite(msrc, 1, mip_len, f); std::fclose(f); }
+              }
+            }
+          }
+          if (const char* dump_hash = std::getenv("REX_LOG_PSCONST");
+              dump_hash && std::strtoull(dump_hash, nullptr, 16) == ps_hash) {
+            texs += std::format(" [pitch {} mips {}-{} mipaddr {:08X} packed {} endian {} swz {:03X} sign {}{}{}{}]",
+                                static_cast<u32>(tf.pitch) << 5, static_cast<u32>(tf.mip_min_level),
+                                static_cast<u32>(tf.mip_max_level),
+                                static_cast<u32>(tf.mip_address) << 12, static_cast<u32>(tf.packed_mips),
+                                static_cast<u32>(tf.endianness), static_cast<u32>(tf.swizzle),
+                                static_cast<u32>(tf.sign_x), static_cast<u32>(tf.sign_y),
+                                static_cast<u32>(tf.sign_z), static_cast<u32>(tf.sign_w));
+          }
+          texs += std::format(" t{}={:08X}:{}:{}x{}{}{}", binding.fetch_constant,
+                              static_cast<u32>(tf.base_address) << 12,
+                              xenos::FormatInfo::Get(tf.format)->name, w, h,
+                              tf.tiled ? "T" : "", tf.dimension == xenos::DataDimension::k3D ? ":3D"
+                                                    : tf.dimension == xenos::DataDimension::kCube ? ":cube" : "");
+        }
+      }
+      if (pixel_shader && regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().param_gen) {
+        texs += std::format(" pgen=r{}",
+                            static_cast<u32>(regs.Get<xenos::reg::SQ_CONTEXT_MISC>().param_gen_pos));
+      }
+      if (pixel_shader && std::getenv("REX_LOG_PSCONST") &&
+          std::strtoull(std::getenv("REX_LOG_PSCONST"), nullptr, 16) == ps_hash) {
+        const u32 base = regs.Get<xenos::reg::SQ_PS_CONST>().base;
+        for (u32 c : {100u, 101u, 103u, 104u, 253u, 254u, 255u}) {
+          const u32 r = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + ((base + c) & 511) * 4;
+          f32 v[4];
+          std::memcpy(v, &regs.values[r], sizeof(v));
+          texs += std::format(" c{}=({:g},{:g},{:g},{:g})", c, v[0], v[1], v[2], v[3]);
+        }
+      }
+      REXGPU_WARN("FRAMELOG {:4} draw vs {:016X} ps {:016X} prim {} n {} pitch {} msaa {}{}{}{}{}",
+                  tool.event_index++, vs_hash, ps_hash, static_cast<u32>(prim_type), index_count,
+                  static_cast<u32>(surface_info.surface_pitch),
+                  static_cast<u32>(surface_info.msaa_samples), rts, depth, texs,
+                  skip ? " SKIPPED" : "");
+    }
+    if (skip) {
+      return true;
+    }
+  }
 
   u32 ps_param_gen_pos = UINT32_MAX;
   u32 interpolator_mask = pixel_shader
@@ -3904,7 +4079,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
     if (memexport_total_size) {
       if (GetXenosSettings().readback_memexport_fast.Get()) {
-        IssueDrawMemexportReadbackFastPath(memexport_total_size);
+        IssueDrawMemexportReadbackDeferred(memexport_total_size);
       } else {
         IssueDrawMemexportReadbackFullPath(memexport_total_size);
       }
@@ -3912,6 +4087,60 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   return true;
+}
+
+void VulkanCommandProcessor::CaptureMemexportSnapshot(std::vector<u8>& snapshot, u32 total_size) {
+  snapshot.resize(total_size);
+  u8* snapshot_bytes = snapshot.data();
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    if (const u8* source = GetPhysicalForRead(physical_memory_,
+                                              memexport_range.base_address_dwords << 2,
+                                              memexport_range.size_bytes)) {
+      std::memcpy(snapshot_bytes, source, memexport_range.size_bytes);
+    } else {
+      std::memset(snapshot_bytes, 0, memexport_range.size_bytes);
+    }
+    snapshot_bytes += memexport_range.size_bytes;
+  }
+}
+
+void VulkanCommandProcessor::ApplyMemexportReadback(
+    const u8* readback_bytes, const std::vector<u8>& snapshot,
+    const std::vector<draw_state::MemExportRange>& ranges) {
+  // Compare in blocks first: shaders usually write a small part of the declared stream.
+  constexpr u32 kBlockSize = 256;
+  const u8* snapshot_bytes = snapshot.data();
+  const u8* snapshot_end = snapshot.data() + snapshot.size();
+  for (const draw_state::MemExportRange& memexport_range : ranges) {
+    const u32 size = memexport_range.size_bytes;
+    if (snapshot_bytes + size > snapshot_end) {
+      // The snapshot doesn't match this layout (fast path slot reused with other ranges).
+      break;
+    }
+    u8* destination = GetPhysicalForWrite(physical_memory_,
+                                          memexport_range.base_address_dwords << 2, size);
+    if (destination) {
+      for (u32 block = 0; block < size; block += kBlockSize) {
+        const u32 block_size = std::min(kBlockSize, size - block);
+        if (std::memcmp(readback_bytes + block, snapshot_bytes + block, block_size) == 0) {
+          continue;
+        }
+        for (u32 offset = block; offset + 4 <= block + block_size; offset += 4) {
+          u32 exported, before, current;
+          std::memcpy(&exported, readback_bytes + offset, 4);
+          std::memcpy(&before, snapshot_bytes + offset, 4);
+          std::memcpy(&current, destination + offset, 4);
+          // Only where the GPU changed the dword and the CPU hasn't since the snapshot
+          // (readbacks may be applied a frame late, after the CPU reused the memory).
+          if (exported != before && current == before) {
+            std::memcpy(destination + offset, &exported, 4);
+          }
+        }
+      }
+    }
+    readback_bytes += size;
+    snapshot_bytes += size;
+  }
 }
 
 bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
@@ -3934,6 +4163,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
     REXGPU_FAIL(true, "Failed to create a Vulkan memexport readback buffer");
   }
 
+  CaptureMemexportSnapshot(memexport_snapshot_, total_size);
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   SubmitBarriers(true);
 
@@ -3980,19 +4210,158 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
   }
 
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback_mapping);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  ApplyMemexportReadback(reinterpret_cast<const u8*>(readback_mapping), memexport_snapshot_,
+                         memexport_ranges_);
   dfn.vkUnmapMemory(device, readback_memory);
   dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
   dfn.vkFreeMemory(device, readback_memory, nullptr);
   return true;
+}
+
+bool VulkanCommandProcessor::IssueDrawMemexportReadbackDeferred(u32 total_size) {
+  if (!total_size || memexport_ranges_.empty()) {
+    return true;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+
+  DeferredMemexportReadback entry;
+  // Reuse the smallest free buffer that fits; sizes are rounded to powers of two (min 64 KB).
+  const u32 buffer_size = std::max<u32>(std::bit_ceil(total_size), 64 * 1024);
+  auto best = deferred_memexport_free_buffers_.end();
+  for (auto it = deferred_memexport_free_buffers_.begin();
+       it != deferred_memexport_free_buffers_.end(); ++it) {
+    if (it->size >= total_size && (best == deferred_memexport_free_buffers_.end() ||
+                                   it->size < best->size)) {
+      best = it;
+    }
+  }
+  if (best != deferred_memexport_free_buffers_.end()) {
+    entry.buffer = *best;
+    deferred_memexport_free_buffers_.erase(best);
+  } else {
+    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+            vulkan_device, buffer_size,
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            gpu::vulkan::objects::MemoryPurpose::kReadback, entry.buffer.buffer,
+            entry.buffer.memory)) {
+      return IssueDrawMemexportReadbackFullPath(total_size);
+    }
+    if (dfn.vkMapMemory(device, entry.buffer.memory, 0, VK_WHOLE_SIZE, 0,
+                        &entry.buffer.mapping) != VK_SUCCESS) {
+      dfn.vkDestroyBuffer(device, entry.buffer.buffer, nullptr);
+      dfn.vkFreeMemory(device, entry.buffer.memory, nullptr);
+      return IssueDrawMemexportReadbackFullPath(total_size);
+    }
+    entry.buffer.size = buffer_size;
+  }
+
+  CaptureMemexportSnapshot(entry.snapshot, total_size);
+  entry.ranges = memexport_ranges_;
+  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  SubmitBarriers(true);
+  u32 readback_offset = 0;
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    VkBufferCopy readback_region = {};
+    readback_region.srcOffset = memexport_range.base_address_dwords << 2;
+    readback_region.dstOffset = readback_offset;
+    readback_region.size = memexport_range.size_bytes;
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), entry.buffer.buffer, 1,
+                                             &readback_region);
+    readback_offset += memexport_range.size_bytes;
+  }
+  PushBufferMemoryBarrier(entry.buffer.buffer, 0, total_size, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_ACCESS_HOST_READ_BIT);
+  entry.submission = GetCurrentSubmission();
+  deferred_memexport_readbacks_.push_back(std::move(entry));
+  return true;
+}
+
+void VulkanCommandProcessor::ProcessDeferredMemexportReadbacks() {
+  if (processing_deferred_memexport_) {
+    return;
+  }
+  processing_deferred_memexport_ = true;
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  while (!deferred_memexport_readbacks_.empty() &&
+         deferred_memexport_readbacks_.front().submission <= submission_completed_) {
+    DeferredMemexportReadback& entry = deferred_memexport_readbacks_.front();
+    VkMappedMemoryRange range = {};
+    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    range.memory = entry.buffer.memory;
+    range.offset = 0;
+    range.size = VK_WHOLE_SIZE;
+    dfn.vkInvalidateMappedMemoryRanges(device, 1, &range);
+    ApplyMemexportReadback(reinterpret_cast<const u8*>(entry.buffer.mapping), entry.snapshot,
+                           entry.ranges);
+    deferred_memexport_free_buffers_.push_back(entry.buffer);
+    deferred_memexport_readbacks_.pop_front();
+  }
+  processing_deferred_memexport_ = false;
+}
+
+void VulkanCommandProcessor::RestoreDeferredMemexportAfterUpload(
+    const std::vector<std::pair<u32, u32>>& upload_page_ranges, u32 page_size_log2) {
+  // A pending readback means guest memory doesn't have the GPU-written data yet, so an upload
+  // of those pages from guest memory just overwrote it with stale bytes. The readback buffers
+  // still hold the GPU data (copied earlier in command order), so copy it back over.
+  if (deferred_memexport_readbacks_.empty() || upload_page_ranges.empty()) {
+    return;
+  }
+  bool barrier_done = false;
+  for (const DeferredMemexportReadback& entry : deferred_memexport_readbacks_) {
+    u32 buffer_offset = 0;
+    for (const draw_state::MemExportRange& range : entry.ranges) {
+      const u32 range_start = range.base_address_dwords << 2;
+      const u32 range_end = range_start + range.size_bytes;
+      for (const auto& [page_first, page_count] : upload_page_ranges) {
+        const u32 upload_start = page_first << page_size_log2;
+        const u32 upload_end = (page_first + page_count) << page_size_log2;
+        const u32 start = std::max(range_start, upload_start);
+        const u32 end = std::min(range_end, upload_end);
+        if (start >= end) {
+          continue;
+        }
+        if (!barrier_done) {
+          VkMemoryBarrier barrier = {};
+          barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+          barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+          deferred_command_buffer_.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                                        &barrier, 0, nullptr, 0, nullptr);
+          barrier_done = true;
+        }
+        VkBufferCopy region = {};
+        region.srcOffset = buffer_offset + (start - range_start);
+        region.dstOffset = start;
+        region.size = end - start;
+        deferred_command_buffer_.CmdVkCopyBuffer(entry.buffer.buffer, shared_memory_->GetBuffer(),
+                                                 1, &region);
+      }
+      buffer_offset += range.size_bytes;
+    }
+  }
+}
+
+void VulkanCommandProcessor::DestroyDeferredMemexportReadbacks() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  for (auto& entry : deferred_memexport_readbacks_) {
+    deferred_memexport_free_buffers_.push_back(entry.buffer);
+  }
+  deferred_memexport_readbacks_.clear();
+  for (auto& buffer : deferred_memexport_free_buffers_) {
+    if (buffer.mapping) dfn.vkUnmapMemory(device, buffer.memory);
+    if (buffer.buffer != VK_NULL_HANDLE) dfn.vkDestroyBuffer(device, buffer.buffer, nullptr);
+    if (buffer.memory != VK_NULL_HANDLE) dfn.vkFreeMemory(device, buffer.memory, nullptr);
+  }
+  deferred_memexport_free_buffers_.clear();
 }
 
 bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
@@ -4064,6 +4433,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
     return IssueDrawMemexportReadbackFullPath(total_size);
   }
 
+  CaptureMemexportSnapshot(readback.snapshots[write_index], total_size);
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   SubmitBarriers(true);
 
@@ -4103,15 +4473,8 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   readback_memory_range.size = VK_WHOLE_SIZE;
   dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
 
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[read_index]);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  ApplyMemexportReadback(reinterpret_cast<const u8*>(readback.mapped_data[read_index]),
+                         readback.snapshots[read_index], memexport_ranges_);
 
   readback.current_index = read_index;
   return true;
@@ -4121,6 +4484,31 @@ bool VulkanCommandProcessor::IssueCopy() {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+
+  if (GetDebugDrawTool().Logging(frame_current_)) {
+    // LOCAL DEBUG TOOL, see DebugDrawTool.
+    const xenos::RegisterFile& regs = *register_file_;
+    auto cc = regs.Get<xenos::reg::RB_COPY_CONTROL>();
+    auto di = regs.Get<xenos::reg::RB_COPY_DEST_INFO>();
+    auto dp = regs.Get<xenos::reg::RB_COPY_DEST_PITCH>();
+    auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>(
+        xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[cc.copy_src_select & 3]);
+    auto depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
+    REXGPU_WARN(
+        "FRAMELOG {:4} RESOLVE src {} ({}) cmd {} clr c{} d{} -> {:08X} fmt {} {}x{} "
+        "surface_pitch {}",
+        GetDebugDrawTool().event_index++, static_cast<u32>(cc.copy_src_select),
+        cc.copy_src_select >= 4
+            ? std::format("depth b{}", static_cast<u32>(depth_info.depth_base))
+            : std::format("b{}:{}", static_cast<u32>(ci.color_base),
+                          xenos::GetColorRenderTargetFormatName(ci.color_format)),
+        static_cast<u32>(cc.copy_command), static_cast<u32>(cc.color_clear_enable),
+        static_cast<u32>(cc.depth_clear_enable),
+        regs[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)],
+        static_cast<u32>(di.copy_dest_format), static_cast<u32>(dp.copy_dest_pitch),
+        static_cast<u32>(dp.copy_dest_height),
+        static_cast<u32>(regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch));
+  }
 
   if (!BeginSubmission(true)) {
     return false;
@@ -4800,6 +5188,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
     destroy_memory_.pop_front();
   }
+  ProcessDeferredMemexportReadbacks();
 }
 
 bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {

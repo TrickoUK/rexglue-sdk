@@ -277,6 +277,21 @@ REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const
                                           std::vector<MemExportRange>& ranges_out);
 
 /**
+ * Narrows the memexport ranges of a vertex shader draw to the bytes the draw actually writes, by
+ * running the vertex shader on the CPU for every vertex and collecting the export addresses.
+ *
+ * Streams are often declared far larger than one draw writes (a title may declare tens of
+ * megabytes for a small copy), and every range is invalidated, and read back, in full. Leaves the
+ * ranges unchanged when the shader cannot be interpreted or the draw is too large to walk.
+ *
+ * @return Whether the ranges were narrowed.
+ */
+REX_GPU_XENOS_API bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs,
+                                                   IPhysicalMemory& memory,
+                                                   const Shader& vertex_shader,
+                                                   std::vector<MemExportRange>& ranges);
+
+/**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should
  * not pass others.
  *
