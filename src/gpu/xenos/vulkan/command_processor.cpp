@@ -4413,6 +4413,12 @@ bool VulkanCommandProcessor::QueueGuestWriteAfterGpuWork(u32 address, u32 value)
 }
 
 void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  const bool from_poll = is_memory || address != 0;
+  const i32 min_attempt = GetXenosSettings().memexport_sync_poll_min_attempt.Get();
+  if (from_poll && (min_attempt < 0 || attempt < u32(min_attempt))) {
+    CommandProcessor::PrepareForWait(is_memory, address, attempt);
+    return;
+  }
   // The ring is idle or the GPU is polling memory: nothing else will complete the pending
   // readbacks, and the guest may be waiting for a queued fence.
   in_prepare_for_wait_ = true;

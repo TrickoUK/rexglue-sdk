@@ -98,6 +98,11 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, memexport_sync_fences, true,
               "Hold GPU fence writes until pending memexport readbacks reach guest memory "
               "(correct, but waits for the GPU at interrupts and swaps)");
+  REX_SETTING(i32, memexport_sync_poll_min_attempt, 0,
+              "With memexport_sync_fences, a WAIT_REG_MEM poll that has not matched lands pending "
+              "memexport readbacks (waiting for the GPU) only from this back-off attempt on; 0 = "
+              "every poll (SDK 0.13 calls PrepareForWait for each one), -1 = never on polls (ring "
+              "idle only)", Range{-1, 1000000});
   REX_SETTING(bool, memexport_sync_at_packets, true,
               "With memexport_sync_fences, also wait for pending memexport readbacks at "
               "interrupt, swap and COND_WRITE packets (off: only when the command processor "
