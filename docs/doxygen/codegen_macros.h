@@ -321,6 +321,11 @@
 #define REX_QUERY_TIMEBASE()
 
 /**
+ * The host spin wait hint (pause on x86-64, yield on ARM64) that db16cyc becomes.
+ */
+#define REX_SPIN_HINT()
+
+/**
  * Saves a guest jump buffer and returns 0, or the value that `ppc_longjmp` passes.
  *
  * @param guest_buf_addr The guest address of the buffer.

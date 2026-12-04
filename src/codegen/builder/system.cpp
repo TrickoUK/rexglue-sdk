@@ -89,8 +89,9 @@ bool Build<PPC_INST_EIEIO>(BuilderContext& ctx) {
 
 template <>
 bool Build<PPC_INST_DB16CYC>(BuilderContext& ctx) {
-  // Xenon 16 cycle delay hint, no effect in recompiled code
-  (void)ctx;
+  // Xenon 16 cycle delay, which titles put in spin wait loops: the host spin hint eases the
+  // loop's load on the sibling hardware thread and on the shared power budget
+  ctx.Println("\tREX_SPIN_HINT();");
   return true;
 }
 

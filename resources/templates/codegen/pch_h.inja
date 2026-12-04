@@ -236,6 +236,15 @@ extern const rex::ppc::PPCCallUsage kPPCCallUsage[];
 
 #define REX_QUERY_TIMEBASE() rex::Clock::QueryGuestTickCount()
 
+// db16cyc (or r31,r31,r31) is the Xenon spin wait hint, so it becomes the host one.
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+#define REX_SPIN_HINT() __asm__ __volatile__("pause")
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define REX_SPIN_HINT() __asm__ __volatile__("yield")
+#else
+#define REX_SPIN_HINT() ((void)0)
+#endif
+
 
 #define ppc_setjmp(guest_buf_addr) (setjmp(::rex::ppc::GetJumpBuffer(guest_buf_addr)))
 

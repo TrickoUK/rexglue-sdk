@@ -34,6 +34,7 @@ constexpr u32 kBase = 0x82000000;
 constexpr u32 kSync = 0x7C0004AC;
 constexpr u32 kLwsync = 0x7C2004AC;
 constexpr u32 kEieio = 0x7C0006AC;
+constexpr u32 kDb16cyc = 0x7FFFFB78;  // or r31,r31,r31
 constexpr u32 kBlr = 0x4E800020;
 
 std::string EmitFunction(std::string_view name, u32 barrier) {
@@ -84,4 +85,8 @@ REX_TEST_CASE("lwsync emits an acquire release fence", "[codegen][barrier]") {
 REX_TEST_CASE("eieio emits a sequentially consistent fence", "[codegen][barrier]") {
   CHECK(Contains(EmitFunction("eieio", kEieio),
                  "std::atomic_thread_fence(std::memory_order_seq_cst);"));
+}
+
+REX_TEST_CASE("db16cyc emits the host spin hint", "[codegen][barrier]") {
+  CHECK(Contains(EmitFunction("db16cyc", kDb16cyc), "REX_SPIN_HINT();"));
 }
