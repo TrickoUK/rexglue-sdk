@@ -263,6 +263,25 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void SyncCoherency();
   /**
+   * Called before the GPU makes its progress visible to the guest CPU (fence/memory writes,
+   * interrupts, swaps). Backends that apply GPU-written data to guest memory late (deferred
+   * memexport readback) must land it here: the guest may read or reuse that memory as soon as it
+   * sees the fence.
+   */
+  virtual void MakeGpuWritesVisibleToGuest() {}
+  /**
+   * Fence-style 32-bit guest memory write (host_value is in guest memory byte order). A backend with GPU data
+   * still on its way to guest memory may queue it to land after that data and return true;
+   * otherwise the caller stores it immediately.
+   */
+  virtual bool QueueGuestWriteAfterGpuWork([[maybe_unused]] u32 address,
+                                           [[maybe_unused]] u32 host_value) {
+    return false;
+  }
+  void StoreGuestFenceWrite(u32 address, u32 value);
+  void StoreGuestFenceWriteHost(u32 address, u32 host_value);
+  void StoreGuestWriteHostNow(u32 address, u32 host_value);
+  /**
    * Called whenever the command processor is about to wait for work to arrive, and for every
    * WAIT_REG_MEM poll that did not match, before the back-off.
    *

@@ -466,6 +466,19 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueDrawMemexportReadbackDeferred(u32 total_size);
   void ProcessDeferredMemexportReadbacks();
   void DestroyDeferredMemexportReadbacks();
+  void MakeGpuWritesVisibleToGuest() override;
+  bool QueueGuestWriteAfterGpuWork(u32 address, u32 value) override;
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
+  // Counters for the periodic deferred-memexport sync log.
+  u64 memexport_sync_waits_ = 0;
+  u64 memexport_queued_guest_writes_ = 0;
+  u64 memexport_sync_log_time_ = 0;
+  struct DeferredMemexportReadback;
+  // After `applied` has been written to guest memory, moves the snapshots of the readbacks
+  // still pending forward over the dwords it exported. Their snapshots were taken before
+  // `applied` reached guest memory, so without this a second GPU write to the same dwords
+  // looks like a CPU write and is dropped, leaving the older GPU data in guest memory.
+  void ForwardDeferredMemexportSnapshots(const DeferredMemexportReadback& applied);
   struct DeferredMemexportBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -477,6 +490,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     DeferredMemexportBuffer buffer;
     std::vector<draw_state::MemExportRange> ranges;
     std::vector<u8> snapshot;
+    // Fence writes issued after this draw, stored once its data has reached guest memory.
+    std::vector<std::pair<u32, u32>> guest_writes_after;
   };
   std::deque<DeferredMemexportReadback> deferred_memexport_readbacks_;
   std::vector<DeferredMemexportBuffer> deferred_memexport_free_buffers_;

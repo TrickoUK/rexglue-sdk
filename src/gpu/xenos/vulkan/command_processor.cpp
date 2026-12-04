@@ -1,3 +1,4 @@
+#include <chrono>
 #include <format>
 #include <cstdlib>
 #include <filesystem>
@@ -4298,10 +4299,93 @@ void VulkanCommandProcessor::ProcessDeferredMemexportReadbacks() {
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &range);
     ApplyMemexportReadback(reinterpret_cast<const u8*>(entry.buffer.mapping), entry.snapshot,
                            entry.ranges);
+    ForwardDeferredMemexportSnapshots(entry);
+    for (const auto& [address, host_value] : entry.guest_writes_after) {
+      StoreGuestWriteHostNow(address, host_value);
+    }
     deferred_memexport_free_buffers_.push_back(entry.buffer);
     deferred_memexport_readbacks_.pop_front();
   }
   processing_deferred_memexport_ = false;
+}
+
+void VulkanCommandProcessor::MakeGpuWritesVisibleToGuest() {
+  const u64 now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+  if (now_ms - memexport_sync_log_time_ >= 10000) {
+    if (memexport_sync_log_time_ && (memexport_sync_waits_ || memexport_queued_guest_writes_)) {
+      REXGPU_INFO("GPU: deferred memexport sync, last {} ms: {} waits, {} queued fence writes",
+                  now_ms - memexport_sync_log_time_, memexport_sync_waits_,
+                  memexport_queued_guest_writes_);
+    }
+    memexport_sync_waits_ = 0;
+    memexport_queued_guest_writes_ = 0;
+    memexport_sync_log_time_ = now_ms;
+  }
+  // Fences are written to guest memory as soon as the packet is processed, so pending memexport
+  // data has to land first (the guest may reuse a texture-streaming buffer once it sees the
+  // fence). Only waits when a readback is pending.
+  if (deferred_memexport_readbacks_.empty() || processing_deferred_memexport_) {
+    return;
+  }
+  ++memexport_sync_waits_;
+  CheckSubmissionFenceAndDeviceLoss(deferred_memexport_readbacks_.back().submission);
+  ProcessDeferredMemexportReadbacks();
+}
+
+bool VulkanCommandProcessor::QueueGuestWriteAfterGpuWork(u32 address, u32 value) {
+  if (deferred_memexport_readbacks_.empty()) {
+    return false;
+  }
+  ++memexport_queued_guest_writes_;
+  deferred_memexport_readbacks_.back().guest_writes_after.emplace_back(address, value);
+  return true;
+}
+
+void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  // The ring is idle or the GPU is polling memory: nothing else will complete the pending
+  // readbacks, and the guest may be waiting for a queued fence.
+  MakeGpuWritesVisibleToGuest();
+  CommandProcessor::PrepareForWait(is_memory, address, attempt);
+}
+
+void VulkanCommandProcessor::ForwardDeferredMemexportSnapshots(
+    const DeferredMemexportReadback& applied) {
+  const u8* applied_exported = reinterpret_cast<const u8*>(applied.buffer.mapping);
+  for (DeferredMemexportReadback& later : deferred_memexport_readbacks_) {
+    if (&later == &applied) {
+      continue;
+    }
+    u32 applied_offset = 0;
+    for (const draw_state::MemExportRange& applied_range : applied.ranges) {
+      const u32 applied_start = applied_range.base_address_dwords << 2;
+      const u32 applied_end = applied_start + applied_range.size_bytes;
+      u32 later_offset = 0;
+      for (const draw_state::MemExportRange& later_range : later.ranges) {
+        const u32 later_start = later_range.base_address_dwords << 2;
+        const u32 start = std::max(applied_start, later_start);
+        const u32 end = std::min(applied_end, later_start + later_range.size_bytes);
+        if (start < end && later_offset + later_range.size_bytes <= later.snapshot.size() &&
+            applied_offset + applied_range.size_bytes <= applied.snapshot.size()) {
+          for (u32 address = start; address + 4 <= end; address += 4) {
+            const u32 a = applied_offset + (address - applied_start);
+            const u32 l = later_offset + (address - later_start);
+            u32 exported, before, later_before;
+            std::memcpy(&exported, applied_exported + a, 4);
+            std::memcpy(&before, applied.snapshot.data() + a, 4);
+            std::memcpy(&later_before, later.snapshot.data() + l, 4);
+            // The later snapshot saw the value `applied` replaced: it should see the export.
+            if (exported != before && later_before == before) {
+              std::memcpy(later.snapshot.data() + l, &exported, 4);
+            }
+          }
+        }
+        later_offset += later_range.size_bytes;
+      }
+      applied_offset += applied_range.size_bytes;
+    }
+  }
 }
 
 void VulkanCommandProcessor::RestoreDeferredMemexportAfterUpload(
@@ -4313,6 +4397,7 @@ void VulkanCommandProcessor::RestoreDeferredMemexportAfterUpload(
     return;
   }
   bool barrier_done = false;
+  std::vector<VkBufferCopy> regions;
   for (const DeferredMemexportReadback& entry : deferred_memexport_readbacks_) {
     u32 buffer_offset = 0;
     for (const draw_state::MemExportRange& range : entry.ranges) {
@@ -4336,12 +4421,38 @@ void VulkanCommandProcessor::RestoreDeferredMemexportAfterUpload(
                                                         &barrier, 0, nullptr, 0, nullptr);
           barrier_done = true;
         }
-        VkBufferCopy region = {};
-        region.srcOffset = buffer_offset + (start - range_start);
-        region.dstOffset = start;
-        region.size = end - start;
-        deferred_command_buffer_.CmdVkCopyBuffer(entry.buffer.buffer, shared_memory_->GetBuffer(),
-                                                 1, &region);
+        // The upload happened because the CPU wrote to these pages: keep the dwords it changed
+        // since the snapshot (guest memory has the newer data there) and restore only the rest.
+        const u8* guest = GetPhysicalForRead(physical_memory_, start, end - start);
+        if (!guest) {
+          continue;
+        }
+        const u8* snapshot = entry.snapshot.data() + buffer_offset + (start - range_start);
+        regions.clear();
+        u32 run_start = UINT32_MAX;
+        for (u32 offset = 0;; offset += 4) {
+          const bool in_range = offset + 4 <= end - start;
+          const bool unchanged = in_range && std::memcmp(guest + offset, snapshot + offset, 4) == 0;
+          if (unchanged && run_start == UINT32_MAX) {
+            run_start = offset;
+          } else if (!unchanged && run_start != UINT32_MAX) {
+            VkBufferCopy region = {};
+            region.srcOffset = buffer_offset + (start - range_start) + run_start;
+            region.dstOffset = start + run_start;
+            region.size = offset - run_start;
+            regions.push_back(region);
+            run_start = UINT32_MAX;
+          }
+          if (!in_range) {
+            break;
+          }
+        }
+        if (!regions.empty()) {
+          deferred_command_buffer_.CmdVkCopyBuffer(entry.buffer.buffer,
+                                                   shared_memory_->GetBuffer(),
+                                                   static_cast<u32>(regions.size()),
+                                                   regions.data());
+        }
       }
       buffer_offset += range.size_bytes;
     }
