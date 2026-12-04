@@ -4334,6 +4334,11 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackDeferred(u32 total_size) 
                           VK_ACCESS_HOST_READ_BIT);
   entry.submission = GetCurrentSubmission();
   deferred_memexport_readbacks_.push_back(std::move(entry));
+  if (GetXenosSettings().memexport_submit_after_readback.Get() && submission_open_) {
+    // Start the GPU on this work now rather than at the end of the frame, so the data (and the
+    // fences queued behind it) land as early as possible.
+    EndSubmission(false);
+  }
   return true;
 }
 
@@ -4371,28 +4376,35 @@ void VulkanCommandProcessor::MakeGpuWritesVisibleToGuest() {
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
   if (now_ms - memexport_sync_log_time_ >= 10000) {
-    if (memexport_sync_log_time_ && (memexport_sync_waits_ || memexport_queued_guest_writes_)) {
-      REXGPU_INFO("GPU: deferred memexport sync, last {} ms: {} waits, {} queued fence writes",
+    if (memexport_sync_log_time_ && (memexport_sync_waits_ || memexport_sync_idle_waits_ ||
+                                     memexport_queued_guest_writes_)) {
+      REXGPU_INFO("GPU: deferred memexport sync, last {} ms: {} packet waits, {} idle waits, {} "
+                  "queued fence writes",
                   now_ms - memexport_sync_log_time_, memexport_sync_waits_,
-                  memexport_queued_guest_writes_);
+                  memexport_sync_idle_waits_, memexport_queued_guest_writes_);
     }
     memexport_sync_waits_ = 0;
+    memexport_sync_idle_waits_ = 0;
     memexport_queued_guest_writes_ = 0;
     memexport_sync_log_time_ = now_ms;
   }
   // Fences are written to guest memory as soon as the packet is processed, so pending memexport
   // data has to land first (the guest may reuse a texture-streaming buffer once it sees the
   // fence). Only waits when a readback is pending.
-  if (deferred_memexport_readbacks_.empty() || processing_deferred_memexport_) {
+  if (deferred_memexport_readbacks_.empty() || processing_deferred_memexport_ ||
+      !GetXenosSettings().memexport_sync_fences.Get()) {
     return;
   }
-  ++memexport_sync_waits_;
+  if (!in_prepare_for_wait_ && !GetXenosSettings().memexport_sync_at_packets.Get()) {
+    return;
+  }
+  ++(in_prepare_for_wait_ ? memexport_sync_idle_waits_ : memexport_sync_waits_);
   CheckSubmissionFenceAndDeviceLoss(deferred_memexport_readbacks_.back().submission);
   ProcessDeferredMemexportReadbacks();
 }
 
 bool VulkanCommandProcessor::QueueGuestWriteAfterGpuWork(u32 address, u32 value) {
-  if (deferred_memexport_readbacks_.empty()) {
+  if (deferred_memexport_readbacks_.empty() || !GetXenosSettings().memexport_sync_fences.Get()) {
     return false;
   }
   ++memexport_queued_guest_writes_;
@@ -4403,7 +4415,9 @@ bool VulkanCommandProcessor::QueueGuestWriteAfterGpuWork(u32 address, u32 value)
 void VulkanCommandProcessor::PrepareForWait() {
   // The ring is idle or the GPU is polling memory: nothing else will complete the pending
   // readbacks, and the guest may be waiting for a queued fence.
+  in_prepare_for_wait_ = true;
   MakeGpuWritesVisibleToGuest();
+  in_prepare_for_wait_ = false;
   CommandProcessor::PrepareForWait();
 }
 
