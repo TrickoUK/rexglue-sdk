@@ -554,6 +554,28 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
   return jt;
 }
 
+namespace {
+
+/**
+ * Reports whether a branch is the jump of a this-adjust thunk into the code right after it. MSVC
+ * emits a virtual call thunk for a secondary base as `addi r3,r3,imm; b target`, and when the
+ * target function follows the thunk directly the branch goes to the next instruction. Ordinary
+ * code also branches to the next instruction, so only this exact two instruction entry counts.
+ *
+ * @param entry_point The function entry.
+ * @param site The address of the unconditional branch.
+ * @param target The branch target.
+ */
+bool IsThisAdjustThunkJump(const DecodedBinary& decoded, u32 entry_point, u32 site, u32 target) {
+  if (site != entry_point + 4 || target != entry_point + 8)
+    return false;
+  const auto* first = decoded.FindInsn(entry_point);
+  constexpr u32 kAddiR3R3 = 0x38630000;  // addi r3,r3,imm
+  return first && (static_cast<u32>(first->code) & 0xFFFF0000) == kAddiR3R3;
+}
+
+}  // namespace
+
 /**
  * A bl is registered as an unresolved branch, and as an external call when its target is outside
  * the function. A conditional bcctr falls through when its condition fails, so the scan follows the
@@ -722,7 +744,15 @@ BlockDiscoveryResult DiscoverBlocks(
             }
           }
         } else {
-          if (target) {
+          if (target && IsThisAdjustThunkJump(decoded, entry_point, addr, *target)) {
+            // The thunk's target is a function of its own that vtables also reach directly, so
+            // it must not become a label inside the thunk.
+            REXCG_TRACE("discoverBlocks: this-adjust thunk 0x{:08X} falls into 0x{:08X}",
+                        entry_point, *target);
+            result.external_calls.push_back(*target);
+            result.tail_calls.push_back(*target);
+            result.unresolved_jumps.push_back({addr, *target, false, false});
+          } else if (target) {
             if (is_internal_target(*target)) {
               result.labels.insert(*target);
               if (!visited.contains(*target) && !block_starts.contains(*target)) {

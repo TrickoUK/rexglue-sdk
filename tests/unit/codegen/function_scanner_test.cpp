@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <set>
@@ -257,4 +258,28 @@ REX_TEST_CASE("A return with nothing after it is not a cut", "[codegen][scanner]
   ScannerFixture fixture({kLiR3One, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
+}
+
+REX_TEST_CASE("A this-adjust thunk that falls into the next function ends with a tail call to it",
+              "[codegen][scanner]") {
+  constexpr u32 kAddiR3R3Minus8 = 0x3863FFF8;
+  constexpr u32 kBranchNext = 0x48000004;
+  ScannerFixture fixture({kAddiR3R3Minus8, kBranchNext, kNop, kBlr});
+  const BlockDiscoveryResult result = fixture.Discover({kBase});
+  REQUIRE(result.blocks.size() == 1);
+  CHECK(result.blocks[0].size == 8);
+  CHECK_FALSE(result.labels.contains(kBase + 8));
+  CHECK(std::ranges::find(result.external_calls, kBase + 8) != result.external_calls.end());
+  CHECK(std::ranges::find(result.tail_calls, kBase + 8) != result.tail_calls.end());
+}
+
+REX_TEST_CASE("A branch to the next instruction outside a this-adjust thunk stays in the function",
+              "[codegen][scanner]") {
+  constexpr u32 kLiR4One = 0x38800001;
+  constexpr u32 kBranchNext = 0x48000004;
+  ScannerFixture fixture({kLiR4One, kBranchNext, kNop, kBlr});
+  const BlockDiscoveryResult result = fixture.Discover({kBase});
+  CHECK(result.labels.contains(kBase + 8));
+  CHECK(result.external_calls.empty());
+  CHECK(result.instructions.size() == 4);
 }
