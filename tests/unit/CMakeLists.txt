@@ -31,6 +31,7 @@ add_executable(
   gpu/packet_resync_test.cpp
   gpu/texture_info_test.cpp
   gpu/texture_layout_test.cpp
+  gpu/texture_conversion_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
