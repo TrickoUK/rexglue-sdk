@@ -289,7 +289,11 @@ REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const
 REX_GPU_XENOS_API bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs,
                                                    IPhysicalMemory& memory,
                                                    const Shader& vertex_shader,
-                                                   std::vector<MemExportRange>& ranges);
+                                                   std::vector<MemExportRange>& ranges,
+                                                   bool* written_to_guest = nullptr);
+// With written_to_guest, the exported data is also stored to guest memory right away when every
+// export uses a format the CPU path packs (32-bit float formats); *written_to_guest reports
+// whether that happened. Then no GPU readback of the draw is needed.
 
 /**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should

@@ -85,6 +85,15 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, ignore_bin_predication, false,
               "Debug: execute bin-predicated PM4 packets regardless of the bin select/mask "
               "(predicated tiling); swaps stay skipped");
+  REX_SETTING(bool, memexport_cpu, true,
+              "Run vertex shader memexport on the CPU and store the data to guest memory at draw "
+              "time (32-bit float formats and k_16_16_16_16), so those draws need no GPU readback");
+  REX_SETTING(bool, readback_memexport_pixel, true,
+              "Read back pixel shader memexport to guest memory (off: the data stays on the GPU, "
+              "for titles whose CPU never reads it)");
+  REX_SETTING(bool, memexport_cpu_verify, false,
+              "Debug: also read back CPU-run memexport draws from the GPU (synchronously) and log "
+              "where the CPU data differs");
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");

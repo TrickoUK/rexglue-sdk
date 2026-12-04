@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
+#include <utility>
+#include <vector>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
@@ -439,8 +442,156 @@ class MemExportExtentSink : public ShaderInterpreter::ExportSink {
 
 }  // namespace
 
+// Like MemExportExtentSink, and also packs the exported elements as the shader translators do,
+// buffering them so nothing reaches guest memory unless every export could be packed.
+class MemExportCpuSink : public ShaderInterpreter::ExportSink {
+ public:
+  void Export(xenos::ucode::ExportRegister export_register, const f32* value,
+              u32 value_mask) override {
+    if (export_register == xenos::ucode::ExportRegister::kExportAddress) {
+      for (u32 i = 0; i < 4; ++i) {
+        address_[i] = std::bit_cast<u32>(value[i]);
+      }
+      return;
+    }
+    u32 element = static_cast<u32>(export_register) -
+                  static_cast<u32>(xenos::ucode::ExportRegister::kExportData0);
+    if (element >= xenos::ucode::kMaxMemExportElementCount || !value_mask) {
+      return;
+    }
+    if ((address_[0] >> 30) != 0x1 || (address_[1] >> 23) != 0x96 ||
+        (address_[2] >> 23) != 0x96 || (address_[3] >> 23) != 0x96) {
+      return;
+    }
+    const u32 index = (address_[1] & 0x7FFFFF) + element;
+    if (index >= (address_[3] & 0x7FFFFF)) {
+      return;
+    }
+    const auto format = static_cast<xenos::ColorFormat>((address_[2] >> 8) & 0x3F);
+    u32 element_dwords;
+    bool fixed16 = false;
+    switch (format) {
+      case xenos::ColorFormat::k_16_16_16_16:
+        element_dwords = 2;
+        fixed16 = true;
+        break;
+      case xenos::ColorFormat::k_32_FLOAT:
+        element_dwords = 1;
+        break;
+      case xenos::ColorFormat::k_32_32_FLOAT:
+        element_dwords = 2;
+        break;
+      case xenos::ColorFormat::k_32_32_32_32_FLOAT:
+        element_dwords = 4;
+        break;
+      default: {
+        unsupported = true;
+        unsupported_format = static_cast<u32>(format);
+        const u32 element_bytes = std::max(
+            xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(format))->bits_per_pixel >> 3,
+            1u);
+        const u32 start = (address_[0] << 2) + index * element_bytes;
+        extent_start = std::min(extent_start, start);
+        extent_end = std::max(extent_end, start + element_bytes);
+        return;
+      }
+    }
+    u32 packed[4];
+    const bool swap_red_blue = (address_[2] & (1u << 19)) != 0;
+    static constexpr u32 kSwapped[4] = {2, 1, 0, 3};
+    for (u32 i = 0; i < 4; ++i) {
+      packed[i] = std::bit_cast<u32>(value[swap_red_blue ? kSwapped[i] : i]);
+    }
+    if (fixed16) {
+      // As the k_16_16_16_16 case of the translators: NaN to 0, optional normalization,
+      // round half away from zero (signed) or up (unsigned), keep the low 16 bits.
+      const bool is_signed = (address_[2] & (1u << 16)) != 0;
+      const bool is_norm = (address_[2] & (1u << 17)) == 0;
+      u32 components[4];
+      for (u32 i = 0; i < 4; ++i) {
+        f32 v = std::bit_cast<f32>(packed[i]);
+        if (std::isnan(v)) {
+          v = 0.0f;
+        }
+        if (is_signed) {
+          if (is_norm) {
+            v = std::clamp(v, -1.0f, 1.0f) * 32767.0f;
+          }
+          const f32 r = v + (v < 0.0f ? -0.5f : 0.5f);
+          const f32 clamped = std::clamp(r, -2147483648.0f, 2147483520.0f);
+          components[i] = static_cast<u32>(static_cast<i32>(clamped)) & 0xFFFF;
+        } else {
+          if (is_norm) {
+            v = std::clamp(v, 0.0f, 1.0f) * 65535.0f;
+          }
+          const f32 r = v + 0.5f;
+          const f32 clamped = std::clamp(r, 0.0f, 4294967040.0f);
+          components[i] = static_cast<u32>(clamped) & 0xFFFF;
+        }
+      }
+      packed[0] = components[0] | (components[1] << 16);
+      packed[1] = components[2] | (components[3] << 16);
+      packed[2] = 0;
+      packed[3] = 0;
+    }
+    // Endian128 from the format word, as EndianSwap128Uint4 in the translators.
+    switch (static_cast<xenos::Endian128>(address_[2] & 0x7)) {
+      case xenos::Endian128::k8in16:
+        for (u32& v : packed) {
+          v = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+        }
+        break;
+      case xenos::Endian128::k8in32:
+        for (u32& v : packed) {
+          v = rex::byte_swap(v);
+        }
+        break;
+      case xenos::Endian128::k16in32:
+        for (u32& v : packed) {
+          v = (v << 16) | (v >> 16);
+        }
+        break;
+      case xenos::Endian128::k8in64:
+        for (u32& v : packed) {
+          v = rex::byte_swap(v);
+        }
+        std::swap(packed[0], packed[1]);
+        std::swap(packed[2], packed[3]);
+        break;
+      case xenos::Endian128::k8in128:
+        for (u32& v : packed) {
+          v = rex::byte_swap(v);
+        }
+        std::swap(packed[0], packed[3]);
+        std::swap(packed[1], packed[2]);
+        break;
+      default:
+        break;
+    }
+    const u32 start = (address_[0] << 2) + index * element_dwords * 4;
+    extent_start = std::min(extent_start, start);
+    extent_end = std::max(extent_end, start + element_dwords * 4);
+    for (u32 i = 0; i < element_dwords; ++i) {
+      writes.emplace_back(start + i * 4, packed[i]);
+    }
+  }
+
+  u32 extent_start = UINT32_MAX;
+  u32 extent_end = 0;
+  bool unsupported = false;
+  u32 unsupported_format = 0;
+  std::vector<std::pair<u32, u32>> writes;
+
+ private:
+  u32 address_[4] = {};
+};
+
 bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs, IPhysicalMemory& memory,
-                                 const Shader& vertex_shader, std::vector<MemExportRange>& ranges) {
+                                 const Shader& vertex_shader, std::vector<MemExportRange>& ranges,
+                                 bool* written_to_guest) {
+  if (written_to_guest) {
+    *written_to_guest = false;
+  }
   // Walking more vertices than this costs more than the readback it saves.
   constexpr u32 kMaxVertices = 1u << 18;
   if (ranges.empty() || !ShaderInterpreter::CanInterpretShader(vertex_shader)) {
@@ -490,8 +641,13 @@ bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs, IPhysicalMemor
 
   ShaderInterpreter interpreter(regs, memory);
   interpreter.SetShader(vertex_shader);
-  MemExportExtentSink sink;
-  interpreter.SetExportSink(&sink);
+  MemExportExtentSink extent_sink;
+  MemExportCpuSink cpu_sink;
+  if (written_to_guest) {
+    interpreter.SetExportSink(&cpu_sink);
+  } else {
+    interpreter.SetExportSink(&extent_sink);
+  }
   for (u32 i = 0; i < vgt_draw_initiator.num_indices; ++i) {
     u32 vertex_index = i;
     if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
@@ -512,6 +668,27 @@ bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs, IPhysicalMemor
   }
   interpreter.SetExportSink(nullptr);
 
+  u32 sink_extent_start = extent_sink.extent_start;
+  u32 sink_extent_end = extent_sink.extent_end;
+  if (written_to_guest) {
+    sink_extent_start = cpu_sink.extent_start;
+    sink_extent_end = cpu_sink.extent_end;
+    if (cpu_sink.unsupported) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        REXGPU_INFO("GPU: CPU memexport: format {} not packed on the CPU, using GPU readback",
+                    cpu_sink.unsupported_format);
+      }
+      // The extents still count every export: narrow, but leave the data to the GPU readback.
+      written_to_guest = nullptr;
+    }
+  }
+  struct {
+    u32 extent_start;
+    u32 extent_end;
+  } sink{sink_extent_start, sink_extent_end};
+
   // Keep the declared ranges as the bound: never widen, and drop streams nothing was written to.
   std::vector<MemExportRange> narrowed;
   if (sink.extent_start < sink.extent_end) {
@@ -527,6 +704,33 @@ bool NarrowVertexMemExportRanges(const xenos::RegisterFile& regs, IPhysicalMemor
     }
   }
   ranges = std::move(narrowed);
+  if (written_to_guest) {
+    // Only within the declared ranges, as the GPU would.
+    std::vector<u8*> destinations;
+    destinations.reserve(ranges.size());
+    for (const MemExportRange& range : ranges) {
+      destinations.push_back(
+          GetPhysicalForWrite(memory, range.base_address_dwords << 2, range.size_bytes));
+    }
+    for (const auto& [address, value] : cpu_sink.writes) {
+      for (size_t i = 0; i < ranges.size(); ++i) {
+        const u32 range_start = ranges[i].base_address_dwords << 2;
+        if (address >= range_start && address + 4 <= range_start + ranges[i].size_bytes) {
+          if (destinations[i]) {
+            std::memcpy(destinations[i] + (address - range_start), &value, 4);
+          }
+          break;
+        }
+      }
+    }
+    *written_to_guest = true;
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      REXGPU_INFO("GPU: CPU memexport in use ({} dwords in the first draw)",
+                  cpu_sink.writes.size());
+    }
+  }
   return true;
 }
 

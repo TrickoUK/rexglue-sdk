@@ -3506,6 +3506,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       GetVulkanDevice()->GetProperties();
 
   memexport_ranges_.clear();
+  bool memexport_vertex_written_to_guest = false;
 
   auto vertex_shader = static_cast<VulkanShader*>(GetActiveVertexShader());
   if (!vertex_shader) {
@@ -3521,8 +3522,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
     draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
     // LOCAL DEBUG: report how memexport ranges get narrowed.
-    const bool narrowed = draw_state::NarrowVertexMemExportRanges(regs, physical_memory_,
-                                                                  *vertex_shader, memexport_ranges_);
+    const bool narrowed = draw_state::NarrowVertexMemExportRanges(
+        regs, physical_memory_, *vertex_shader, memexport_ranges_,
+        IsReadbackMemexportEnabled() && GetXenosSettings().memexport_cpu.Get()
+            ? &memexport_vertex_written_to_guest
+            : nullptr);
     if (std::getenv("REX_LOG_MEMEXPORT")) {
       u32 total = 0;
       for (const auto& r : memexport_ranges_) total += r.size_bytes;
@@ -4073,7 +4077,23 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
   }
 
-  if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
+  if (memexport_vertex_written_to_guest && !memexport_used_pixel && !memexport_ranges_.empty() &&
+      GetXenosSettings().memexport_cpu_verify.Get()) {
+    u32 verify_size = 0;
+    for (const draw_state::MemExportRange& range : memexport_ranges_) {
+      verify_size += range.size_bytes;
+    }
+    if (verify_size) {
+      IssueDrawMemexportReadbackFullPath(verify_size, true);
+    }
+  }
+  // Vertex memexport already stored to guest memory on the CPU needs no readback, nor does pixel
+  // memexport when the title says its CPU never reads it.
+  const bool vertex_needs_readback = memexport_used_vertex && !memexport_vertex_written_to_guest;
+  const bool pixel_needs_readback =
+      memexport_used_pixel && GetXenosSettings().readback_memexport_pixel.Get();
+  if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty() &&
+      (vertex_needs_readback || pixel_needs_readback)) {
     u32 memexport_total_size = 0;
     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
       memexport_total_size += memexport_range.size_bytes;
@@ -4144,7 +4164,8 @@ void VulkanCommandProcessor::ApplyMemexportReadback(
   }
 }
 
-bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
+bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
+                                                                bool verify_only) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
@@ -4211,8 +4232,44 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
   }
 
-  ApplyMemexportReadback(reinterpret_cast<const u8*>(readback_mapping), memexport_snapshot_,
-                         memexport_ranges_);
+  if (verify_only) {
+    // The CPU already stored this draw: compare guest memory with what the GPU exported.
+    const u8* gpu_bytes = reinterpret_cast<const u8*>(readback_mapping);
+    u32 bad = 0;
+    for (const draw_state::MemExportRange& range : memexport_ranges_) {
+      const u32 range_start = range.base_address_dwords << 2;
+      const u8* guest = GetPhysicalForRead(physical_memory_, range_start, range.size_bytes);
+      for (u32 offset = 0; guest && offset + 4 <= range.size_bytes; offset += 4) {
+        u32 gpu_value, cpu_value;
+        std::memcpy(&gpu_value, gpu_bytes + offset, 4);
+        std::memcpy(&cpu_value, guest + offset, 4);
+        if (gpu_value != cpu_value) {
+          if (memexport_verify_logged_ < 40) {
+            ++memexport_verify_logged_;
+            REXGPU_WARN("MEMEXPORT VERIFY mismatch at {:08X}: cpu {:08X} gpu {:08X} (vs {:016X})",
+                        range_start + offset, rex::byte_swap(cpu_value),
+                        rex::byte_swap(gpu_value),
+                        GetActiveVertexShader() ? GetActiveVertexShader()->GetUcodeDataHash()
+                                                : 0);
+          }
+          ++bad;
+        }
+      }
+      gpu_bytes += range.size_bytes;
+    }
+    ++memexport_verify_draws_;
+    if (bad) {
+      ++memexport_verify_bad_draws_;
+    }
+    if ((memexport_verify_draws_ % 500) == 0 || (bad && memexport_verify_bad_draws_ <= 20)) {
+      REXGPU_WARN("MEMEXPORT VERIFY: {} draws checked, {} with mismatches (this draw: {} bad "
+                  "dwords of {})",
+                  memexport_verify_draws_, memexport_verify_bad_draws_, bad, total_size / 4);
+    }
+  } else {
+    ApplyMemexportReadback(reinterpret_cast<const u8*>(readback_mapping), memexport_snapshot_,
+                           memexport_ranges_);
+  }
   dfn.vkUnmapMemory(device, readback_memory);
   dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
   dfn.vkFreeMemory(device, readback_memory, nullptr);
