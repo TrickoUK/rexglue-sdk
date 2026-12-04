@@ -371,7 +371,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
-      StoreReleaseHost(physical_memory_, mem_addr, value);
+      StoreGuestFenceWriteHost(mem_addr, value);
     }
   } else {
     switch (index) {
@@ -897,6 +897,7 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet,
                                                     [[maybe_unused]] u32 count) {
+  MakeGpuWritesVisibleToGuest();
   REX_PROFILE_SCOPE("gpu");
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
@@ -912,6 +913,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
 
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
+  MakeGpuWritesVisibleToGuest();
   REX_PROFILE_SCOPE("gpu");
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -1073,6 +1075,20 @@ bool CommandProcessor::ExecutePacketType3_REG_RMW(memory::RingBuffer* reader,
   return true;
 }
 
+void CommandProcessor::StoreGuestFenceWrite(u32 address, u32 value) {
+  StoreGuestFenceWriteHost(address, rex::byte_swap(value));
+}
+
+void CommandProcessor::StoreGuestFenceWriteHost(u32 address, u32 host_value) {
+  if (!QueueGuestWriteAfterGpuWork(address, host_value)) {
+    StoreReleaseHost(physical_memory_, address, host_value);
+  }
+}
+
+void CommandProcessor::StoreGuestWriteHostNow(u32 address, u32 host_value) {
+  StoreReleaseHost(physical_memory_, address, host_value);
+}
+
 bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
                                                      [[maybe_unused]] u32 packet,
                                                      [[maybe_unused]] u32 count) {
@@ -1084,7 +1100,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
   mem_addr &= ~0x3;
   reg_val = GPUSwap(reg_val, endianness);
-  StoreRelease(physical_memory_, mem_addr, reg_val);
+  StoreGuestFenceWrite(mem_addr, reg_val);
 
   return true;
 }
@@ -1098,7 +1114,7 @@ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
     auto endianness = static_cast<xenos::Endian>(write_addr & 0x3);
     auto addr = write_addr & ~0x3;
     write_data = GPUSwap(write_data, endianness);
-    StoreRelease(physical_memory_, addr, write_data);
+    StoreGuestFenceWrite(addr, write_data);
     write_addr += 4;
   }
 
@@ -1108,6 +1124,7 @@ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
                                                      [[maybe_unused]] u32 packet,
                                                      [[maybe_unused]] u32 count) {
+  MakeGpuWritesVisibleToGuest();
   u32 wait_info = reader->ReadAndSwap<u32>();
   u32 poll_reg_addr = reader->ReadAndSwap<u32>();
   u32 ref = reader->ReadAndSwap<u32>();
@@ -1196,7 +1213,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
   data_value = GPUSwap(data_value, endianness);
-  StoreRelease(physical_memory_, address, data_value);
+  StoreGuestFenceWrite(address, data_value);
   return true;
 }
 
