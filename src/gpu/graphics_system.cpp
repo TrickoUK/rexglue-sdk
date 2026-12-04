@@ -206,6 +206,20 @@ void GraphicsSystem::EnableReadPointerWriteBack(u32 address, u32 block_size_log2
   state_->xenos->EnableReadPointerWriteBack(address, block_size_log2);
 }
 
+u32 GraphicsSystem::GetRegisterCount() const {
+  return static_cast<u32>(xenos::RegisterFile::kRegisterCount);
+}
+
+bool GraphicsSystem::ReadRegisterFile(u32 first, u32 count, u32* out) const {
+  rex::gpu::IXenosGraphicsDriver* xenos = state_->xenos;
+  if (xenos == nullptr || out == nullptr || first > xenos::RegisterFile::kRegisterCount ||
+      count > xenos::RegisterFile::kRegisterCount - first) {
+    return false;
+  }
+  xenos->DebugReadRegisters(first, count, out);
+  return true;
+}
+
 u32 GraphicsSystem::ReadRegister(u32 index) {
   if (state_->xenos != nullptr) {
     return state_->xenos->ReadRegister(index);

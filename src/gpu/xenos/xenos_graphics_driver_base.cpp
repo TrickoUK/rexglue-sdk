@@ -247,6 +247,12 @@ u32 XenosGraphicsDriverBase::ReadRegister(u32 r) {
   return register_file_.values[r];
 }
 
+void XenosGraphicsDriverBase::DebugReadRegisters(u32 first, u32 count, u32* out) {
+  REX_ASSERT(first <= xenos::RegisterFile::kRegisterCount &&
+             count <= xenos::RegisterFile::kRegisterCount - first);
+  std::copy_n(register_file_.values + first, count, out);
+}
+
 void XenosGraphicsDriverBase::WriteRegister(u32 r, u32 value) {
   switch (r) {
     case static_cast<u32>(xenos::Register::CP_RB_WPTR):

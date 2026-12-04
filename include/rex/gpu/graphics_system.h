@@ -72,4 +72,22 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
   virtual FrameStats GetFrameStats() const = 0;
 };
 
+/**
+ * Read-only debug access to the Xenos register file, for tools that compare guest state with what
+ * the emulated GPU holds (for example a guest D3D device dump). The guest MMIO window only reaches
+ * registers below 0x4000; this also reaches the shader, fetch, bool and loop constants above it.
+ * Values are a racy snapshot: the command processor may be writing while they are read.
+ */
+REX_DECLARE_INTERFACE(IGpuDebug, 1)
+  /** Number of registers in the file; indices at or above it read as absent. */
+  virtual u32 GetRegisterCount() const = 0;
+
+  /**
+   * Copies registers [first, first + count) into out, as the driver's register file holds them.
+   *
+   * @return False when no Xenos driver runs or the range leaves the file; out is then unchanged.
+   */
+  virtual bool ReadRegisterFile(u32 first, u32 count, u32* out) const = 0;
+};
+
 }  // namespace rex::gpu

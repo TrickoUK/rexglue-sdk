@@ -43,6 +43,16 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
 
   /** Writes a GPU register for the guest. Any guest thread. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  /**
+   * Copies registers [first, first + count) for debug tools, without the side effects or warnings
+   * of a guest read. The caller checks the range. Any thread; the values are a racy snapshot.
+   */
+  virtual void DebugReadRegisters(u32 first, u32 count, u32* out) {
+    for (u32 i = 0; i < count; ++i) {
+      out[i] = ReadRegister(first + i);
+    }
+  }
 };
 
 }  // namespace rex::gpu

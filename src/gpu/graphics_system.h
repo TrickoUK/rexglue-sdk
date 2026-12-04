@@ -28,7 +28,9 @@ REXLOG_TABLE(kGraphicsLog, gpu)
 namespace rex::gpu {
 
 /** Runs the graphics driver and routes the Vd calls. The app starts and stops it. */
-class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsControl {
+class GraphicsSystem final : public rex::gpu::IGraphicsSystem,
+                             public rex::gpu::IGpuDebug,
+                             public IGraphicsControl {
  public:
   GraphicsSystem();
   ~GraphicsSystem() override;
@@ -38,6 +40,9 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+
+  u32 GetRegisterCount() const override;
+  bool ReadRegisterFile(u32 first, u32 count, u32* out) const override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

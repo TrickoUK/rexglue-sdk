@@ -109,8 +109,8 @@ void GraphicsModule::Shutdown() {
 }
 
 IInterface* GraphicsModule::QueryInterface(std::string_view name, u32 version) {
-  return FindModuleInterface<rex::gpu::IGraphicsSystem, IGraphicsControl>(GetOrCreateSystem(), name,
-                                                                          version);
+  return FindModuleInterface<rex::gpu::IGraphicsSystem, rex::gpu::IGpuDebug, IGraphicsControl>(
+      GetOrCreateSystem(), name, version);
 }
 
 }  // namespace rex::gpu

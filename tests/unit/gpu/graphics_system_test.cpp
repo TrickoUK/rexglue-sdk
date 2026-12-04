@@ -395,6 +395,42 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
   CHECK(g_fake.last_write_value.load() == 0x55);
 }
 
+REX_TEST_CASE("gpu debug reads the whole register file of a xenos driver", "[gpu]") {
+  GraphicsApp app("fake");
+  CHECK(REX_INTERFACE(rex::gpu::IGpuDebug) == nullptr);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  auto& state = StateOf(tool->GetRuntime());
+  REQUIRE(state.AttachSystems(app.GetGraphicsControl(), nullptr, nullptr, nullptr, nullptr,
+                              rex::VideoMode{}));
+  rex::gpu::IGpuDebug* debug = REX_INTERFACE(rex::gpu::IGpuDebug);
+  REQUIRE(debug != nullptr);
+  const rex::u32 count = debug->GetRegisterCount();
+  CHECK(count == 0x5003u);  // rex::xenos::RegisterFile::kRegisterCount
+
+  // Constants above the 0x4000-dword MMIO window are reachable (the fake driver reads 7).
+  std::array<rex::u32, 4> out{1, 1, 1, 1};
+  REQUIRE(debug->ReadRegisterFile(0x4FFE, 4, out.data()));
+  CHECK(out == std::array<rex::u32, 4>{7, 7, 7, 7});
+
+  out.fill(9);
+  CHECK_FALSE(debug->ReadRegisterFile(count - 2, 4, out.data()));
+  CHECK_FALSE(debug->ReadRegisterFile(count + 1, 0, out.data()));
+  CHECK(out[0] == 9);
+  CHECK(debug->ReadRegisterFile(count, 0, out.data()));
+}
+
+REX_TEST_CASE("gpu debug refuses reads without a xenos driver", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  rex::gpu::IGpuDebug* debug = REX_INTERFACE(rex::gpu::IGpuDebug);
+  REQUIRE(debug != nullptr);
+  rex::u32 value = 5;
+  CHECK_FALSE(debug->ReadRegisterFile(0x4000, 1, &value));
+  CHECK(value == 5);
+}
+
 REX_TEST_CASE("GetProcessRuntime is the loaded runtime and null after Unload", "[gpu][runtime]") {
   rex::test::LoadedTitle loaded;
   CHECK(REX_RUNTIME() == &loaded.runtime);
