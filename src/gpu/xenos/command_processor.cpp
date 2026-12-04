@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <bit>
 #include <bitset>
 #include <algorithm>
@@ -890,8 +891,24 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       break;
   }
 
-  REX_ASSERT(reader->GetReadOffset() ==
-             (data_start_offset + (count * sizeof(u32))) % reader->GetCapacity());
+  // The header gives the packet length, so a handler that reads less or more than the packet (a
+  // stub, or a count it does not expect) must not move the next packet header.
+  const size_t data_end_offset =
+      (data_start_offset + (count * sizeof(u32))) % reader->GetCapacity();
+  if (reader->GetReadOffset() != data_end_offset) {
+    static std::atomic<bool> logged_resync{false};
+    if (!logged_resync.exchange(true, std::memory_order_relaxed)) {
+      REXGPU_WARN(
+          "GPU: type 3 opcode {:02X} read {} of its {} dwords, resyncing to the packet end; "
+          "further resyncs not logged",
+          opcode,
+          ((reader->GetReadOffset() + reader->GetCapacity() - data_start_offset) %
+           reader->GetCapacity()) /
+              sizeof(u32),
+          count);
+    }
+    reader->SetReadOffset(data_end_offset);
+  }
   return result;
 }
 

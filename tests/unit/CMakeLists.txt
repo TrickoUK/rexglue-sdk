@@ -28,6 +28,7 @@ add_executable(
   gpu/fence_endianness_test.cpp
   gpu/graphics_system_test.cpp
   gpu/packet_header_test.cpp
+  gpu/packet_resync_test.cpp
   gpu/texture_info_test.cpp
   gpu/texture_layout_test.cpp
   gpu/primitive_processor_simd_test.cpp
