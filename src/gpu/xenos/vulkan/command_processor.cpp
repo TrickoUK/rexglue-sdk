@@ -35,6 +35,7 @@
 #include <rex/bit.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include "gpu/xenos/debug_frame_log.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
@@ -2137,11 +2138,19 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_current_frame_ = UINT32_MAX;
 }
 
+namespace {
+void FrameLogSwap(u64 frame, u64 bin_skipped_now, u32 fb, u32 w, u32 h);
+}  // namespace
+
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
+
+  // LOCAL DEBUG TOOL (FRAMELOG v2): the swap that ends the logged frame.
+  FrameLogSwap(frame_current_, bin_skipped_packets_, frontbuffer_ptr, frontbuffer_width,
+               frontbuffer_height);
 
   if (!graphics_system_)
     return;
@@ -3420,6 +3429,12 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 //                                (warn level, "FRAMELOG") and delete <path>.
 //   REX_SKIP_PS=<hex,hex,...>    skip draws whose pixel shader ucode hash is listed.
 //   REX_SKIP_VS=<hex,hex,...>    same for vertex shaders.
+//   REX_LOG_MEMEXPORT=1|frame    log memexport draws (MEMEXPORT lines); "frame" = only while a
+//                                FRAMELOG frame is being logged.
+//   REX_LOG_PSCONST=<ps hash>    in FRAMELOG frames, extra constants/texture dumps for that PS;
+//                                dumps go to REX_LOG_PSCONST_DIR, else the trigger file's dir.
+// FRAMELOG v2 appends " v2 ..." to draw and resolve lines (see gpu/xenos/debug_frame_log.h) and
+// adds "FRAMELOG <i> DROP ..." (draws dropped before the log point) and "FRAMELOG <i> SWAP ...".
 namespace {
 struct DebugDrawTool {
   std::string trigger_path;
@@ -3427,8 +3442,16 @@ struct DebugDrawTool {
   u64 logging_frame = UINT64_MAX;
   u64 last_checked_frame = UINT64_MAX;
   u32 event_index = 0;
+  u64 bin_skipped_at_begin = 0;
+  std::string psconst_dir;
   DebugDrawTool() {
     if (const char* t = std::getenv("REX_FRAMELOG_TRIGGER")) trigger_path = t;
+    if (const char* d = std::getenv("REX_LOG_PSCONST_DIR")) {
+      psconst_dir = d;
+    } else if (!trigger_path.empty()) {
+      psconst_dir = std::filesystem::path(trigger_path).parent_path().string();
+    }
+    if (psconst_dir.empty()) psconst_dir = ".";
     auto parse = [](const char* env, std::vector<u64>& out) {
       if (const char* v = std::getenv(env)) {
         std::string list(v);
@@ -3447,7 +3470,7 @@ struct DebugDrawTool {
     parse("REX_SKIP_VS", skip_vs);
   }
   // Returns true while the current frame is being logged.
-  bool Logging(u64 frame) {
+  bool Logging(u64 frame, u64 bin_skipped_now = 0) {
     if (frame != last_checked_frame) {
       last_checked_frame = frame;
       if (logging_frame != UINT64_MAX && frame != logging_frame) {
@@ -3460,6 +3483,7 @@ struct DebugDrawTool {
         std::filesystem::remove(trigger_path, ec);
         logging_frame = frame;
         event_index = 0;
+        bin_skipped_at_begin = bin_skipped_now;
         REXGPU_WARN("FRAMELOG begin frame {}", frame);
       }
     }
@@ -3469,6 +3493,22 @@ struct DebugDrawTool {
 DebugDrawTool& GetDebugDrawTool() {
   static DebugDrawTool tool;
   return tool;
+}
+void FrameLogSwap(u64 frame, u64 bin_skipped_now, u32 fb, u32 w, u32 h) {
+  DebugDrawTool& tool = GetDebugDrawTool();
+  if (!tool.Logging(frame, bin_skipped_now)) return;
+  REXGPU_WARN("FRAMELOG {:4} SWAP fb {:08X} {}x{} binskips {}", tool.event_index++, fb, w, h,
+              bin_skipped_now - tool.bin_skipped_at_begin);
+}
+bool MemexportLogEnabled(u64 frame, u64 bin_skipped_now) {
+  switch (rex::gpu::frame_log::GetMemexportLogMode()) {
+    case rex::gpu::frame_log::MemexportLogMode::kAlways:
+      return true;
+    case rex::gpu::frame_log::MemexportLogMode::kFrame:
+      return GetDebugDrawTool().Logging(frame, bin_skipped_now);
+    default:
+      return false;
+  }
 }
 }  // namespace
 
@@ -3527,7 +3567,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         IsReadbackMemexportEnabled() && GetXenosSettings().memexport_cpu.Get()
             ? &memexport_vertex_written_to_guest
             : nullptr);
-    if (std::getenv("REX_LOG_MEMEXPORT")) {
+    if (MemexportLogEnabled(frame_current_, bin_skipped_packets_)) {
       u32 total = 0;
       for (const auto& r : memexport_ranges_) total += r.size_bytes;
       REXGPU_WARN("MEMEXPORT vs {:016X} narrowed {} ranges {} first {:08X} bytes {} n {}",
@@ -3537,10 +3577,21 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
+  // LOCAL DEBUG TOOL (FRAMELOG v2): draws dropped before the FRAMELOG draw line.
+  auto log_drop = [&](const char* reason) {
+    DebugDrawTool& tool = GetDebugDrawTool();
+    if (!tool.Logging(frame_current_, bin_skipped_packets_)) return;
+    REXGPU_WARN("FRAMELOG {:4} DROP vs {:016X} prim {} n {} reason {} pred {} bin {:016X}/{:016X}",
+                tool.event_index++, vertex_shader->GetUcodeDataHash(),
+                static_cast<u32>(prim_type), index_count, reason,
+                current_packet_predicated_ ? 1 : 0, bin_mask_, bin_select_);
+  };
+
   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
   bool is_rasterization_done =
       draw_state::IsRasterizationPotentiallyDone(regs, primitive_polygonal);
   if (surface_pitch_is_zero && is_rasterization_done) {
+    log_drop("surface_pitch_0");
     return true;
   }
   VulkanShader* pixel_shader = nullptr;
@@ -3558,11 +3609,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   } else {
     // The pipeline cache requires the pixel shader disabled here.
     if (!memexport_used_vertex) {
+      log_drop("no_rasterization");
       return true;
     }
   }
   bool memexport_used_pixel = pixel_shader && (pixel_shader->GetMemExportEMWritten() != 0);
-  if (memexport_used_pixel && std::getenv("REX_LOG_MEMEXPORT")) {
+  if (memexport_used_pixel && MemexportLogEnabled(frame_current_, bin_skipped_packets_)) {
     REXGPU_WARN("MEMEXPORT pixel shader {:016X}", pixel_shader->GetUcodeDataHash());
   }
   if (is_rasterization_done &&
@@ -3571,6 +3623,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     pixel_shader = nullptr;
     memexport_used_pixel = false;
     if (!memexport_used_vertex) {
+      log_drop("rasterization_done");
       return true;
     }
   }
@@ -3594,12 +3647,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         std::find(tool.skip_vs.begin(), tool.skip_vs.end(), vs_hash) != tool.skip_vs.end() ||
         (ps_hash &&
          std::find(tool.skip_ps.begin(), tool.skip_ps.end(), ps_hash) != tool.skip_ps.end());
-    if (tool.Logging(frame_current_)) {
+    if (tool.Logging(frame_current_, bin_skipped_packets_)) {
       auto surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
       auto color_mask = regs.Get<xenos::reg::RB_COLOR_MASK>();
       std::string rts;
+      u32 v2_rt_mask = 0;
       for (u32 i = 0; i < 4; ++i) {
         if (!((color_mask.value >> (i * 4)) & 0xF) || !pixel_shader) continue;
+        v2_rt_mask |= 1u << i;
         auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
         rts += std::format(" rt{}=b{}:{}", i, static_cast<u32>(ci.color_base),
                            xenos::GetColorRenderTargetFormatName(ci.color_format));
@@ -3629,14 +3684,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
             const u32 len = std::max<u32>(w, 32) * std::max<u32>(h, 32) * 8 *
                             (tf.dimension == xenos::DataDimension::k3D ? (tf.size_3d.depth + 1) : 1);
             if (const u8* src = GetPhysicalForRead(physical_memory_, addr, len)) {
-              std::string path = std::format("/tmp/claude-1000/s/544508971366/scratchpad/tex_{:08X}_{}_{}x{}{}.bin", addr,
+              std::string path = std::format("{}/tex_{:08X}_{}_{}x{}{}.bin", tool.psconst_dir, addr,
                                              static_cast<u32>(tf.format), w, h, tf.tiled ? "T" : "");
               if (FILE* f = std::fopen(path.c_str(), "wb")) { std::fwrite(src, 1, len, f); std::fclose(f); }
             }
             if (const u32 mip_addr = static_cast<u32>(tf.mip_address) << 12) {
               const u32 mip_len = len;
               if (const u8* msrc = GetPhysicalForRead(physical_memory_, mip_addr, mip_len)) {
-                std::string mpath = std::format("/tmp/claude-1000/s/544508971366/scratchpad/tex_{:08X}_mips_{:08X}.bin", addr, mip_addr);
+                std::string mpath = std::format("{}/tex_{:08X}_mips_{:08X}.bin", tool.psconst_dir, addr, mip_addr);
                 if (FILE* f = std::fopen(mpath.c_str(), "wb")) { std::fwrite(msrc, 1, mip_len, f); std::fclose(f); }
               }
             }
@@ -3672,11 +3727,29 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           texs += std::format(" c{}=({:g},{:g},{:g},{:g})", c, v[0], v[1], v[2], v[3]);
         }
       }
-      REXGPU_WARN("FRAMELOG {:4} draw vs {:016X} ps {:016X} prim {} n {} pitch {} msaa {}{}{}{}{}",
+      std::vector<u32> v2_vs_fetch, v2_ps_fetch;
+      for (const auto& binding : vertex_shader->GetTextureBindings()) {
+        v2_vs_fetch.push_back(binding.fetch_constant);
+      }
+      if (pixel_shader) {
+        for (const auto& binding : pixel_shader->GetTextureBindings()) {
+          v2_ps_fetch.push_back(binding.fetch_constant);
+        }
+      }
+      rex::gpu::frame_log::DrawV2Extras v2;
+      v2.bin_mask = bin_mask_;
+      v2.bin_select = bin_select_;
+      v2.predicated = current_packet_predicated_;
+      v2.memexport_vs = memexport_used_vertex;
+      v2.memexport_ps = memexport_used_pixel;
+      v2.rt_mask = v2_rt_mask;
+      v2.vs_fetch_constants = v2_vs_fetch;
+      v2.ps_fetch_constants = v2_ps_fetch;
+      REXGPU_WARN("FRAMELOG {:4} draw vs {:016X} ps {:016X} prim {} n {} pitch {} msaa {}{}{}{}{}{}",
                   tool.event_index++, vs_hash, ps_hash, static_cast<u32>(prim_type), index_count,
                   static_cast<u32>(surface_info.surface_pitch),
                   static_cast<u32>(surface_info.msaa_samples), rts, depth, texs,
-                  skip ? " SKIPPED" : "");
+                  skip ? " SKIPPED" : "", rex::gpu::frame_log::FormatDrawV2(regs, v2));
     }
     if (skip) {
       return true;
@@ -4673,7 +4746,7 @@ bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
 
-  if (GetDebugDrawTool().Logging(frame_current_)) {
+  if (GetDebugDrawTool().Logging(frame_current_, bin_skipped_packets_)) {
     // LOCAL DEBUG TOOL, see DebugDrawTool.
     const xenos::RegisterFile& regs = *register_file_;
     auto cc = regs.Get<xenos::reg::RB_COPY_CONTROL>();
@@ -4684,7 +4757,7 @@ bool VulkanCommandProcessor::IssueCopy() {
     auto depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
     REXGPU_WARN(
         "FRAMELOG {:4} RESOLVE src {} ({}) cmd {} clr c{} d{} -> {:08X} fmt {} {}x{} "
-        "surface_pitch {}",
+        "surface_pitch {}{}",
         GetDebugDrawTool().event_index++, static_cast<u32>(cc.copy_src_select),
         cc.copy_src_select >= 4
             ? std::format("depth b{}", static_cast<u32>(depth_info.depth_base))
@@ -4695,7 +4768,12 @@ bool VulkanCommandProcessor::IssueCopy() {
         regs[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)],
         static_cast<u32>(di.copy_dest_format), static_cast<u32>(dp.copy_dest_pitch),
         static_cast<u32>(dp.copy_dest_height),
-        static_cast<u32>(regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch));
+        static_cast<u32>(regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch),
+        rex::gpu::frame_log::FormatResolveV2(
+            regs,
+            GetPhysicalForRead<f32>(physical_memory_, regs.GetVertexFetch(0).address * sizeof(u32),
+                                    6 * sizeof(f32)),
+            current_packet_predicated_));
   }
 
   if (!BeginSubmission(true)) {

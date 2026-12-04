@@ -740,10 +740,13 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
                 reader->GetReadCount(), count * sizeof(u32));
   }
 
+  // LOCAL DEBUG (FRAMELOG v2): remember whether the packet is bin-predicated.
+  current_packet_predicated_ = (packet & 1) != 0;
   if (packet & 1) {
     bool any_pass = (bin_select_ & bin_mask_) != 0 ||
                     GetXenosSettings().ignore_bin_predication.Get();
     if (!any_pass) {
+      ++bin_skipped_packets_;
       static bool logged_bin_skip = false;
       if (!logged_bin_skip) {
         logged_bin_skip = true;

@@ -443,6 +443,10 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u64 bin_select_ = 0xFFFFFFFFull;
   u64 bin_mask_ = 0xFFFFFFFFull;
+  /** LOCAL DEBUG (FRAMELOG v2): the packet being executed has the predicate bit set. */
+  bool current_packet_predicated_ = false;
+  /** LOCAL DEBUG (FRAMELOG v2): bin-predicated packets skipped so far. */
+  u64 bin_skipped_packets_ = 0;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

@@ -38,6 +38,7 @@ add_executable(
   gpu/xenos_base_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
+  gpu/debug_frame_log_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
