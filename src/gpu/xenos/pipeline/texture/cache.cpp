@@ -309,8 +309,11 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
     }
     u32 old_host_swizzle = binding.host_swizzle;
     binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
-    binding.integer_scale_bits = GetIntegerScaleBits(fetch.format, fetch.num_format,
-                                                     binding.host_swizzle, binding.swizzled_signs);
+    binding.integer_scale_bits =
+        GetXenosSettings().texture_integer_scale.Get()
+            ? GetIntegerScaleBits(fetch.format, fetch.num_format, binding.host_swizzle,
+                                  binding.swizzled_signs)
+            : 0;
 
     bool key_changed = binding.key != old_key;
     bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);

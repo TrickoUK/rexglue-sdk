@@ -82,6 +82,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
+  REX_SETTING(bool, texture_integer_scale, true,
+              "Scale fixed-point texture fetches with an integer num_format to the guest integer "
+              "range (Xenia Canary d119505289). Off restores the v0.12 behaviour (Blur's menu "
+              "backgrounds turn patchy white with it on)");
   REX_SETTING(bool, ignore_bin_predication, false,
               "Debug: execute bin-predicated PM4 packets regardless of the bin select/mask "
               "(predicated tiling); swaps stay skipped");
