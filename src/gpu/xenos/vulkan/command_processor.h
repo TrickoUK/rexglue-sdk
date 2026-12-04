@@ -474,6 +474,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
   // Counters for the periodic deferred-memexport sync log.
   u64 memexport_sync_waits_ = 0;
+  u64 memexport_sync_idle_waits_ = 0;
+  bool in_prepare_for_wait_ = false;
   u64 memexport_queued_guest_writes_ = 0;
   u64 memexport_sync_log_time_ = 0;
   struct DeferredMemexportReadback;

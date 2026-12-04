@@ -91,6 +91,16 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_pixel, true,
               "Read back pixel shader memexport to guest memory (off: the data stays on the GPU, "
               "for titles whose CPU never reads it)");
+  REX_SETTING(bool, memexport_sync_fences, true,
+              "Hold GPU fence writes until pending memexport readbacks reach guest memory "
+              "(correct, but waits for the GPU at interrupts and swaps)");
+  REX_SETTING(bool, memexport_sync_at_packets, true,
+              "With memexport_sync_fences, also wait for pending memexport readbacks at "
+              "interrupt, swap and COND_WRITE packets (off: only when the command processor "
+              "idles or polls, fences stay queued)");
+  REX_SETTING(bool, memexport_submit_after_readback, false,
+              "Submit the GPU work right after each deferred memexport readback is recorded, so "
+              "the data reaches guest memory sooner");
   REX_SETTING(bool, memexport_cpu_verify, false,
               "Debug: also read back CPU-run memexport draws from the GPU (synchronously) and log "
               "where the CPU data differs");
