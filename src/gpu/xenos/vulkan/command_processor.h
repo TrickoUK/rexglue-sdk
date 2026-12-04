@@ -452,7 +452,10 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void ClearTransientDescriptorPools();
   bool IssueCopyReadbackResolvePath();
-  bool IssueDrawMemexportReadbackFullPath(u32 total_size);
+  bool IssueDrawMemexportReadbackFullPath(u32 total_size, bool verify_only = false);
+  u64 memexport_verify_draws_ = 0;
+  u64 memexport_verify_bad_draws_ = 0;
+  u64 memexport_verify_logged_ = 0;
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
   // Copies the current guest contents of memexport_ranges_ (concatenated) into snapshot.
   void CaptureMemexportSnapshot(std::vector<u8>& snapshot, u32 total_size);
