@@ -82,6 +82,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
+  REX_SETTING(bool, ignore_bin_predication, false,
+              "Debug: execute bin-predicated PM4 packets regardless of the bin select/mask "
+              "(predicated tiling); swaps stay skipped");
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");

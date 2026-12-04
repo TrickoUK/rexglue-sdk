@@ -723,7 +723,17 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
   }
 
   if (packet & 1) {
-    bool any_pass = (bin_select_ & bin_mask_) != 0;
+    bool any_pass = (bin_select_ & bin_mask_) != 0 ||
+                    GetXenosSettings().ignore_bin_predication.Get();
+    if (!any_pass) {
+      static bool logged_bin_skip = false;
+      if (!logged_bin_skip) {
+        logged_bin_skip = true;
+        REXGPU_WARN("GPU: skipping bin-predicated packet (opcode {:02X}, select {:016X}, mask "
+                    "{:016X}); further skips not logged",
+                    opcode, bin_select_, bin_mask_);
+      }
+    }
     if (!any_pass || opcode == PM4_XE_SWAP) {
       reader->AdvanceRead(count * sizeof(u32));
       return true;
