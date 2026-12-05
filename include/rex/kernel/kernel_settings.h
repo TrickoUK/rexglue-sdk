@@ -28,6 +28,9 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
+  REX_SETTING(bool, wait_stats, false,
+              "Log every 5 s the guest waits with the most blocked time, by thread and caller "
+              "(diagnostic)");
 
   KernelSettings();
 };

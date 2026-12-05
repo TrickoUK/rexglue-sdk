@@ -36,6 +36,9 @@
 #include "kernel/kernel_pool.h"
 
 #include "kernel/thread_wait.h"
+#include "kernel/object/wait_stats.h"
+#include <rex/kernel/kernel_settings.h>
+#include <rex/kernel/thread_state.h>
 
 namespace rex::kernel {
 
@@ -122,6 +125,63 @@ std::chrono::milliseconds TimeoutOf(u64* opt_timeout) {
                            TimeoutFromTicks(static_cast<i64>(*opt_timeout)).count())))
                      : std::chrono::milliseconds::max();
 }
+
+WaitStats& GlobalWaitStats() {
+  static WaitStats stats;
+  return stats;
+}
+
+/**
+ * Times one guest wait for kernel.wait_stats. Off by default; the check is one setting read.
+ */
+class WaitProbe {
+ public:
+  WaitProbe(TitleRuntime& runtime, size_t objects, std::chrono::milliseconds timeout)
+      : enabled_(runtime.GetKernelSettings().wait_stats.Get()) {
+    if (!enabled_) {
+      return;
+    }
+    sample_.objects = static_cast<u32>(objects);
+    sample_.timeout_ms =
+        timeout == std::chrono::milliseconds::max() ? -1 : static_cast<i64>(timeout.count());
+    sample_.host_thread_id = rex::platform::GetCallerSystemThreadID();
+    if (ThreadState* state = ThreadState::Get()) {
+      sample_.thread_id = state->GetThreadID();
+      if (state->GetContext()) {
+        sample_.caller = static_cast<u32>(state->GetContext()->lr);
+      }
+    }
+    start_ = std::chrono::steady_clock::now();
+  }
+
+  void Finish(bool timed_out) {
+    if (!enabled_) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    sample_.elapsed_us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(now - start_).count());
+    sample_.timed_out = timed_out;
+    WaitStats& stats = GlobalWaitStats();
+    stats.Record(sample_, [] {
+      KernelThread* thread = KernelThread::IsInThread() ? KernelThread::GetCallingThread() : nullptr;
+      return thread ? thread->GetName() : std::string("host");
+    });
+    constexpr auto kPeriod = std::chrono::seconds(5);
+    if (stats.Due(now, kPeriod)) {
+      const u64 window_us = std::chrono::duration_cast<std::chrono::microseconds>(kPeriod).count();
+      REXKRNL_INFO("kernel.wait_stats: guest waits with the most blocked time in the last 5 s");
+      for (const std::string& line : stats.TakeReport(24, window_us)) {
+        REXKRNL_INFO("  {}", line);
+      }
+    }
+  }
+
+ private:
+  bool enabled_;
+  WaitSample sample_{};
+  std::chrono::steady_clock::time_point start_{};
+};
 
 X_STATUS MapResult(rex::platform::WaitResult result) {
   switch (result) {
@@ -250,12 +310,14 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
   const auto timeout = TimeoutOf(opt_timeout);
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  WaitProbe probe(runtime, 1, timeout);
   auto result = WaitGuest(
       alertable, timeout,
       [&](std::chrono::milliseconds left) {
         return rex::platform::Wait(target.handle, true, left);
       },
       IsCallback);
+  probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && target.mutant &&
@@ -276,6 +338,7 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
   bool signaled = !signal.handle;
+  WaitProbe probe(runtime, 1, TimeoutOf(opt_timeout));
   auto result = WaitGuest(
       alertable, TimeoutOf(opt_timeout),
       [&](std::chrono::milliseconds left) {
@@ -286,6 +349,7 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
         return rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
       },
       IsCallback);
+  probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && wait.mutant &&
@@ -322,12 +386,14 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
     std::pair<rex::platform::WaitResult, size_t> result{rex::platform::WaitResult::kSuccess,
                                                         idle_index};
     if (idle_index == objects.size()) {
+      WaitProbe probe(runtime, objects.size(), timeout);
       result = WaitGuest(
           alertable, timeout,
           [&](std::chrono::milliseconds left) {
             return rex::platform::WaitAny(wait_handles.data(), wait_handles.size(), true, left);
           },
           [](const auto& r) { return IsCallback(r.first); });
+      probe.Finish(result.first == rex::platform::WaitResult::kTimeout);
     } else if (!wait_handles.empty()) {
       const auto polled = rex::platform::WaitAny(wait_handles.data(), wait_handles.size(), true,
                                                  std::chrono::milliseconds(0));
@@ -357,12 +423,14 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
         return static_cast<X_STATUS>(X_STATUS_ABANDONED_WAIT_0 + result.second);
     }
   }
+  WaitProbe probe(runtime, objects.size(), timeout);
   auto result = WaitGuest(
       alertable, timeout,
       [&](std::chrono::milliseconds left) {
         return rex::platform::WaitAll(wait_handles.data(), wait_handles.size(), true, left);
       },
       IsCallback);
+  probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   switch (result) {
     case rex::platform::WaitResult::kSuccess: {

@@ -99,7 +99,7 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 | `apu.force_stereo` | `bool` | `false` | init only | Open the device with 2 channels and fold the mix to stereo, even when the device offers more. |
 | `apu.peak_limit` | `f64` | `0.0` |  | Silences a stream whose peak stays above it. 0 is off. 0.0 to 8.0. |
 | `apu.max_queued_frames` | `u32` | `8` | locked in game | Frames one stream may queue. 4 to 64. |
-| `apu.xma_stats` | `bool` | `false` | init only | Diagnostics: every 5 s and at each stream end, log each XMA context's counters (kicks, frames, failures, loops, buffer swaps, multi-stream packets, stalls) with the level and zero crossing rate of its output, and each render client's per channel level. See `docs/AUDIO-AUDIT.md`. |
+| `apu.xma_stats` | `bool` | `false` | init only | Diagnostics: every 5 s and at each stream end, log each XMA context's counters (kicks, frames, failures, loops, buffer swaps, multi-stream packets, stalls) with the level and zero crossing rate of its output and its output rate as a share of real time, and each render client's per channel level, the share of its frames that repeat an earlier frame bit for bit (a title mixer replaying old buffers) and the host time its callback took. See `docs/AUDIO-AUDIT.md`. |
 | `apu.xma_log_kicks` | `u32` | `0` | init only | Diagnostics: log the context state at the first N kicks, locks and clears of each XMA context. |
 | `apu.dump_dir` | `string` | `""` | init only | Diagnostics: write `xma/ctx*_s*.wav` (each XMA stream as decoded for the title), `guest_client*.wav` (the title's 6 channel frames) and `host_mix*.wav` (what the device gets) to this folder. Empty is off. |
 | `apu.dump_max_streams` | `u32` | `512` | init only | XMA stream files `apu.dump_dir` writes before it stops. |
@@ -315,6 +315,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
+| `kernel.wait_stats` | `bool` | `false` |  | Diagnostics: every 5 s, log the guest waits with the most blocked time by thread and calling address, with their timeouts, how many timed out and the worst return past the timeout. Finds the thread a real time loop (an audio mixer, for example) blocks in. |
 
 ### title
 

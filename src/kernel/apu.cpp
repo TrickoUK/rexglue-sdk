@@ -131,9 +131,22 @@ void APU::WorkerMain() {
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
         u64 args[] = {client_callback_arg};
+        const auto start = std::chrono::steady_clock::now();
         StateOf(runtime_).GetFunctionDispatcher()->Execute(
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
             std::size(args));
+        if (diag_stats_) {
+          // A callback that blocks waits on the title's mixer thread; one that returns at once
+          // while the frames repeat (APU client ... repeats) hands over buffers it did not refill.
+          const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::steady_clock::now() - start)
+                                              .count());
+          std::lock_guard lock(mutex_);
+          ClientDiagnostics& diag = client_diag_[index];
+          ++diag.callbacks;
+          diag.callback_us += us;
+          diag.callback_max_us = std::max(diag.callback_max_us, us);
+        }
       }
       pumped = true;
     }
@@ -272,6 +285,11 @@ void APU::RecordFrame(u32 index,
   ClientDiagnostics& diag = client_diag_[index];
   ++diag.frames;
   if (diag_stats_) {
+    if (!diag.repeats) {
+      diag.repeats =
+          std::make_unique<rex::apu::FrameRepeatDetector<rex::apu::kAudioFrameSamples>>();
+    }
+    diag.repeats->Add(frame);
     for (u32 channel = 0; channel < kChannels; ++channel) {
       for (u32 n = 0; n < kSamples; ++n) {
         diag.window[channel].Add(frame[channel * kSamples + n]);
@@ -324,6 +342,32 @@ void APU::LogDiagnostics() {
       }
     }
     REXAPU_INFO("APU client {} frames {}{}", i, diag.frames, channels);
+    if (diag.repeats) {
+      const auto& rep = *diag.repeats;
+      std::string lags;
+      for (u32 l = 0; l < rep.by_lag().size(); ++l) {
+        if (rep.by_lag()[l]) {
+          lags += std::format(" lag{} {}", l + 1, rep.by_lag()[l]);
+        }
+      }
+      REXAPU_INFO(
+          "APU client {} window: {} frames, {} silent, {} repeat an earlier frame ({:.0f}%){} | "
+          "callbacks {} avg {} us max {} us",
+          i, rep.frames(), rep.silent(), rep.repeats(), rep.RepeatRatio() * 100.0, lags,
+          diag.callbacks, diag.callbacks ? diag.callback_us / diag.callbacks : 0,
+          diag.callback_max_us);
+      // A real mixer never repeats a non silent frame bit for bit. Repeats at one lag mean the
+      // title replays a ring of that many frames, its mixer is not producing new audio in time.
+      if (!diag.repeat_warned && rep.frames() - rep.silent() >= 200 && rep.RepeatRatio() > 0.25) {
+        diag.repeat_warned = true;
+        REXAPU_WARN(
+            "APU client {}: {:.0f}% of the audible frames repeat the frame {} before them; the "
+            "title's mixer replays old buffers, it is not producing new audio in real time",
+            i, rep.RepeatRatio() * 100.0, rep.DominantLag());
+      }
+      diag.repeats->ResetCounts();
+    }
+    diag.callbacks = diag.callback_us = diag.callback_max_us = 0;
     diag.window = {};
   }
   xma_decoder_->LogStats();

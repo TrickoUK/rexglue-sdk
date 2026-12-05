@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -431,6 +432,8 @@ class XMAContext {
   const XMAOptions* options_ = nullptr;
   XMAContextStats stats_;
   XMAContextStats logged_stats_;
+  /** When logged_stats_ was taken, for the decode rate. */
+  std::chrono::steady_clock::time_point logged_time_{};
   /** Level and zero crossings of the decoded output's first channel, for apu.xma_stats. */
   u64 signal_samples_ = 0;
   u64 signal_zero_crossings_ = 0;

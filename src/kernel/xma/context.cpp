@@ -930,16 +930,28 @@ void XMAContext::LogStatsLocked(const char* reason) {
   const f64 zcr = signal_samples_ > 1 ? static_cast<f64>(signal_zero_crossings_) /
                                             static_cast<f64>(signal_samples_ - 1)
                                       : 0.0;
+  // Output since the last line against the stream's rate. A voice that plays all the time reads
+  // about 100%; much less while it plays means the title asks for audio slower than real time.
+  const auto now = std::chrono::steady_clock::now();
+  f64 realtime = 0.0;
+  if (logged_stats_.kicks && t.sample_rate && t.channels) {
+    const f64 seconds = std::chrono::duration<f64>(now - logged_time_).count();
+    const f64 samples = static_cast<f64>(t.blocks_written - logged_stats_.blocks_written) *
+                        kOutputBytesPerBlock / (2.0 * t.channels);
+    realtime = seconds > 0.0 ? 100.0 * samples / seconds / t.sample_rate : 0.0;
+  }
   REXAPU_INFO(
       "XMA ctx {} [{}] {} Hz {}ch sdc {} pad {} out_blocks {} loop {} | kicks {} frames {} "
       "fail {} blocks {} loops {} swaps {} skipFF {} substream {} xma2 {} xma1 {} nodata {} "
-      "stalls {} reinit {} | ch0 rms {:.1f} dBFS peak {:.3f} zcr {:.3f}",
+      "stalls {} reinit {} | output {:.0f}% of real time since the last line | ch0 rms {:.1f} "
+      "dBFS peak {:.3f} zcr {:.3f}",
       GetID(), reason, t.sample_rate, t.channels, t.subframe_decode_count, t.output_padding,
       t.output_blocks, t.loop_count, t.kicks, t.frames_decoded, t.decode_failures,
       t.blocks_written, t.loop_jumps, t.buffer_swaps, t.full_skip_packets, t.substream_packets,
-      t.xma2_packets, t.xma1_packets, t.no_input_stops, t.stalls, t.codec_reinits, rms_db,
-      signal_peak_, zcr);
+      t.xma2_packets, t.xma1_packets, t.no_input_stops, t.stalls, t.codec_reinits, realtime,
+      rms_db, signal_peak_, zcr);
   logged_stats_ = stats_;
+  logged_time_ = now;
 }
 
 void XMAContext::EndStreamDiagnostics(const char* reason) {

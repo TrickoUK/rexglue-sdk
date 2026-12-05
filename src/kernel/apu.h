@@ -27,6 +27,7 @@
 #include <rex/types.h>
 #include <rex/utility.h>
 
+#include "apu/frame_repeat.h"
 #include "apu/wav_writer.h"
 
 namespace rex {
@@ -138,8 +139,14 @@ class APU : public NonCopyable {
   struct ClientDiagnostics {
     std::unique_ptr<rex::apu::WavWriter> wav;
     std::array<rex::apu::SignalStats, rex::apu::kAudioFrameChannels> window{};
+    std::unique_ptr<rex::apu::FrameRepeatDetector<rex::apu::kAudioFrameSamples>> repeats;
+    bool repeat_warned = false;
     u64 frames = 0;
     u32 sequence = 0;
+    /** Host time the title's render callback ran in the current window. */
+    u64 callbacks = 0;
+    u64 callback_us = 0;
+    u64 callback_max_us = 0;
   };
 
   void WorkerMain();

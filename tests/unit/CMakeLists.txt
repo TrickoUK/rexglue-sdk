@@ -10,6 +10,7 @@ add_executable(
   apu/audio_system_test.cpp
   apu/sdl3_audio_test.cpp
   apu/wav_writer_test.cpp
+  apu/frame_repeat_test.cpp
   hid/input_system_test.cpp
   hid/sdl3_input_test.cpp
   hid/bindings_test.cpp
@@ -51,6 +52,7 @@ add_executable(
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
   kernel/object_table_test.cpp
+  kernel/wait_stats_test.cpp
   kernel/shim_crt_test.cpp
   kernel/title_debug_output_test.cpp
   kernel/shim_math_test.cpp

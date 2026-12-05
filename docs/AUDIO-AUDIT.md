@@ -98,17 +98,67 @@ recompiled PowerPC code. The SDK only decodes XMA into the ring the title gives 
 The last case for the SDK side, a format or channel order error in the mixer, would hit Blur too,
 and Blur records correctly, so it is the least likely.
 
-## Diagnostics (this branch)
+## Split/Second after the multi-stream fixes: the title's mixer replays old chunks
 
-All off by default, all init-only settings (`--apu.<name>=<value>` on the command line or the
-title config):
+Dumps of a Split/Second race (`race-30s-driving`, native, `apu.dump_dir`, `apu.xma_stats`) after
+the fixes above, compared with Blur:
+
+- **XMA output is real audio.** The `xma/` files (44.1 kHz, stereo XMA2, sdc 4, 16 block output
+  rings) show engine, crash and music structure in spectrograms, no FFmpeg failures, peaks at full
+  scale only on loud material. Rate, stride and byte order are right (a wrong one would be obvious
+  in the spectrogram). The decoder runs inline at the kick, so a voice never waits for it.
+- **The title's final mix is old audio repeated.** In `guest_client0_s1` (the 6 channel frames the
+  title submits) 82-84% of the audible 256 sample frames are bit for bit equal to the frame 4
+  before them (1024 samples), 70% to the one 8 before, 59% to the one 12 before, and none to the
+  frame 1, 2 or 3 before. New audio comes in runs of 4 frames (sometimes 8), always starting at a
+  multiple of 4, 8 to 92 frames apart, on average about 6 new 1024 sample chunks a second where 47
+  are needed. Blur: no repeats. The discontinuity at every chunk boundary is the "machine noise".
+- **The voices are consumed at the same slow rate.** In the `xma_stats` lines, a voice that plays
+  through the window (ctx 4, 5, 7) writes about 650 blocks in 5 s, 8.4k samples a second, 19% of
+  its 44.1 kHz rate. The title kicks a context when its mixer needs more input, so this matches
+  the share of new mixer chunks: the mixer runs at about a fifth of real time and its output
+  stage fills the gaps by handing out the last 1024 sample chunk again.
+- **The submit side is on time.** 940 frames per 5 s are submitted (187.5 a second), so the
+  render callback is called at the right rate and the host mixer plays every frame; the SDK copies
+  each frame at submit time, so it cannot cause bit exact repeats.
+
+So the wrong stage is the title's mixer (XAudio2 linked into the title, recompiled), and it is
+starved or paced too slowly, not decoding wrongly. The render driver in `splitsecond1`
+(callback `0x88B1AE90`, registered by `0x88B1B220`): the callback signals a request event when
+frames were submitted before, waits (no timeout) for {stop, frame ready}, copies a 256 frame
+buffer, submits it and counts it. The engine thread (`0x88B18BE8`) waits on its events with a
+timeout of chunk/rate ms (about 21 ms for 1024 at 48 kHz) and renders passes; the chunk size it
+reads from the driver is 1024 (0x400, 512 with the low latency speaker flag). All three driver
+events are KEVENT headers the title builds in its own heap (request and ready synchronization,
+stop notification), so the SDK resolves them from the dispatcher header. No SDK wait or event
+semantic was found wrong for this pattern in reading. Likely causes, still to confirm with a run:
+
+1. the thread that mixes new chunks (the one that kicks the XMA contexts) blocks or wakes late,
+   on a lock it shares with the game thread or on a wait that returns well after its timeout;
+2. guest thread priorities are ignored by default (`runtime.ignore_thread_priorities=true`), and
+   the 360 runs the audio threads on their own hardware thread at high priority;
+3. a time source the engine paces itself by runs at the wrong rate.
+
+The diagnostics below (`kernel.wait_stats`, the repeat counter and callback time in the
+`APU client` lines, the real time share in the `XMA ctx` lines) separate these in one run.
+
+## Diagnostics
+
+All off by default (`--apu.<name>=<value>` or `--kernel.<name>=<value>` on the command line, or
+the title config):
 
 - `apu.xma_stats=true`: every 5 s (from the render client's submit thread) and when a stream is
   cleared or released, one line per active XMA context:
-  `XMA ctx <id> [periodic|cleared|released] <rate> Hz <n>ch sdc <n> pad <n> out_blocks <n> loop <n> | kicks frames fail blocks loops swaps skipFF substream xma2 xma1 nodata stalls reinit | ch0 rms <dBFS> peak zcr`,
-  and one line per render client: `APU client <i> frames <n> | ch<k> <dBFS> pk <peak> zcr <rate> ...`.
+  `XMA ctx <id> [periodic|cleared|released] <rate> Hz <n>ch sdc <n> pad <n> out_blocks <n> loop <n> | kicks frames fail blocks loops swaps skipFF substream xma2 xma1 nodata stalls reinit | output <%> of real time since the last line | ch0 rms <dBFS> peak zcr`,
+  and per render client `APU client <i> frames <n> | ch<k> <dBFS> pk <peak> zcr <rate> ...` and
+  `APU client <i> window: <n> frames, <n> silent, <n> repeat an earlier frame (<%>) lag<L> <n> ... | callbacks <n> avg <us> max <us>`.
   The zero crossing rate (zcr) is the share of samples where the sign changes: program material is
-  well under 0.1, white noise about 0.5. `fail` counts frames FFmpeg rejected.
+  well under 0.1, white noise about 0.5. `fail` counts frames FFmpeg rejected. The real time share
+  is about 100% for a voice that plays all the time. A repeat is a non silent frame equal bit for
+  bit to one of the 8 before it; a mixer never does that, so a high share means the title hands
+  out buffers it did not refill, and the lag is the length of its ring. Over 25% logs a warning
+  once per client. The callback time shows whether the title's callback blocks on its mixer (long)
+  or returns at once.
 - `apu.xma_log_kicks=N`: the full context state (buffers, packet counts, valid bits, read offset,
   rate, stereo, sdc, pad, output ring, loop fields, error status) at the first N kicks, locks and
   clears of each context.
@@ -117,10 +167,16 @@ title config):
   512), `guest_client<i>_s0_48000hz_6ch.wav` (float, the title's final mix as submitted), and
   `host_mix_s<n>_48000hz_<ch>ch.wav` (float, what the SDL device gets). Headers are rewritten every
   second, so files of a killed run still play.
+- `kernel.wait_stats=true`: every 5 s, the 24 guest waits with the most blocked time, by thread
+  (guest ID, OS ID as in the `t<number>` of log lines, name) and calling address (guest LR at the
+  wait export), with object count, timeout, number of waits, average and maximum time, how many
+  timed out and the worst return past the timeout. Look up the thread that kicks the XMA contexts
+  (the `t<number>` of the `XMA ctx` kick lines with `apu.xma_log_kicks`) and see where it blocks.
 
 Reading the dumps: clean `xma/` files and a noisy `guest_client` file point at the guest mixer
 (recompiled code, case 1). Noisy `xma/` files point at the decoder (cases 2, 3). A clean
-`guest_client` and a noisy `host_mix` point at the SDK mixer.
+`guest_client` and a noisy `host_mix` point at the SDK mixer. Repeats in `guest_client` (the
+`APU client ... window` line) point at the guest mixer's pacing rather than its arithmetic.
 
 ## Fix kill switches
 
@@ -129,4 +185,5 @@ Tests: `tests/unit/kernel/xma_decoder_test.cpp` ("keeps its stream across the in
 boundary", "follows the skip count of a packet with no frame start", "A frame header cut by the
 packet end", "An XMA kick that runs out of input outputs the rest of its frame"), each checking
 both the fixed and the old behaviour. The diagnostics have `tests/unit/apu/wav_writer_test.cpp`
-and "dump_dir writes the host mix as a float WAV file" (`audio_system_test.cpp`).
+and "dump_dir writes the host mix as a float WAV file" (`audio_system_test.cpp`),
+`tests/unit/apu/frame_repeat_test.cpp` and `tests/unit/kernel/wait_stats_test.cpp`.
