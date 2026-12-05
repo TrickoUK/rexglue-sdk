@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <format>
+#include <thread>
 
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -63,6 +64,9 @@ APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
     options.log_kicks = settings.xma_log_kicks.Get();
     options.dump_dir = settings.dump_dir.Get();
     options.dump_max_streams = settings.dump_max_streams.Get();
+    if (!settings.pace_render_callbacks.Get()) {
+      REXAPU_INFO("apu.pace_render_callbacks off: render callbacks run as the host device pulls");
+    }
     diag_stats_ = options.stats;
     dump_dir_ = options.dump_dir;
     if (!options.substream_skip || !options.split_header || !options.drain_frame) {
@@ -131,6 +135,14 @@ void APU::WorkerMain() {
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
         u64 args[] = {client_callback_arg};
+        if (audio_ && audio_->GetSettings().pace_render_callbacks.Get()) {
+          // Credits come in bursts of a host device buffer; the console calls once per frame.
+          const auto due = pacers_[index].Due(RenderCallbackPacer::Clock::now());
+          if (due > RenderCallbackPacer::Clock::now()) {
+            std::this_thread::sleep_until(due);
+          }
+          pacers_[index].OnCall(RenderCallbackPacer::Clock::now());
+        }
         const auto start = std::chrono::steady_clock::now();
         StateOf(runtime_).GetFunctionDispatcher()->Execute(
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,

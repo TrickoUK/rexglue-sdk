@@ -318,3 +318,79 @@ REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[ker
   apu.Shutdown();
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
 }
+
+TEST_CASE("Render callback pacer spaces a burst of credits by about a frame", "[kernel][apu]") {
+  using rex::kernel::RenderCallbackPacer;
+  using Clock = RenderCallbackPacer::Clock;
+  RenderCallbackPacer pacer;
+  const auto t0 = Clock::now();
+  // A device pull hands over 4 credits at t0; the calls run at t0, +4.8, +9.6, +14.4 ms.
+  auto at = t0;
+  for (int i = 0; i < 4; ++i) {
+    at = pacer.Due(t0);
+    if (i > 0) {
+      CHECK(at - t0 >= RenderCallbackPacer::kSpacing * i);
+    }
+    pacer.OnCall(at);
+  }
+  CHECK(RenderCallbackPacer::kSpacing == std::chrono::microseconds(4800));
+  // A call that comes late runs at once.
+  const auto late = at + std::chrono::milliseconds(20);
+  CHECK(pacer.Due(late) == late);
+}
+
+namespace {
+
+std::mutex g_call_mutex;
+std::vector<std::chrono::steady_clock::time_point> g_call_times;
+
+void TimedClientCallback(PPCContext&, rex::u8*) {
+  std::lock_guard lock(g_call_mutex);
+  g_call_times.push_back(std::chrono::steady_clock::now());
+}
+
+std::vector<std::chrono::steady_clock::duration> CallGapsForBurst(bool pace) {
+  {
+    std::lock_guard lock(g_call_mutex);
+    g_call_times.clear();
+  }
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  REQUIRE(audio->GetSettings().pace_render_callbacks.Set(pace));
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&TimedClientCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  // Registration gives the client its whole queue of credits at once, like a device pull.
+  REQUIRE(apu.RegisterClient(callback, 0));
+  const rex::u32 full = audio->GetSettings().max_queued_frames.Get();
+  REQUIRE(WaitFor([&] {
+    std::lock_guard lock(g_call_mutex);
+    return g_call_times.size() >= full;
+  }));
+  apu.Shutdown();
+  std::lock_guard lock(g_call_mutex);
+  std::vector<std::chrono::steady_clock::duration> gaps;
+  for (size_t i = 1; i < full; ++i) {
+    gaps.push_back(g_call_times[i] - g_call_times[i - 1]);
+  }
+  return gaps;
+}
+
+}  // namespace
+
+REX_TEST_CASE("APU calls a render client about once per frame, not in bursts", "[kernel][apu]") {
+  // The callback never submits, so the only credits are the registration burst.
+  const auto paced = CallGapsForBurst(true);
+  for (const auto gap : paced) {
+    CHECK(gap >= std::chrono::microseconds(4500));
+  }
+  // apu.pace_render_callbacks=false: the burst runs back to back.
+  const auto burst = CallGapsForBurst(false);
+  auto total = std::chrono::steady_clock::duration::zero();
+  for (const auto gap : burst) {
+    total += gap;
+  }
+  CHECK(total < rex::kernel::RenderCallbackPacer::kSpacing * burst.size() / 2);
+}

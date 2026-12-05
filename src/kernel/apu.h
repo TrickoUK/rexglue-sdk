@@ -28,6 +28,7 @@
 #include <rex/utility.h>
 
 #include "apu/frame_repeat.h"
+#include "kernel/render_callback_pacer.h"
 #include "apu/wav_writer.h"
 
 namespace rex {
@@ -170,6 +171,9 @@ class APU : public NonCopyable {
   bool parked_ = false;
   platform::Fence pause_fence_;
   std::unique_ptr<platform::Event> resume_event_;
+
+  /** apu.pace_render_callbacks: spaces the calls of each client. Used by the worker thread only. */
+  std::array<RenderCallbackPacer, kMaxClients> pacers_{};
 
   bool diag_stats_ = false;
   std::filesystem::path dump_dir_;

@@ -69,6 +69,7 @@ on this branch show whether a game hits it, **open** = known gap, not changed.
 | A5 | Render client frame | 6 ch x 256 big endian floats, planar | Same | Same, converted in `APU::SubmitFrame`, mixed in `apu/mix.cpp` (FL FR FC LFE SL SR) | Matches | - | matches |
 | A6 | Pacing | Pacing audio driver (6e5b8324) | Pump off the global lock, late pumps made up (12e3b422) | Device pull; credits returned per played frame, 8 queued | Different timing, not noise | low | matches in effect |
 | A7 | XMP (title music player) | Implemented | Implemented, host media apps | Not in scope | - | - | n/a |
+| A8 | Render client callback timing (console: audio interrupt, once per 256 sample frame) | Worker called per credit; the SDL driver asks for a 256 frame device buffer, so credits usually come back one at a time | Worker called per credit; the SDL driver does not ask for a buffer size (only its null `PacingAudioDriver` paces credits per frame) | Worker called per credit; credits came back in bursts of a whole host device buffer (about 4 frames) | Mixers that poll the submitted frame count (FMOD polled output) see the cursor jump a whole ring and replay old audio: Split/Second's 'machine noise' | high | **fixed** (`apu.pace_render_callbacks`) |
 
 ## Why one game can be noise while another is fine
 
@@ -165,6 +166,34 @@ the line) and logs the CPU time of every thread from `/proc/self/task/*/schedsta
 waiting for a CPU, as shares of the window). One more run tells running, starved or sleeping
 apart.
 
+### Cause: render callbacks came in bursts of a host device buffer (fixed, A8)
+
+Run `ss-audio3`: the thread that kicks the XMA contexts (guest 0x1A) is the **FMOD mixer thread**
+(name string "FMOD mixer thread", created by `0x88B73DC8` through FMOD's thread class,
+`0x88B66338`, whose loop `0x88B661E8` calls the update and then `Sleep(n)`). It sleeps 1 ms 4589
+times in 5 s and is on the CPU 3-4%. FMOD's polled output mixes when the output's play cursor has
+moved on to another block of its ring: the cursor is the count of frames the render callback has
+submitted, and the ring is 4 frames of 256 samples.
+
+On the console the audio interrupt calls the render callback once per 256 sample frame (every
+5.33 ms), so the cursor moves one block at a time. The SDK called the callback whenever a credit
+came back, and credits come back as the host device pulls its buffer: SDL3 on PipeWire pulls about
+1024 samples at once, so 4 credits came together and the callback ran 4 times back to back, then
+not for about 21 ms. Between two of FMOD's 1 ms polls the cursor jumped a whole ring and landed on
+the same block, so FMOD mixed nothing and the output thread handed out the old ring again: the
+lag-4 repeats. When a pull was not exactly 4 frames the cursor moved, and FMOD mixed new blocks,
+which is why the new runs are 4 frames long and start at irregular multiples of 4.
+
+Xenia Canary avoids it by asking SDL for a device buffer of one frame
+(`SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES` = 256, `sdl_audio_driver.cc`), which SDL may not honour.
+The SDK fix does not depend on the device: `apu.pace_render_callbacks` (default true) keeps the
+calls of each render client at least 4.8 ms apart (90% of a frame, `kernel/render_callback_pacer.h`),
+so a burst of credits is spread out like the interrupt would, and the average rate is still set by
+the credits. Tests: "Render callback pacer spaces a burst of credits by about a frame" and "APU
+calls a render client about once per frame, not in bursts" (`tests/unit/kernel/apu_test.cpp`; the
+second also shows the burst with the switch off). Blur's mixer is driven by the callback itself, so
+bursts did not hurt it. Likely cause until a run confirms it.
+
 ## Diagnostics
 
 All off by default (`--apu.<name>=<value>` or `--kernel.<name>=<value>` on the command line, or
@@ -203,7 +232,8 @@ Reading the dumps: clean `xma/` files and a noisy `guest_client` file point at t
 
 ## Fix kill switches
 
-`apu.xma_substream_skip`, `apu.xma_split_header`, `apu.xma_drain_frame` (all default `true`).
+`apu.xma_substream_skip`, `apu.xma_split_header`, `apu.xma_drain_frame`, `apu.pace_render_callbacks`
+(all default `true`).
 Tests: `tests/unit/kernel/xma_decoder_test.cpp` ("keeps its stream across the input buffer
 boundary", "follows the skip count of a packet with no frame start", "A frame header cut by the
 packet end", "An XMA kick that runs out of input outputs the rest of its frame"), each checking

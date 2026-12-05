@@ -53,6 +53,9 @@ class REX_APU_API AudioSettings final : public SettingOwner {
   REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
+  REX_SETTING(bool, pace_render_callbacks, true,
+              "Call each render client at most about once per 256 sample frame, as the console's "
+              "audio interrupt does, instead of in bursts as the host device pulls its buffer");
 
   // Diagnostics, all off by default. See docs/AUDIO-AUDIT.md.
   REX_SETTING(bool, xma_stats, false,
