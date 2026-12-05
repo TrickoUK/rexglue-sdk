@@ -81,6 +81,7 @@ X_STATUS XMADecoder::Setup() {
   for (size_t i = 0; i < kContextCount; ++i) {
     u32 context_ptr = context_data_first_ptr_ + i * sizeof(XMA_CONTEXT_DATA);
     XMAContext& context = contexts_[i];
+    context.SetOptions(&options_);
     if (context.Setup(i, GetAddressSpace(), context_ptr)) {
       REX_ASSERT_ALWAYS();
     }
@@ -275,6 +276,7 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
       if (value & 1) {
         u32 context_id = base_context_id + i;
         auto& context = contexts_[context_id];
+        context.LogEvent("lock");
         context.Disable();
         // Block until an in flight decode finishes before the guest may modify the context.
         context.WaitIdle(false);
@@ -286,6 +288,7 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
       if (value & 1) {
         u32 context_id = base_context_id + i;
         XMAContext& context = contexts_[context_id];
+        context.LogEvent("clear");
         context.Clear();
       }
     }
@@ -299,6 +302,17 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
     } else {
       REXAPU_WARN_ONCE(unhandled_write_once_, r,
                        "XMA: Write to unknown register ({:04X}) value {:08X}", r, value);
+    }
+  }
+}
+
+void XMADecoder::LogStats() {
+  if (!options_.stats) {
+    return;
+  }
+  for (XMAContext& context : contexts_) {
+    if (context.IsAllocated()) {
+      context.LogStats("periodic");
     }
   }
 }

@@ -16,7 +16,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -738,4 +742,43 @@ REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]
     CHECK(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
     CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
   });
+}
+
+REX_TEST_CASE("dump_dir writes the host mix as a float WAV file", "[apu]") {
+  rex::test::TempFolder dump("rex_audio_dump_");
+  Run({{"apu.driver", "fake"}, {"apu.force_stereo", "true"}, {"apu.dump_dir", dump.path.string()}},
+      [](rex::apu::IAudioSystem& audio) {
+        auto stream = audio.OpenStream([] {});
+        REQUIRE(stream);
+        Feeder feeder(audio, *stream, Constant(0.2f));
+        REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
+        audio.CloseStream(*stream);
+      });
+  const auto path = dump.path / "host_mix_s0_48000hz_2ch.wav";
+  REQUIRE(std::filesystem::exists(path));
+  std::ifstream file(path, std::ios::binary);
+  std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  REQUIRE(bytes.size() > 44);
+  CHECK(std::string(bytes.data(), 4) == "RIFF");
+  rex::u16 format = 0;
+  rex::u16 channels = 0;
+  rex::u32 data_size = 0;
+  std::memcpy(&format, bytes.data() + 20, 2);
+  std::memcpy(&channels, bytes.data() + 22, 2);
+  std::memcpy(&data_size, bytes.data() + 40, 4);
+  CHECK(format == 3);
+  CHECK(channels == 2);
+  CHECK(data_size == bytes.size() - 44);
+  // The constant 0.2 folded to stereo reaches the file once the stream plays.
+  const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+  bool found = false;
+  for (size_t at = 44; at + 4 <= bytes.size(); at += 4) {
+    rex::f32 sample = 0.0f;
+    std::memcpy(&sample, bytes.data() + at, 4);
+    if (Near(sample, expected, 1e-3f)) {
+      found = true;
+      break;
+    }
+  }
+  CHECK(found);
 }

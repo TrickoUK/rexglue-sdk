@@ -12,6 +12,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 
@@ -24,6 +26,8 @@
 #include <rex/kernel/types/status.h>
 #include <rex/types.h>
 #include <rex/utility.h>
+
+#include "apu/wav_writer.h"
 
 namespace rex {
 namespace kernel {
@@ -130,7 +134,17 @@ class APU : public NonCopyable {
     bool faded = false;
   };
 
+  /** Per client diagnostics of the frames the title submits (apu.xma_stats, apu.dump_dir). */
+  struct ClientDiagnostics {
+    std::unique_ptr<rex::apu::WavWriter> wav;
+    std::array<rex::apu::SignalStats, rex::apu::kAudioFrameChannels> window{};
+    u64 frames = 0;
+    u32 sequence = 0;
+  };
+
   void WorkerMain();
+  void RecordFrame(u32 index, const std::array<f32, rex::apu::kAudioFrameSamples>& frame);
+  void LogDiagnostics();
 
   TitleRuntime& runtime_;
   rex::apu::IAudioSystem* audio_;
@@ -149,6 +163,11 @@ class APU : public NonCopyable {
   bool parked_ = false;
   platform::Fence pause_fence_;
   std::unique_ptr<platform::Event> resume_event_;
+
+  bool diag_stats_ = false;
+  std::filesystem::path dump_dir_;
+  std::array<ClientDiagnostics, kMaxClients> client_diag_;
+  std::chrono::steady_clock::time_point next_diag_log_{};
 };
 
 }  // namespace rex::kernel

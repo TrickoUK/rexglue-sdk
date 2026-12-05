@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <string>
@@ -22,6 +23,7 @@
 
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
+#include <rex/kernel/heap.h>
 #include <rex/logging/logger.h>
 #include <rex/ppc/mmio.h>
 #include <rex/kernel/title_runtime.h>
@@ -271,5 +273,215 @@ REX_TEST_CASE("XMA loop data from the title leaves every other context field alo
       CAPTURE(i);
       CHECK(context[i] == expected[i]);
     }
+  }
+}
+
+// Packet parsing and the stream position across packets and input buffers. The frames hold no
+// audio FFmpeg accepts, so these tests check where the decoder reads next, not what it outputs.
+namespace {
+
+constexpr rex::u32 kPacketBytes = 2048;
+constexpr rex::u32 kPacketBits = kPacketBytes * 8;
+constexpr rex::u32 kHeaderBits = 32;
+constexpr rex::u32 kKickBase = 0x0650 * 4;
+constexpr rex::u32 kNoFrame = 0x7FFF;
+
+// Writes bits MSB first, the order the XMA bitstream and BitStream use.
+void PutBits(rex::u8* bytes, rex::u32 bit_offset, rex::u32 count, rex::u32 value) {
+  for (rex::u32 i = 0; i < count; ++i) {
+    const rex::u32 bit = (value >> (count - 1 - i)) & 1;
+    const rex::u32 at = bit_offset + i;
+    if (bit) {
+      bytes[at / 8] |= static_cast<rex::u8>(0x80 >> (at % 8));
+    } else {
+      bytes[at / 8] &= static_cast<rex::u8>(~(0x80 >> (at % 8)));
+    }
+  }
+}
+
+// Packet header: frame count (6 bits), first frame offset past the header (15), metadata (3),
+// skip count (8). Metadata 1 marks XMA2.
+void PutPacketHeader(rex::u8* packet, rex::u32 frame_offset, rex::u8 skip, bool xma2 = true,
+                     rex::u32 frame_count = 1) {
+  PutBits(packet, 0, 6, frame_count);
+  PutBits(packet, 6, 15, frame_offset);
+  PutBits(packet, 21, 3, xma2 ? 1 : 0);
+  PutBits(packet, 24, 8, skip);
+}
+
+// Frame: 15 bit size, then payload, the frame's last bit telling whether another frame follows.
+void PutFrame(rex::u8* packet_data, rex::u32 bit_offset, rex::u32 size_bits, bool more) {
+  PutBits(packet_data, bit_offset, 15, size_bits);
+  PutBits(packet_data, bit_offset + size_bits - 1, 1, more ? 1 : 0);
+}
+
+struct StreamFixture {
+  rex::test::KernelFixture fixture;
+  std::unique_ptr<rex::kernel::XMADecoder> decoder;
+  rex::kernel::GuestAddressSpace* memory = nullptr;
+  rex::u32 context = 0;
+  rex::u32 buffers[2] = {};
+  rex::u32 output = 0;
+
+  explicit StreamFixture(bool fixes) {
+    decoder = MakeDecoder(fixture);
+    rex::kernel::XMAOptions options;
+    options.substream_skip = fixes;
+    options.split_header = fixes;
+    options.drain_frame = fixes;
+    decoder->SetOptions(options);
+    memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+    context = decoder->AllocateContext();
+    REQUIRE(context != 0);
+    for (rex::u32& buffer : buffers) {
+      buffer = memory->SystemHeapAlloc(8 * kPacketBytes, 256, rex::kernel::kSystemHeapPhysical);
+      REQUIRE(buffer != 0);
+      std::memset(memory->TranslateVirtual<rex::u8*>(buffer), 0, 8 * kPacketBytes);
+    }
+    output = memory->SystemHeapAlloc(31 * 256, 256, rex::kernel::kSystemHeapPhysical);
+    REQUIRE(output != 0);
+  }
+
+  rex::u8* Packet(int buffer, rex::u32 index) {
+    return memory->TranslateVirtual<rex::u8*>(buffers[buffer]) + index * kPacketBytes;
+  }
+
+  // Data bits of a packet, as frames are laid out after the header.
+  rex::u8* PacketData(int buffer, rex::u32 index) { return Packet(buffer, index) + 4; }
+
+  void Start(rex::u32 packets0, rex::u32 packets1, bool valid1, rex::u32 read_offset,
+             rex::u32 output_blocks = 8) {
+    const std::array<rex::u8, 64> zeros{};
+    rex::kernel::XMA_CONTEXT_DATA data(zeros.data());
+    data.input_buffer_0_ptr = memory->GetPhysicalAddress(buffers[0]);
+    data.input_buffer_0_packet_count = packets0;
+    data.input_buffer_0_valid = 1;
+    data.input_buffer_1_ptr = memory->GetPhysicalAddress(buffers[1]);
+    data.input_buffer_1_packet_count = packets1;
+    data.input_buffer_1_valid = valid1;
+    data.input_buffer_read_offset = read_offset;
+    data.output_buffer_ptr = memory->GetPhysicalAddress(output);
+    data.output_buffer_block_count = output_blocks;
+    data.output_buffer_valid = 1;
+    data.subframe_decode_count = 1;
+    data.sample_rate = 3;
+    data.Store(memory->TranslateVirtual<rex::u8*>(context));
+    const rex::u32 physical = memory->GetPhysicalAddress(context);
+    REQUIRE(decoder->SignalContext(kKickBase, physical));
+    decoder->BlockOnContext(context, false);
+  }
+
+  rex::kernel::XMA_CONTEXT_DATA Data() {
+    return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual<rex::u8*>(context));
+  }
+};
+
+// Two streams interleave packet by packet. The context decodes the second stream, whose packet 1
+// holds one frame and names, by its skip count of 1, packet 3 as the stream's next: packet 1 of the
+// next input buffer, which the title has not filled yet.
+rex::kernel::XMA_CONTEXT_DATA RunBufferBoundary(bool fixes) {
+  StreamFixture f(fixes);
+  PutPacketHeader(f.Packet(0, 0), 0, 1);
+  PutFrame(f.PacketData(0, 0), 0, 300, false);
+  PutPacketHeader(f.Packet(0, 1), 0, 1);
+  PutFrame(f.PacketData(0, 1), 0, 300, false);
+  f.Start(2, 2, false, kPacketBits + kHeaderBits);
+  return f.Data();
+}
+
+}  // namespace
+
+REX_TEST_CASE("A frame header cut by the packet end counts as a frame of the packet",
+              "[kernel][xma]") {
+  std::array<rex::u8, kPacketBytes> packet{};
+  // XMA1, so no header frame count covers for the walk. Frame A leaves 10 bits, frame B starts
+  // there and its size header runs into the next packet.
+  PutPacketHeader(packet.data(), 0, 0, false, 0);
+  const rex::u32 a_size = kPacketBits - kHeaderBits - 10;
+  PutFrame(packet.data() + 4, 0, a_size, true);
+  const rex::u32 b_offset = kHeaderBits + a_size;
+
+  const auto fixed = rex::kernel::XMAContext::ParsePacketFrames(packet.data(), kHeaderBits, true);
+  CHECK(fixed.frame_count == 2);
+  CHECK(fixed.current_frame == 0);
+  CHECK(fixed.current_frame_size == a_size);
+  CHECK_FALSE(fixed.IsLastFrameInPacket());
+
+  const auto at_b = rex::kernel::XMAContext::ParsePacketFrames(packet.data(), b_offset, true);
+  CHECK(at_b.current_frame == 1);
+  CHECK(at_b.current_frame_size == 0);
+  CHECK(at_b.IsLastFrameInPacket());
+
+  // The old walk stopped at frame A and took it for the packet's last.
+  const auto old = rex::kernel::XMAContext::ParsePacketFrames(packet.data(), kHeaderBits, false);
+  CHECK(old.frame_count == 1);
+  CHECK(old.IsLastFrameInPacket());
+}
+
+REX_TEST_CASE("A multi-stream XMA context keeps its stream across the input buffer boundary",
+              "[kernel][xma]") {
+  const auto fixed = RunBufferBoundary(true);
+  // Packet 3 of the stream is packet 1 of buffer 1. The buffer is not valid yet, so the position
+  // is the start of that packet, and buffer 0 is done.
+  CHECK(fixed.current_buffer == 1);
+  CHECK(fixed.input_buffer_0_valid == 0);
+  CHECK(fixed.input_buffer_read_offset == kPacketBits + kHeaderBits);
+
+  // The old walk went to packet 0 of the next buffer, the first stream's packet.
+  const auto old = RunBufferBoundary(false);
+  CHECK(old.current_buffer == 1);
+  CHECK(old.input_buffer_read_offset == kHeaderBits);
+}
+
+REX_TEST_CASE("A multi-stream XMA context follows the skip count of a packet with no frame start",
+              "[kernel][xma]") {
+  for (const bool fixes : {true, false}) {
+    INFO("fixes " << fixes);
+    StreamFixture f(fixes);
+    // The context's stream: packet 1 (a frame, skip 1), packet 3 (no frame start, skip 1),
+    // packet 5 (a frame split into packet 7, which is past the buffer). The other stream: packets
+    // 0, 2, 4 and 6, packet 4 naming packet 7 next.
+    for (const rex::u32 other : {0u, 2u, 4u, 6u}) {
+      PutPacketHeader(f.Packet(0, other), 0, other == 4 ? 2 : 1);
+      PutFrame(f.PacketData(0, other), 0, 300, false);
+    }
+    PutPacketHeader(f.Packet(0, 1), 0, 1);
+    PutFrame(f.PacketData(0, 1), 0, 300, false);
+    PutPacketHeader(f.Packet(0, 3), kNoFrame, 1, true, 0);
+    constexpr rex::u32 kSplitStart = 16000;
+    PutPacketHeader(f.Packet(0, 5), kSplitStart, 1);
+    PutBits(f.PacketData(0, 5), kSplitStart, 15, 1000);
+    f.Start(6, 6, false, kPacketBits + kHeaderBits);
+    const auto data = f.Data();
+    if (fixes) {
+      // The split frame in packet 5 waits for the next buffer.
+      CHECK(data.current_buffer == 0);
+      CHECK(data.error_status == 4);
+      CHECK(data.input_buffer_read_offset == 5 * kPacketBits + kHeaderBits + kSplitStart);
+    } else {
+      // The old walk stepped from packet 3 onto the other stream's packet 4 and followed it.
+      CHECK(data.current_buffer == 1);
+      CHECK(data.input_buffer_read_offset == kHeaderBits);
+    }
+  }
+}
+
+REX_TEST_CASE("An XMA kick that runs out of input outputs the rest of its frame",
+              "[kernel][xma]") {
+  for (const bool fixes : {true, false}) {
+    INFO("fixes " << fixes);
+    StreamFixture f(fixes);
+    // One packet of three zero frames, which FFmpeg decodes to silence. The SDK outputs a frame
+    // one decode late (start padding realignment), so frames 1 and 2 give 4 blocks each in mono.
+    PutPacketHeader(f.Packet(0, 0), 0, 0, true, 3);
+    for (rex::u32 i = 0; i < 3; ++i) {
+      PutFrame(f.PacketData(0, 0), i * 2000, 2000, i < 2);
+    }
+    f.Start(1, 0, false, kHeaderBits, 16);
+    const auto data = f.Data();
+    CHECK(data.input_buffer_0_valid == 0);
+    // With one subframe a pass, the pass that consumes the packet writes 1 of frame 2's 4 blocks.
+    // The old loop stopped there.
+    CHECK(data.output_buffer_write_offset == (fixes ? 8u : 5u));
   }
 }

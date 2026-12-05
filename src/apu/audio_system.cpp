@@ -6,6 +6,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <format>
 #include <mutex>
 #include <thread>
 
@@ -14,6 +16,7 @@
 #include <rex/utility.h>
 
 #include "apu/mix.h"
+#include "apu/wav_writer.h"
 
 namespace rex::apu {
 
@@ -79,6 +82,10 @@ struct AudioSystem::State {
   u64 latency_sum_us = 0;
   u64 latency_count = 0;
   Clock::time_point latency_window = Clock::now();
+  /** apu.dump_dir: the mix as the device gets it. */
+  std::filesystem::path dump_dir;
+  WavWriter mix_wav;
+  u32 mix_wav_sequence = 0;
 };
 
 rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
@@ -176,6 +183,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   s.out_samples = 0;
   s.out_pos = 0;
   s.out_channels = 0;
+  s.dump_dir = settings_.dump_dir.Get();
 
   s.mix_period = [this](u32 out_channels) {
     State& s = *state_;
@@ -259,6 +267,20 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     s.out_channels = out_channels;
     s.out_samples = out_channels * rex::apu::kAudioChannelSamples;
     s.out_pos = 0;
+    if (!s.dump_dir.empty()) {
+      if (!s.mix_wav.IsOpen() || s.mix_wav.GetChannels() != out_channels) {
+        const auto path = s.dump_dir / std::format("host_mix_s{}_48000hz_{}ch.wav",
+                                                   s.mix_wav_sequence++, out_channels);
+        if (!s.mix_wav.Open(path, rex::apu::kAudioSampleRate, out_channels,
+                            WavWriter::Format::kFloat32)) {
+          REXAPU_WARN("cannot write {}", path.string());
+          s.dump_dir.clear();
+        }
+      }
+      if (s.mix_wav.IsOpen()) {
+        s.mix_wav.Write(s.out.data(), size_t{s.out_samples} * sizeof(f32));
+      }
+    }
   };
 
   auto make_fill = [this] {
@@ -359,6 +381,7 @@ void AudioSystem::Stop() {
   }
   state_->wake.notify_all();
   state_->thread.join();
+  state_->mix_wav.Close();
   state_->driver = nullptr;
   state_->channels = 2;
 }

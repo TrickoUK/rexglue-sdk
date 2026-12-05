@@ -84,6 +84,13 @@ class XMADecoder {
   u32 ReadRegister(u32 addr);
   void WriteRegister(u32 addr, u32 value);
 
+  /** Sets the decoder fixes and diagnostics. Call before Setup. */
+  void SetOptions(const XMAOptions& options) { options_ = options; }
+  const XMAOptions& GetOptions() const { return options_; }
+
+  /** Logs the stats of every context that did work since its last line (apu.xma_stats). */
+  void LogStats();
+
   bool IsPaused() const { return paused_; }
   void Pause();
   void Resume();
@@ -113,6 +120,7 @@ class XMADecoder {
   rex::platform::Fence pause_fence_;  /**< Signaled when the worker paused */
   rex::platform::Fence resume_fence_; /**< Signaled when resume is requested */
 
+  XMAOptions options_;
   XMARegisterFile register_file_;
   rex::log::OncePerKey<XMARegisterFile::kRegisterCount> unhandled_read_once_;
   rex::log::OncePerKey<XMARegisterFile::kRegisterCount> unhandled_write_once_;

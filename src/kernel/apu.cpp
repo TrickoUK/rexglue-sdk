@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <format>
 
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -52,6 +53,28 @@ APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
   shutdown_event_ = platform::Event::CreateAutoResetEvent(false);
   wait_handles_[kMaxClients] = shutdown_event_.get();
   xma_decoder_ = std::make_unique<XMADecoder>(StateOf(runtime).GetFunctionDispatcher());
+  if (audio_) {
+    rex::apu::AudioSettings& settings = audio_->GetSettings();
+    XMAOptions options;
+    options.substream_skip = settings.xma_substream_skip.Get();
+    options.split_header = settings.xma_split_header.Get();
+    options.drain_frame = settings.xma_drain_frame.Get();
+    options.stats = settings.xma_stats.Get();
+    options.log_kicks = settings.xma_log_kicks.Get();
+    options.dump_dir = settings.dump_dir.Get();
+    options.dump_max_streams = settings.dump_max_streams.Get();
+    diag_stats_ = options.stats;
+    dump_dir_ = options.dump_dir;
+    if (!options.substream_skip || !options.split_header || !options.drain_frame) {
+      REXAPU_INFO("XMA fixes: substream_skip {} split_header {} drain_frame {}",
+                  options.substream_skip, options.split_header, options.drain_frame);
+    }
+    if (options.stats || options.log_kicks || !options.dump_dir.empty()) {
+      REXAPU_INFO("audio diagnostics: xma_stats {} xma_log_kicks {} dump_dir '{}'", options.stats,
+                  options.log_kicks, options.dump_dir.string());
+    }
+    xma_decoder_->SetOptions(options);
+  }
   resume_event_ = platform::Event::CreateAutoResetEvent(false);
 }
 
@@ -204,6 +227,9 @@ void APU::UnregisterClient(u32 index) {
   audio_->CloseStream(clients_[index].stream);
   StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   clients_[index] = {};
+  if (client_diag_[index].wav) {
+    client_diag_[index].wav.reset();
+  }
   platform::Semaphore* semaphore = semaphores_[index].get();
   while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
          platform::WaitResult::kSuccess) {}
@@ -229,11 +255,78 @@ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
       client.faded = true;
     }
   }
+  if (diag_stats_ || !dump_dir_.empty()) {
+    RecordFrame(index, frame);
+  }
   if (auto submitted = audio_->Submit(client.stream, frame); !submitted && !client.refused_logged) {
     client.refused_logged = true;
     REXAPU_WARN("the audio system refused a frame for client {}, {}", index,
                 submitted.error().message);
   }
+}
+
+void APU::RecordFrame(u32 index,
+                      const std::array<f32, rex::apu::kAudioFrameSamples>& frame) {
+  constexpr u32 kSamples = rex::apu::kAudioChannelSamples;
+  constexpr u32 kChannels = rex::apu::kAudioFrameChannels;
+  ClientDiagnostics& diag = client_diag_[index];
+  ++diag.frames;
+  if (diag_stats_) {
+    for (u32 channel = 0; channel < kChannels; ++channel) {
+      for (u32 n = 0; n < kSamples; ++n) {
+        diag.window[channel].Add(frame[channel * kSamples + n]);
+      }
+    }
+  }
+  if (!dump_dir_.empty()) {
+    if (!diag.wav) {
+      diag.wav = std::make_unique<rex::apu::WavWriter>();
+      const auto path = dump_dir_ / std::format("guest_client{}_s{}_48000hz_6ch.wav", index,
+                                                diag.sequence++);
+      if (!diag.wav->Open(path, rex::apu::kAudioSampleRate, kChannels,
+                          rex::apu::WavWriter::Format::kFloat32)) {
+        REXAPU_WARN("cannot write {}", path.string());
+      }
+    }
+    if (diag.wav->IsOpen()) {
+      // The guest frame is six sequential channels, a WAV file interleaves them.
+      std::array<f32, rex::apu::kAudioFrameSamples> interleaved;
+      for (u32 n = 0; n < kSamples; ++n) {
+        for (u32 channel = 0; channel < kChannels; ++channel) {
+          interleaved[n * kChannels + channel] = frame[channel * kSamples + n];
+        }
+      }
+      diag.wav->Write(interleaved.data(), sizeof(interleaved));
+    }
+  }
+  if (diag_stats_) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_diag_log_) {
+      next_diag_log_ = now + std::chrono::seconds(5);
+      LogDiagnostics();
+    }
+  }
+}
+
+void APU::LogDiagnostics() {
+  for (u32 i = 0; i < kMaxClients; ++i) {
+    ClientDiagnostics& diag = client_diag_[i];
+    if (!clients_[i].in_use || diag.window[0].samples == 0) {
+      continue;
+    }
+    std::string channels;
+    for (u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+      const rex::apu::SignalStats& st = diag.window[channel];
+      channels += std::format(" | ch{} {:.1f} dBFS pk {:.3f} zcr {:.3f}", channel, st.RmsDb(),
+                              st.peak, st.ZeroCrossingRate());
+      if (st.non_finite) {
+        channels += std::format(" nonfinite {}", st.non_finite);
+      }
+    }
+    REXAPU_INFO("APU client {} frames {}{}", i, diag.frames, channels);
+    diag.window = {};
+  }
+  xma_decoder_->LogStats();
 }
 
 void APU::Silence() {

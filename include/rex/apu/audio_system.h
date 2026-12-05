@@ -53,6 +53,32 @@ class REX_APU_API AudioSettings final : public SettingOwner {
   REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
+
+  // Diagnostics, all off by default. See docs/AUDIO-AUDIT.md.
+  REX_SETTING(bool, xma_stats, false,
+              "Log XMA context and render client statistics every 5 s and when a stream ends",
+              kInitOnly);
+  REX_SETTING(u32, xma_log_kicks, 0,
+              "Log the context state of the first N kicks, locks and clears of each XMA context",
+              Range{0, 100000}, kInitOnly);
+  REX_SETTING(std::string, dump_dir, "",
+              "Write the guest frames, each XMA stream's decoded PCM and the host mix as WAV files "
+              "to this folder, empty is off",
+              kInitOnly);
+  REX_SETTING(u32, dump_max_streams, 512, "XMA streams apu.dump_dir writes before it stops",
+              Range{0, 1000000}, kInitOnly);
+
+  // XMA decoder fixes, each with a kill switch. See docs/AUDIO-AUDIT.md.
+  REX_SETTING(bool, xma_substream_skip, true,
+              "Follow the packet skip chain of a multi-stream XMA buffer, also across the input "
+              "buffer boundary, so each context stays on its own stream",
+              kInitOnly);
+  REX_SETTING(bool, xma_split_header, true,
+              "Count an XMA frame whose 15 bit header crosses the packet boundary", kInitOnly);
+  REX_SETTING(bool, xma_drain_frame, true,
+              "Output the rest of the current XMA frame before a kick ends on exhausted input, "
+              "and end a kick that makes no progress",
+              kInitOnly);
 };
 
 /**
