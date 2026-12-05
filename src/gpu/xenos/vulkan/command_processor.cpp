@@ -3720,11 +3720,34 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       if (pixel_shader && std::getenv("REX_LOG_PSCONST") &&
           std::strtoull(std::getenv("REX_LOG_PSCONST"), nullptr, 16) == ps_hash) {
         const u32 base = regs.Get<xenos::reg::SQ_PS_CONST>().base;
-        for (u32 c : {100u, 101u, 103u, 104u, 253u, 254u, 255u}) {
+        // REX_LOG_PSCONST_REGS=first:last picks the PS constants printed (default: the ones
+        // Split/Second's TileClassification reads).
+        std::vector<u32> regs_to_log{100u, 101u, 103u, 104u, 253u, 254u, 255u};
+        if (const char* range = std::getenv("REX_LOG_PSCONST_REGS")) {
+          u32 first = 0, last = 0;
+          if (std::sscanf(range, "%u:%u", &first, &last) == 2 && first <= last && last < 256) {
+            regs_to_log.clear();
+            for (u32 c = first; c <= last; ++c) regs_to_log.push_back(c);
+          }
+        }
+        for (u32 c : regs_to_log) {
           const u32 r = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + ((base + c) & 511) * 4;
           f32 v[4];
           std::memcpy(v, &regs.values[r], sizeof(v));
           texs += std::format(" c{}=({:g},{:g},{:g},{:g})", c, v[0], v[1], v[2], v[3]);
+        }
+        // REX_LOG_VSCONST_REGS=first:last: also the vertex shader's float constants.
+        if (const char* range = std::getenv("REX_LOG_VSCONST_REGS")) {
+          u32 first = 0, last = 0;
+          const u32 vs_base = regs.Get<xenos::reg::SQ_VS_CONST>().base;
+          if (std::sscanf(range, "%u:%u", &first, &last) == 2 && first <= last && last < 256) {
+            for (u32 c = first; c <= last; ++c) {
+              const u32 r = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + ((vs_base + c) & 511) * 4;
+              f32 v[4];
+              std::memcpy(v, &regs.values[r], sizeof(v));
+              texs += std::format(" vc{}=({:g},{:g},{:g},{:g})", c, v[0], v[1], v[2], v[3]);
+            }
+          }
         }
       }
       std::vector<u32> v2_vs_fetch, v2_ps_fetch;
