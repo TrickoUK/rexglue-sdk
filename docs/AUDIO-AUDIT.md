@@ -142,6 +142,29 @@ semantic was found wrong for this pattern in reading. Likely causes, still to co
 The diagnostics below (`kernel.wait_stats`, the repeat counter and callback time in the
 `APU client` lines, the real time share in the `XMA ctx` lines) separate these in one run.
 
+### Run with kernel.wait_stats (2026-12-05)
+
+Two race runs (`ss-waitstats`, and `ss-waitstats-prio` with
+`runtime.ignore_thread_priorities=false`): 81% and 86% repeated frames, the callback returns in
+about 60 us on average, so it never waits long for the frame ready event. Priorities do not matter.
+
+- The thread that writes the frames (`0x88B17AC8`, waits at `0x88B17B54` on 3 objects) waits about
+  936 times in 5 s with no timeout, 5.3 ms on average: one wake per render request, as designed.
+  The about 21 ms timeout of the engine loop is not used (the loop passes none), so nothing times
+  out late.
+- Every XMA context is kicked from one thread (guest 0x1A, unnamed), which runs the XAudio2
+  processing pass that ends in the shadow context copy and kick (`0x88B00678`, called from the
+  vtable method `0x88AFD1A0`). That thread made one wait (551 us, a critical section) in the whole
+  run. It is never blocked in a kernel wait, so it is running, spinning, or sleeping through
+  `KeDelayExecutionThread` / `NtYieldExecution`, which the first version of `kernel.wait_stats`
+  did not record.
+- Its output is 16-33% of real time while playing (the `XMA ctx` lines).
+
+The cause is still open. `kernel.wait_stats` now also records delays and yields (`N delays` in
+the line) and logs the CPU time of every thread from `/proc/self/task/*/schedstat` (on CPU and
+waiting for a CPU, as shares of the window). One more run tells running, starved or sleeping
+apart.
+
 ## Diagnostics
 
 All off by default (`--apu.<name>=<value>` or `--kernel.<name>=<value>` on the command line, or
@@ -170,7 +193,7 @@ the title config):
 - `kernel.wait_stats=true`: every 5 s, the 24 guest waits with the most blocked time, by thread
   (guest ID, OS ID as in the `t<number>` of log lines, name) and calling address (guest LR at the
   wait export), with object count, timeout, number of waits, average and maximum time, how many
-  timed out and the worst return past the timeout. Look up the thread that kicks the XMA contexts
+  timed out and the worst return past the timeout. `KeDelayExecutionThread` and `NtYieldExecution` count as `delays`. After it, a second list gives every thread's CPU time in the window (Linux, from `/proc/self/task/*/schedstat`): on CPU, and waiting for a CPU. Look up the thread that kicks the XMA contexts
   (the `t<number>` of the `XMA ctx` kick lines with `apu.xma_log_kicks`) and see where it blocks.
 
 Reading the dumps: clean `xma/` files and a noisy `guest_client` file point at the guest mixer

@@ -131,58 +131,6 @@ WaitStats& GlobalWaitStats() {
   return stats;
 }
 
-/**
- * Times one guest wait for kernel.wait_stats. Off by default; the check is one setting read.
- */
-class WaitProbe {
- public:
-  WaitProbe(TitleRuntime& runtime, size_t objects, std::chrono::milliseconds timeout)
-      : enabled_(runtime.GetKernelSettings().wait_stats.Get()) {
-    if (!enabled_) {
-      return;
-    }
-    sample_.objects = static_cast<u32>(objects);
-    sample_.timeout_ms =
-        timeout == std::chrono::milliseconds::max() ? -1 : static_cast<i64>(timeout.count());
-    sample_.host_thread_id = rex::platform::GetCallerSystemThreadID();
-    if (ThreadState* state = ThreadState::Get()) {
-      sample_.thread_id = state->GetThreadID();
-      if (state->GetContext()) {
-        sample_.caller = static_cast<u32>(state->GetContext()->lr);
-      }
-    }
-    start_ = std::chrono::steady_clock::now();
-  }
-
-  void Finish(bool timed_out) {
-    if (!enabled_) {
-      return;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    sample_.elapsed_us = static_cast<u64>(
-        std::chrono::duration_cast<std::chrono::microseconds>(now - start_).count());
-    sample_.timed_out = timed_out;
-    WaitStats& stats = GlobalWaitStats();
-    stats.Record(sample_, [] {
-      KernelThread* thread = KernelThread::IsInThread() ? KernelThread::GetCallingThread() : nullptr;
-      return thread ? thread->GetName() : std::string("host");
-    });
-    constexpr auto kPeriod = std::chrono::seconds(5);
-    if (stats.Due(now, kPeriod)) {
-      const u64 window_us = std::chrono::duration_cast<std::chrono::microseconds>(kPeriod).count();
-      REXKRNL_INFO("kernel.wait_stats: guest waits with the most blocked time in the last 5 s");
-      for (const std::string& line : stats.TakeReport(24, window_us)) {
-        REXKRNL_INFO("  {}", line);
-      }
-    }
-  }
-
- private:
-  bool enabled_;
-  WaitSample sample_{};
-  std::chrono::steady_clock::time_point start_{};
-};
-
 X_STATUS MapResult(rex::platform::WaitResult result) {
   switch (result) {
     case rex::platform::WaitResult::kSuccess:
@@ -551,6 +499,57 @@ std::chrono::nanoseconds GetWaitSpinBound() {
 
 void SetWaitSpinBoundForTest(std::chrono::nanoseconds bound) {
   g_spin_bound_ns.store(bound.count(), std::memory_order_relaxed);
+}
+
+WaitProbe::WaitProbe(TitleRuntime& runtime, size_t objects, std::chrono::milliseconds timeout)
+    : enabled_(runtime.GetKernelSettings().wait_stats.Get()) {
+  if (!enabled_) {
+    return;
+  }
+  sample_.objects = static_cast<u32>(objects);
+  sample_.timeout_ms =
+      timeout == std::chrono::milliseconds::max() ? -1 : static_cast<i64>(timeout.count());
+  sample_.host_thread_id = rex::platform::GetCallerSystemThreadID();
+  if (ThreadState* state = ThreadState::Get()) {
+    sample_.thread_id = state->GetThreadID();
+    if (state->GetContext()) {
+      sample_.caller = static_cast<u32>(state->GetContext()->lr);
+    }
+  }
+  start_ = std::chrono::steady_clock::now();
+}
+
+void WaitProbe::Finish(bool timed_out) {
+  if (!enabled_) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  sample_.elapsed_us = static_cast<u64>(
+      std::chrono::duration_cast<std::chrono::microseconds>(now - start_).count());
+  sample_.timed_out = timed_out;
+  WaitStats& stats = GlobalWaitStats();
+  stats.Record(sample_, [] {
+    KernelThread* thread = KernelThread::IsInThread() ? KernelThread::GetCallingThread() : nullptr;
+    return thread ? thread->GetName() : std::string("host");
+  });
+  constexpr auto kPeriod = std::chrono::seconds(5);
+  if (stats.Due(now, kPeriod)) {
+    static std::mutex cpu_mutex;
+    static ThreadCpuSampler cpu;
+    const u64 window_us = std::chrono::duration_cast<std::chrono::microseconds>(kPeriod).count();
+    REXKRNL_INFO("kernel.wait_stats: guest waits with the most blocked time in the last 5 s");
+    for (const std::string& line : stats.TakeReport(24, window_us)) {
+      REXKRNL_INFO("  {}", line);
+    }
+    std::lock_guard lock(cpu_mutex);
+    const auto cpu_lines = cpu.TakeReport(24, window_us * 1000);
+    if (!cpu_lines.empty()) {
+      REXKRNL_INFO("kernel.wait_stats: threads with the most CPU time in the last 5 s");
+    }
+    for (const std::string& line : cpu_lines) {
+      REXKRNL_INFO("  {}", line);
+    }
+  }
 }
 
 }  // namespace rex::kernel

@@ -9,9 +9,12 @@
 #include "rex_test.h"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "kernel/object/wait_stats.h"
+#include "temp_folder.h"
 
 using rex::kernel::WaitSample;
 using rex::kernel::WaitStats;
@@ -56,4 +59,42 @@ TEST_CASE("Wait stats: a report is due once per period", "[kernel][wait_stats]")
   REQUIRE_FALSE(stats.Due(t0 + std::chrono::seconds(4), period));
   REQUIRE(stats.Due(t0 + std::chrono::seconds(5), period));
   REQUIRE_FALSE(stats.Due(t0 + std::chrono::seconds(6), period));
+}
+
+TEST_CASE("Wait stats: a delay is reported as a delay", "[kernel][wait_stats]") {
+  WaitStats stats;
+  stats.Record({.thread_id = 3, .host_thread_id = 55, .caller = 0x88000010, .objects = 0,
+                .timeout_ms = 1, .elapsed_us = 1100, .timed_out = true},
+               [] { return std::string("sleeper"); });
+  const auto lines = stats.TakeReport(4, 5'000'000);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].find("1 delays, timeout 1 ms") != std::string::npos);
+  CHECK(lines[0].find("worst 100 us past the timeout") != std::string::npos);
+}
+
+namespace {
+
+void WriteTask(const std::filesystem::path& root, const char* tid, const char* name,
+               const char* schedstat) {
+  std::filesystem::create_directories(root / tid);
+  std::ofstream(root / tid / "comm") << name << "\n";
+  std::ofstream(root / tid / "schedstat") << schedstat << "\n";
+}
+
+}  // namespace
+
+TEST_CASE("Thread CPU: shares of the window from schedstat", "[kernel][wait_stats]") {
+  rex::test::TempFolder folder("rex_wait_");
+  const auto root = folder.path / "task";
+  WriteTask(root, "100", "mixer", "1000000000 0 10");
+  WriteTask(root, "200", "idle", "5000000 0 10");
+  rex::kernel::ThreadCpuSampler sampler(root);
+  REQUIRE(sampler.TakeReport(8, 5'000'000'000).empty());
+  // Over 5 s the mixer ran 4 s and waited 0.5 s for a CPU; the idle thread ran 5 ms more.
+  WriteTask(root, "100", "mixer", "5000000000 500000000 20");
+  WriteTask(root, "200", "idle", "10000000 0 11");
+  const auto lines = sampler.TakeReport(8, 5'000'000'000);
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0] == "t100 'mixer': on CPU 80%, waiting for a CPU 10%");
+  CHECK(lines[1] == "t200 'idle': on CPU 0%, waiting for a CPU 0%");
 }

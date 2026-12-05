@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -27,6 +28,7 @@ struct WaitSample {
   u32 host_thread_id = 0;
   /** Guest link register at the wait export, the code that called it. */
   u32 caller = 0;
+  /** Objects waited on, 0 for KeDelayExecutionThread or NtYieldExecution. */
   u32 objects = 1;
   /** Timeout in host milliseconds after scaling, -1 for none. */
   i64 timeout_ms = -1;
@@ -102,6 +104,53 @@ class WaitStats {
   std::mutex mutex_;
   std::map<Key, Entry> entries_;
   std::chrono::steady_clock::time_point next_report_{};
+};
+
+/**
+ * CPU time of every thread of the process from /proc (Linux), for kernel.wait_stats. A thread that
+ * seldom waits is either running, spinning or sleeping; its on CPU share and its time waiting for
+ * a CPU (run queue) tell those apart. Other platforms report nothing.
+ */
+class ThreadCpuSampler {
+ public:
+  /** @param task_dir The task folder of the process, /proc/self/task by default. */
+  explicit ThreadCpuSampler(std::filesystem::path task_dir = "/proc/self/task")
+      : task_dir_(std::move(task_dir)) {}
+
+  /**
+   * Reads every thread and formats the ones that used the most CPU since the previous call, one
+   * line each. The first call only takes the baseline and returns nothing.
+   *
+   * @param top Lines to return at most.
+   * @param window_ns Length of the window, for the shares.
+   */
+  std::vector<std::string> TakeReport(size_t top, u64 window_ns);
+
+ private:
+  struct Times {
+    u64 on_cpu_ns = 0;
+    u64 runqueue_ns = 0;
+  };
+  std::filesystem::path task_dir_;
+  std::map<u32, Times> last_;
+  bool primed_ = false;
+};
+
+class TitleRuntime;
+
+/**
+ * Times one guest wait or delay for kernel.wait_stats and logs the report every 5 s. Off by
+ * default; the check is one setting read.
+ */
+class WaitProbe {
+ public:
+  WaitProbe(TitleRuntime& runtime, size_t objects, std::chrono::milliseconds timeout);
+  void Finish(bool timed_out);
+
+ private:
+  bool enabled_;
+  WaitSample sample_{};
+  std::chrono::steady_clock::time_point start_{};
 };
 
 }  // namespace rex::kernel

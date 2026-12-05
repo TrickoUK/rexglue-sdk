@@ -315,7 +315,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
-| `kernel.wait_stats` | `bool` | `false` |  | Diagnostics: every 5 s, log the guest waits with the most blocked time by thread and calling address, with their timeouts, how many timed out and the worst return past the timeout. Finds the thread a real time loop (an audio mixer, for example) blocks in. |
+| `kernel.wait_stats` | `bool` | `false` |  | Diagnostics: every 5 s, log the guest waits with the most blocked time by thread and calling address, with their timeouts, how many timed out and the worst return past the timeout; delays and yields count too. Then every thread's share of the window on CPU and waiting for a CPU (Linux). Finds the thread a real time loop (an audio mixer, for example) blocks in. |
 
 ### title
 

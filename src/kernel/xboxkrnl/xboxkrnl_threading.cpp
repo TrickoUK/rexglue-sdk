@@ -23,6 +23,7 @@
 #include <rex/kernel/types/thread.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/logging/log_category.h>
+#include "kernel/object/wait_stats.h"
 #include "kernel/categories.h"
 #include <rex/ppc/hook.h>
 #include <rex/memory/mapped_ptr.h>
@@ -363,7 +364,9 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
 u32 NtYieldExecution_entry() {
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  WaitProbe probe(kernel::GetCurrent(), 0, std::chrono::milliseconds(0));
   rex::platform::MaybeYield();
+  probe.Finish(true);
   return X_STATUS_SUCCESS;
 }
 

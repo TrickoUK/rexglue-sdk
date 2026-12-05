@@ -40,6 +40,7 @@
 #include <rex/utility.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/runtime_settings.h>
+#include "kernel/object/wait_stats.h"
 #include "kernel/delay_observer.h"
 #include "kernel/thread_registry.h"
 #include "kernel/guest_stack.h"
@@ -1096,6 +1097,12 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
   const auto duration = DelayFromTicks(static_cast<i64>(interval));
   CheckStop();
   WriteKernelTime();
+  WaitProbe probe(kernel::GetCurrent(), 0,
+                  std::chrono::duration_cast<std::chrono::milliseconds>(duration));
+  struct FinishProbe {
+    WaitProbe& probe;
+    ~FinishProbe() { probe.Finish(true); }
+  } finish{probe};
   if (alertable) {
     ObserveDelay(duration, true);
     auto result = rex::platform::AlertableSleep(duration);
