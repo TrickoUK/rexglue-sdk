@@ -98,6 +98,20 @@ TitleState::TitleState(TitleRuntime& owner, const ppc::PPCImage& image) : owner_
 
 TitleState::~TitleState() {
   Unload();
+  if (HasAbandonedThreads()) {
+    // A guest thread still runs on this state: leak what it may use rather than free it under it.
+    (void)memory_.release();
+    (void)function_dispatcher_.release();
+    (void)file_system_.release();
+    (void)object_table_.release();
+    (void)thread_registry_.release();
+    (void)module_registry_.release();
+    (void)notifier_.release();
+    (void)title_context_.release();
+    (void)dispatcher_.release();
+    (void)workspace_.release();
+    (void)apu_.release();
+  }
 }
 
 void TitleState::ResolveRoots() {
@@ -436,7 +450,26 @@ void TitleState::Shutdown() {
   if (!setup_complete_ && !memory_) {
     return;
   }
-  StopThreads();
+  if (HasAbandonedThreads()) {
+    // TerminateTitle already waited its full time for them; do not wait a second time.
+    if (dispatcher_) {
+      dispatcher_->RequestStop();
+    }
+  } else {
+    StopThreads();
+  }
+  // Guest memory is still mapped here: hosts that read it from their own threads (a renderer
+  // replaying guest commands, a report) stop now, before anything below frees it.
+  RunGuestThreadsStopped();
+  if (const u32 abandoned = abandoned_threads_.load(std::memory_order_acquire); abandoned != 0) {
+    // A thread that never stopped may still use guest memory, the heap and the subsystems, so
+    // none of them is freed. A later Unload retries the stop and the teardown; an app exits
+    // without it (TitleApp::OnStop).
+    REXSYS_WARN("{} guest thread(s) did not stop within runtime.terminate_abandon_ms; guest "
+                "memory and the title's subsystems stay allocated",
+                abandoned);
+    return;
+  }
   DetachSystems();
   DestroySubsystems();
   EndServing();
@@ -578,6 +611,28 @@ rex::ScopeGuard TitleState::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReas
       title_exit_callback_ = nullptr;
     }
   });
+}
+
+rex::ScopeGuard TitleState::OnGuestThreadsStopped(rex::MoveOnlyFunction<void()> callback) {
+  u64 serial = 0;
+  {
+    std::lock_guard lock(stopped_callbacks_mutex_);
+    serial = ++stopped_callback_serial_;
+    stopped_callbacks_.emplace_back(serial, std::move(callback));
+  }
+  return rex::ScopeGuard([this, serial] {
+    std::lock_guard lock(stopped_callbacks_mutex_);
+    std::erase_if(stopped_callbacks_, [serial](const auto& entry) { return entry.first == serial; });
+  });
+}
+
+void TitleState::RunGuestThreadsStopped() {
+  std::lock_guard lock(stopped_callbacks_mutex_);
+  for (auto& [serial, callback] : stopped_callbacks_) {
+    if (callback) {
+      callback();
+    }
+  }
 }
 
 KernelSettings& TitleState::GetKernelSettings() const {
@@ -729,8 +784,14 @@ void TitleState::Unload() {
     ui_control_->DetachTitle();
     attached_ui_ = nullptr;
   }
+  // A thread abandoned by an earlier Unload gets a new chance to stop.
+  abandoned_threads_.store(0, std::memory_order_release);
   if (running_ && setup_complete_) {
     TerminateTitle();
+  }
+  if (HasAbandonedThreads() && monitor_.joinable()) {
+    // The monitor waits for the main thread, which may be the one left running.
+    monitor_.detach();
   }
   monitor_ = {};
   running_ = false;

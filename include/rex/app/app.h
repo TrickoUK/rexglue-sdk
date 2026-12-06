@@ -79,6 +79,12 @@ class REX_APP_API App : public SettingOwner {
   REX_SETTING(std::filesystem::path, log_root, "{app.root}/logs", "Log folder", kInitOnly);
   REX_SETTING(std::string, single_instance, "",
               "Lock name only one running copy may hold, empty for none", kInitOnly);
+  // A safety net for a teardown step that hangs: past this time Shutdown flushes the log and ends
+  // the process with its exit code, skipping the rest of the teardown. 0 waits forever.
+  REX_SETTING(u32, shutdown_deadline_ms, 10000,
+              "Longest time Shutdown may take before the process exits without the rest of the "
+              "teardown, 0 = no limit",
+              Range{0, 600000});
 
   /**
    * @param name The app name, which names the config file and the log file.
@@ -244,6 +250,15 @@ class REX_APP_API App : public SettingOwner {
 
   /** Stops what a derived app type runs. Shutdown calls it first, before OnShutdown. */
   virtual void OnStop();
+
+  /**
+   * Ends the process now with the exit code Shutdown would return: logs the reason, flushes the
+   * log and calls std::_Exit, so no later hook, module teardown or destructor runs. For a shutdown
+   * that cannot tear down safely, such as a guest thread that is still running.
+   *
+   * @param reason Why the teardown is skipped, for the log.
+   */
+  [[noreturn]] void ExitWithoutTeardown(std::string_view reason);
 
   /**
    * Releases what a derived app type created after Init. Runs after OnShutdown.

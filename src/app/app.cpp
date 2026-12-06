@@ -3,8 +3,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <mutex>
 #include <cstdio>
 #include <format>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -176,6 +180,27 @@ struct App::State final : IAppInfo {
     ui_control = nullptr;
   }
 
+  /** The code Shutdown returns: the requested one, else 1 after a failed step, else 0. */
+  i32 ExitCode() const {
+    if (auto requested = detail::GetRequestedExitCode()) {
+      return *requested;
+    }
+    return failed ? 1 : 0;
+  }
+
+  /** Logs, flushes the log and ends the process with ExitCode(), skipping every teardown. */
+  [[noreturn]] void ExitNow(std::string_view reason) const {
+    const i32 code = ExitCode();
+    REXLOG_WARN("exiting without the rest of the teardown (exit code {}): {}", code, reason);
+    std::fprintf(stderr, "%s: exiting without the rest of the teardown (exit code %d): %.*s\n",
+                 name.c_str(), code, static_cast<int>(reason.size()), reason.data());
+    if (logger) {
+      logger->Flush();
+    }
+    std::fflush(nullptr);
+    std::_Exit(code);
+  }
+
   static void DrainNotices(ISettingsRegistryControl& control) {
     for (const std::string& notice : control.TakeNotices()) {
       REXLOG_WARN("{}", notice);
@@ -184,6 +209,48 @@ struct App::State final : IAppInfo {
 };
 
 namespace {
+
+/**
+ * Ends the process when Shutdown runs past its deadline (app.shutdown_deadline_ms), so a hung
+ * teardown step cannot keep it alive until something kills it.
+ */
+class ShutdownDeadline {
+ public:
+  ShutdownDeadline(u32 limit_ms, std::function<void(std::string_view)> expired) {
+    if (limit_ms == 0) {
+      return;
+    }
+    thread_ = std::thread([this, expired = std::move(expired),
+                           limit = std::chrono::milliseconds(limit_ms)] {
+      std::unique_lock lock(mutex_);
+      if (cv_.wait_for(lock, limit, [this] { return done_; })) {
+        return;
+      }
+      lock.unlock();
+      expired(std::format("shutdown took longer than app.shutdown_deadline_ms ({} ms)",
+                                limit.count()));
+    });
+  }
+  ~ShutdownDeadline() {
+    if (!thread_.joinable()) {
+      return;
+    }
+    {
+      std::lock_guard lock(mutex_);
+      done_ = true;
+    }
+    cv_.notify_all();
+    thread_.join();
+  }
+  ShutdownDeadline(const ShutdownDeadline&) = delete;
+  ShutdownDeadline& operator=(const ShutdownDeadline&) = delete;
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool done_ = false;
+  std::thread thread_;
+};
 
 std::filesystem::path DefaultRoot(const std::string& name) {
   const std::filesystem::path root = platform::GetAppRoot(name);
@@ -528,6 +595,10 @@ rex::apu::IAudioSystem& App::GetAudio() {
   return *state_->audio;
 }
 
+void App::ExitWithoutTeardown(std::string_view reason) {
+  state_->ExitNow(reason);
+}
+
 int App::Shutdown() {
   State& state = *state_;
   if (state.stage == State::Stage::kShutdown) {
@@ -540,6 +611,8 @@ int App::Shutdown() {
     return state.final_code;
   }
   state.phase = AppPhase::kShutdown;
+  ShutdownDeadline deadline(shutdown_deadline_ms.Get(),
+                            [&state](std::string_view reason) { state.ExitNow(reason); });
   detail::SetShutdownWake({});
   if (state.ui_control) {
     state.ui_control->SetCloseHandler({});

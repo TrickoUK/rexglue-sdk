@@ -105,6 +105,14 @@ rex::ScopeGuard TitleRuntime::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitRe
   return state_->OnTitleExit(std::move(callback));
 }
 
+rex::ScopeGuard TitleRuntime::OnGuestThreadsStopped(rex::MoveOnlyFunction<void()> callback) {
+  return state_->OnGuestThreadsStopped(std::move(callback));
+}
+
+bool TitleRuntime::HasAbandonedThreads() const {
+  return state_->HasAbandonedThreads();
+}
+
 GuestMemory& TitleRuntime::GetGuestMemory() const {
   return state_->GetGuestMemory();
 }

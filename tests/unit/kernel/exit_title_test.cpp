@@ -88,3 +88,26 @@ REX_TEST_CASE("GetTitleExitReasonName names every reason and unknown outside the
   CHECK(GetTitleExitReasonName(TitleExitReason::kBugCheck) == "bug_check");
   CHECK(GetTitleExitReasonName(static_cast<TitleExitReason>(200)) == "unknown");
 }
+
+REX_TEST_CASE("Unload calls the stopped functions in order while guest memory is mapped",
+              "[kernel][title_exit][shutdown]") {
+  rex::test::LoadedTitle loaded;
+  rex::kernel::TitleRuntime& runtime = loaded.runtime;
+  std::vector<int> order;
+  bool loaded_inside = false;
+  bool membase_inside = false;
+  auto first = runtime.OnGuestThreadsStopped([&] {
+    order.push_back(1);
+    loaded_inside = runtime.IsLoaded();
+    membase_inside = StateOf(runtime).GetAddressSpace() != nullptr;
+  });
+  auto second = runtime.OnGuestThreadsStopped([&] { order.push_back(2); });
+  auto removed = runtime.OnGuestThreadsStopped([&] { order.push_back(3); });
+  removed.Reset();
+  runtime.Unload();
+  CHECK(order == std::vector<int>{1, 2});
+  CHECK(loaded_inside);
+  CHECK(membase_inside);
+  CHECK_FALSE(runtime.IsLoaded());
+  CHECK_FALSE(runtime.HasAbandonedThreads());
+}

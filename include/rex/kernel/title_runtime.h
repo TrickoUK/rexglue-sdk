@@ -158,6 +158,26 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    */
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
+  /**
+   * Adds a function Unload calls on its own thread once no guest thread runs title code (each one
+   * stopped, or was abandoned, see HasAbandonedThreads), the dispatcher and the audio worker are
+   * stopped, and before the title's subsystems and guest memory are freed. A host component that
+   * reads guest memory from its own threads (a renderer replaying guest commands) stops them here.
+   * The functions run in the order they were added, on every Unload, and must not add or remove
+   * functions.
+   *
+   * @param callback The function.
+   * @return The guard. Destroying it removes the function. Destroy it before the runtime.
+   */
+  [[nodiscard]] rex::ScopeGuard OnGuestThreadsStopped(rex::MoveOnlyFunction<void()> callback);
+
+  /**
+   * True when the last Unload, or a TerminateTitle, left a guest thread running past
+   * runtime.terminate_abandon_ms. That Unload then frees no guest memory or subsystem (the thread
+   * may still use them); an app should exit without its teardown (TitleApp::OnStop does).
+   */
+  [[nodiscard]] bool HasAbandonedThreads() const;
+
   GuestMemory& GetGuestMemory() const;
 
   kernel::IModuleRegistry& GetModuleRegistry();

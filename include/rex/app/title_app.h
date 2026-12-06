@@ -92,7 +92,11 @@ class REX_APP_API TitleApp : public App {
   /**
    * Ends the frame loop, cancels open prompts and unloads the title. An override calls
    * TitleApp::OnStop() first, so the guest threads are stopped and guest memory is freed when the
-   * rest of the override runs.
+   * rest of the override runs. When Unload abandoned a guest thread that would not stop
+   * (TitleRuntime::HasAbandonedThreads), it ends the process through ExitWithoutTeardown instead
+   * of returning. Code that must run while guest memory is still mapped (a renderer that reads it)
+   * registers with TitleRuntime::OnGuestThreadsStopped, not OnShutdown: OnShutdown runs after
+   * guest memory is freed.
    */
   void OnStop() override;
 

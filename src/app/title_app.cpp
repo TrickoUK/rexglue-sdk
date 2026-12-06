@@ -222,6 +222,13 @@ void TitleApp::OnStop() {
     ui->CancelPrompts();
   }
   state_->runtime.Unload();
+  if (state_->runtime.HasAbandonedThreads()) {
+    // A guest thread is still running on guest memory and the title's subsystems, which Unload
+    // therefore kept. OnShutdown and the module teardown would free what it uses (the crash at
+    // exit) or wait for it forever, so end the process here. runtime.terminate_abandon_ms=0 turns
+    // this off (wait forever, as before).
+    ExitWithoutTeardown("a guest thread did not stop (see the 'abandoned' warning above)");
+  }
 }
 
 void TitleApp::OnRelease() {

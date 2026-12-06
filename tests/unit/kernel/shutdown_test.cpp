@@ -31,6 +31,8 @@
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/runtime_settings.h>
+#include <rex/kernel/title_runtime.h>
 
 #include "kernel_fixture.h"
 #include "elapsed.h"
@@ -1406,4 +1408,105 @@ REX_TEST_CASE("A stop request ends a thread that is not suspended as before",
     const u32 thread = SpawnAndRequestStop(c, [event](Caller& t) { WaitForever(t, event, 0); });
     CHECK(Joined(c, thread, kStopBudget));
   });
+}
+
+namespace {
+
+/** A host wait that never checks for a stop, as a renderer or driver wait on a guest thread. */
+struct StopDeafWait {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool released = false;
+  std::atomic<bool> waiting{false};
+  std::atomic<bool> returned{false};
+
+  void Wait() {
+    waiting.store(true);
+    std::unique_lock lock(mutex);
+    cv.wait(lock, [this] { return released; });
+    returned.store(true);
+  }
+  void Release() {
+    {
+      std::lock_guard lock(mutex);
+      released = true;
+    }
+    cv.notify_all();
+  }
+};
+
+/** Sets runtime.terminate_timeout_ms and terminate_abandon_ms for one test, then restores them. */
+struct TerminateTimes {
+  TerminateTimes(rex::kernel::TitleRuntime& runtime, u32 timeout_ms, u32 abandon_ms)
+      : settings(runtime.GetRuntimeSettings()),
+        old_timeout(settings.terminate_timeout_ms.Get()),
+        old_abandon(settings.terminate_abandon_ms.Get()) {
+    REQUIRE(settings.terminate_timeout_ms.Set(rex::SettingLayer::kRuntime, timeout_ms));
+    REQUIRE(settings.terminate_abandon_ms.Set(rex::SettingLayer::kRuntime, abandon_ms));
+  }
+  ~TerminateTimes() {
+    (void)settings.terminate_timeout_ms.Set(rex::SettingLayer::kRuntime, old_timeout);
+    (void)settings.terminate_abandon_ms.Set(rex::SettingLayer::kRuntime, old_abandon);
+  }
+  rex::kernel::RuntimeSettings& settings;
+  u32 old_timeout;
+  u32 old_abandon;
+};
+
+}  // namespace
+
+REX_TEST_CASE("Unload abandons a guest thread stuck in a host wait instead of waiting forever",
+              "[kernel][shutdown][abandon]") {
+  KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  TerminateTimes times(runtime, 100, 200);
+  auto stuck = std::make_shared<StopDeafWait>();
+  u32 marker = 0;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    marker = c.Alloc(4);
+    c.Store32(marker, 0x5EADBEEF);
+    c.Spawn([stuck](Caller&) { stuck->Wait(); });
+  });
+  WaitUntil(stuck->waiting);
+  std::this_thread::sleep_for(20ms);
+
+  // The stopped functions run with guest memory still mapped, even when a thread is abandoned.
+  std::atomic<bool> callback_ran{false};
+  std::atomic<u32> seen_marker{0};
+  auto guard = runtime.OnGuestThreadsStopped([&] {
+    callback_ran.store(true);
+    seen_marker.store(
+        *StateOf(runtime).GetAddressSpace()->TranslateVirtual<rex::be_u32*>(marker));
+  });
+
+  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(); });
+  const bool returned = unloaded.wait_for(5s) == std::future_status::ready;
+  CHECK(returned);  // Without the abandon limit, Unload waits for the thread forever.
+  if (returned) {
+    CHECK(runtime.HasAbandonedThreads());
+    CHECK(callback_ran.load());
+    CHECK(seen_marker.load() == 0x5EADBEEF);
+    CHECK(runtime.IsLoaded());  // Nothing the stuck thread may use was freed.
+    CHECK_FALSE(stuck->returned.load());
+  }
+  guard.Reset();
+  stuck->Release();
+  unloaded.wait();
+  // The next Unload (the fixture's) retries the stop and the teardown, now that it can return.
+}
+
+REX_TEST_CASE("terminate_abandon_ms 0 keeps waiting for a stuck guest thread",
+              "[kernel][shutdown][abandon]") {
+  KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  TerminateTimes times(runtime, 50, 0);
+  auto stuck = std::make_shared<StopDeafWait>();
+  fixture.RunOnGuestThread([&](Caller& c) { c.Spawn([stuck](Caller&) { stuck->Wait(); }); });
+  WaitUntil(stuck->waiting);
+  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(); });
+  CHECK(unloaded.wait_for(500ms) == std::future_status::timeout);
+  stuck->Release();
+  CHECK(unloaded.wait_for(5s) == std::future_status::ready);
+  CHECK_FALSE(runtime.HasAbandonedThreads());
+  CHECK_FALSE(runtime.IsLoaded());
 }

@@ -421,11 +421,23 @@ void kernel::TitleState::StopGuestThreads(std::chrono::milliseconds timeout,
     xam_->ShutdownSockets();
   }
 
-  WaitForThreadsToStop(target_threads, timeout, [timeout](const ThreadPin& thread) {
-    REXSYS_WARN("Guest thread {:08X} '{}' entry {:08X} still running after {} ms",
-                thread->GetThreadID(), thread->GetName(),
-                thread->GetCreationParams()->start_address, timeout.count());
-  });
+  const auto abandon_after =
+      std::chrono::milliseconds(GetRuntimeSettings().terminate_abandon_ms.Get());
+  const size_t abandoned = WaitForThreadsToStopOrAbandon(
+      target_threads, timeout, abandon_after,
+      [timeout](const ThreadPin& thread) {
+        REXSYS_WARN("Guest thread {:08X} '{}' entry {:08X} still running after {} ms",
+                    thread->GetThreadID(), thread->GetName(),
+                    thread->GetCreationParams()->start_address, timeout.count());
+      },
+      [abandon_after](const ThreadPin& thread) {
+        REXSYS_WARN("Guest thread {:08X} '{}' entry {:08X} abandoned: it did not stop within "
+                    "runtime.terminate_abandon_ms ({} ms) of forced stops (a host wait that does "
+                    "not check for a stop?)",
+                    thread->GetThreadID(), thread->GetName(),
+                    thread->GetCreationParams()->start_address, abandon_after.count());
+      });
+  abandoned_threads_.store(static_cast<u32>(abandoned), std::memory_order_release);
 }
 
 void kernel::TitleState::StopThreads() {
@@ -434,6 +446,14 @@ void kernel::TitleState::StopThreads() {
   }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   StopGuestThreads(timeout);
+  if (HasAbandonedThreads()) {
+    // The dispatcher and the audio worker get stop requests but are not waited for: a thread
+    // that never stopped may hold what they wait on, and nothing is freed after an abandon.
+    if (dispatcher_) {
+      dispatcher_->RequestStop();
+    }
+    return;
+  }
   if (dispatcher_) {
     dispatcher_->Stop(timeout);
   }

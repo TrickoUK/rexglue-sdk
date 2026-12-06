@@ -120,4 +120,55 @@ void WaitForThreadsToStop(const Range& threads, std::chrono::milliseconds timeou
   }
 }
 
+/**
+ * WaitForThreadsToStop with a limit on the whole wait. Once `timeout` plus `abandon_after` has
+ * passed since the call, each thread still running is passed to `abandon` and no longer waited for
+ * (its host thread keeps running). An `abandon_after` of 0 waits forever, as WaitForThreadsToStop.
+ *
+ * @param threads The threads to wait for.
+ * @param timeout The time each thread has to stop by itself, and the time between reports.
+ * @param abandon_after The time past `timeout` the wait keeps forcing stops, 0 for no limit.
+ * @param report Called with each thread that runs when a timeout ends.
+ * @param abandon Called once with each thread left running at the limit.
+ * @return The number of threads left running.
+ */
+template <std::ranges::range Range, typename Report, typename Abandon>
+size_t WaitForThreadsToStopOrAbandon(const Range& threads, std::chrono::milliseconds timeout,
+                                     std::chrono::milliseconds abandon_after, Report report,
+                                     Abandon abandon) {
+  if (abandon_after.count() <= 0) {
+    WaitForThreadsToStop(threads, timeout, report);
+    return 0;
+  }
+  using Clock = std::chrono::steady_clock;
+  constexpr std::chrono::milliseconds kForceStopInterval{5};
+  const Clock::time_point deadline = Clock::now() + timeout + abandon_after;
+  size_t abandoned = 0;
+  for (const auto& thread : threads) {
+    auto wait = timeout;
+    std::chrono::milliseconds waited{0};
+    while (thread->GetThread()) {
+      const auto left =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+      if (left.count() <= 0) {
+        abandon(thread);
+        ++abandoned;
+        break;
+      }
+      const auto step = std::min(wait, left);
+      if (WaitThreadServingUI(thread->GetThread(), step) != rex::platform::WaitResult::kTimeout) {
+        break;
+      }
+      waited += step;
+      if (waited >= timeout) {
+        report(thread);
+        waited = {};
+      }
+      thread->ForceStop();
+      wait = kForceStopInterval;
+    }
+  }
+  return abandoned;
+}
+
 }  // namespace rex::kernel

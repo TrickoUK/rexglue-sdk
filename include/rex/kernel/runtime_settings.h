@@ -32,6 +32,13 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
   REX_SETTING(bool, ffmpeg_verbose, false, "Log FFmpeg messages for XMA decoding");
   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
               Range{0, 60000});
+  // A guest thread blocked in host code that never checks for a stop (a renderer or driver wait)
+  // cannot be ended. Past this time Unload abandons it: guest memory and the title's subsystems
+  // stay allocated (it may still use them) and TitleRuntime::HasAbandonedThreads turns true, so
+  // the app can exit without the teardown. 0 keeps the old behaviour: wait forever.
+  REX_SETTING(u32, terminate_abandon_ms, 3000,
+              "Time Unload keeps forcing stuck guest threads before it abandons them, 0 = forever",
+              Range{0, 600000});
 
   RuntimeSettings();
 };

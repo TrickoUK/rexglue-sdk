@@ -100,3 +100,47 @@ REX_TEST_CASE("Ended threads end the wait at once", "[kernel][thread_wait]") {
   rex::kernel::WaitForThreadsToStop(threads, 5s, [&](const auto&) { ++reports; });
   CHECK(reports.load() == 0);
 }
+
+REX_TEST_CASE("A thread that never stops is abandoned at the limit", "[kernel][thread_wait]") {
+  auto stubborn = std::make_shared<StubbornThread>(1000000);
+  std::vector<std::shared_ptr<StubbornThread>> threads{stubborn};
+  std::atomic<int> abandoned{0};
+  const auto start = std::chrono::steady_clock::now();
+  const size_t left = rex::kernel::WaitForThreadsToStopOrAbandon(
+      threads, 30ms, 60ms, [](const auto&) {}, [&](const auto&) { ++abandoned; });
+  const auto took = std::chrono::steady_clock::now() - start;
+  CHECK(left == 1);
+  CHECK(abandoned.load() == 1);
+  CHECK(took >= 80ms);  // 30 + 60 ms, less millisecond rounding.
+  CHECK(took < 1s);
+  CHECK(stubborn->force_stops.load() > 0);
+  // Let the host thread end before the object goes.
+  {
+    std::lock_guard lock(stubborn->mutex);
+    stubborn->open = true;
+  }
+  stubborn->released.notify_all();
+  rex::platform::Wait(stubborn->host.get(), false);
+}
+
+REX_TEST_CASE("A thread that stops before the limit is not abandoned", "[kernel][thread_wait]") {
+  auto stubborn = std::make_shared<StubbornThread>(3);
+  std::vector<std::shared_ptr<StubbornThread>> threads{stubborn};
+  std::atomic<int> abandoned{0};
+  const size_t left = rex::kernel::WaitForThreadsToStopOrAbandon(
+      threads, 20ms, 5s, [](const auto&) {}, [&](const auto&) { ++abandoned; });
+  CHECK(left == 0);
+  CHECK(abandoned.load() == 0);
+  CHECK(stubborn->force_stops.load() == 3);
+}
+
+REX_TEST_CASE("An abandon limit of 0 waits as WaitForThreadsToStop", "[kernel][thread_wait]") {
+  auto stubborn = std::make_shared<StubbornThread>(20);
+  std::vector<std::shared_ptr<StubbornThread>> threads{stubborn};
+  std::atomic<int> abandoned{0};
+  const size_t left = rex::kernel::WaitForThreadsToStopOrAbandon(
+      threads, 10ms, 0ms, [](const auto&) {}, [&](const auto&) { ++abandoned; });
+  CHECK(left == 0);
+  CHECK(abandoned.load() == 0);
+  CHECK(stubborn->force_stops.load() == 20);
+}

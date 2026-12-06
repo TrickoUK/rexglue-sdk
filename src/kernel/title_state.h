@@ -25,6 +25,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/ppc/image.h>
@@ -289,6 +290,19 @@ class TitleState : public ITitleExit,
   /** Reports that the title exited. Only the first report reaches the callback. */
   void ReportTitleExit(TitleExitReason reason);
 
+  /**
+   * Adds a function Shutdown calls after the guest threads stopped (or were abandoned) and before
+   * the subsystems and guest memory are freed. See TitleRuntime::OnGuestThreadsStopped.
+   *
+   * @return A guard that removes the function.
+   */
+  [[nodiscard]] rex::ScopeGuard OnGuestThreadsStopped(rex::MoveOnlyFunction<void()> callback);
+
+  /** True when the last StopGuestThreads left a guest thread running (runtime.terminate_abandon_ms). */
+  [[nodiscard]] bool HasAbandonedThreads() const {
+    return abandoned_threads_.load(std::memory_order_acquire) != 0;
+  }
+
   kernel::IObjectTable& GetObjectTable();
 
   kernel::IThreadRegistry& GetThreadRegistry();
@@ -420,6 +434,14 @@ class TitleState : public ITitleExit,
    * @return True when one runs past it.
    */
   bool RunTitleTerminateNotifications(std::chrono::milliseconds timeout);
+
+  /** Calls the OnGuestThreadsStopped functions in the order they were added. */
+  void RunGuestThreadsStopped();
+
+  std::mutex stopped_callbacks_mutex_;
+  std::vector<std::pair<u64, rex::MoveOnlyFunction<void()>>> stopped_callbacks_;
+  u64 stopped_callback_serial_ = 0;
+  std::atomic<u32> abandoned_threads_{0};
 
   std::mutex title_exit_mutex_;
   rex::MoveOnlyFunction<void(TitleExitReason)> title_exit_callback_;
