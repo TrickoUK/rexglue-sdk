@@ -121,9 +121,10 @@ function (rexglue_cpu_flags out_var)
     list(APPEND flags -march=armv8-a)
   endif ()
   if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    # CPU baseline (Linux, Zen 3: x86-64-v3 plus Zen 3 tuning). Empty = the old SSE4.1 floor.
-    # -ffp-contract=off: FMA hardware must not fuse separate guest fmul/fadd (bit-exact results).
-    set(REXGLUE_X86_MARCH "znver3" CACHE STRING "x86-64 -march for ReXGlue binaries (empty = -msse4.1)")
+    # CPU target. Default: the SSE4.1 floor. A 2026-12-05 A/B (Blur and Split/Second races, game
+    # binaries only) showed no gain from -march=znver3 (Blur 1-2% slower, Split/Second within noise),
+    # so it is opt-in. -ffp-contract=off keeps FMA hardware from fusing separate guest fmul/fadd.
+    set(REXGLUE_X86_MARCH "" CACHE STRING "x86-64 -march for ReXGlue binaries, e.g. znver3 (empty = -msse4.1)")
     if (REXGLUE_X86_MARCH)
       list(APPEND flags -march=${REXGLUE_X86_MARCH} -ffp-contract=off)
     else ()
