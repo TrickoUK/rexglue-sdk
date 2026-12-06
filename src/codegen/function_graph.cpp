@@ -289,54 +289,75 @@ void EmitPrint(std::string& out, std::format_string<Args...> fmt, Args&&... args
   std::vformat_to(std::back_inserter(out), fmt.get(), std::make_format_args(args...));
 }
 
-/**
- * Builds one assignment per localized nonvolatile, from the locals into ctx or back. The localized
- * r0, r11 and r12 go into ctx only, since a register-sharing callee reads them and they are
- * volatile.
- */
-std::string RegisterSyncLines(const RecompilerLocalVariables& locals, bool to_ctx) {
-  std::string lines;
-  auto copy = [&](const std::string& name) {
-    if (to_ctx)
-      EmitPrintln(lines, "\tctx.{0} = {0};", name);
-    else
-      EmitPrintln(lines, "\t{0} = ctx.{0};", name);
-  };
-  if (to_ctx) {
-    for (size_t i : {0, 11, 12}) {
-      if (locals.r[i])
-        copy(std::format("r{}", i));
-    }
-  }
+/** The localized non volatile registers a sync copies, with the C++ type of each. */
+std::vector<std::pair<std::string, std::string_view>> SyncedNonVolatiles(
+    const RecompilerLocalVariables& locals) {
+  std::vector<std::pair<std::string, std::string_view>> regs;
   for (size_t i = 14; i < 32; ++i) {
     if (locals.r[i])
-      copy(std::format("r{}", i));
+      regs.emplace_back(std::format("r{}", i), "PPCRegister");
   }
   for (size_t i = 14; i < 32; ++i) {
     if (locals.f[i])
-      copy(std::format("f{}", i));
+      regs.emplace_back(std::format("f{}", i), "PPCRegister");
   }
   for (size_t i = 14; i < 128; ++i) {
     if ((i < 32 || i >= 64) && locals.v[i])
-      copy(std::format("v{}", i));
+      regs.emplace_back(std::format("v{}", i), "PPCVRegister");
   }
   for (size_t i = 2; i < 6; ++i) {
     if (locals.cr[i])
-      copy(std::format("cr{}", i));
+      regs.emplace_back(std::format("cr{}", i), "PPCCRRegister");
+  }
+  return regs;
+}
+
+/**
+ * Builds the copies around a call to a register-sharing callee (or setjmp). Into ctx: the
+ * localized r0, r11 and r12, since such a callee reads them, and each localized non volatile,
+ * keeping the value ctx held in saved_<reg>. Back: each non volatile from ctx, then ctx gets its
+ * saved value again. ctx holds the non volatiles of the nearest caller that keeps registers in
+ * ctx; a function with locals never saves them in a frame, so without the restore it would hand
+ * that caller its own values (often zero) in r14-r31 and the rest, which the caller relies on
+ * keeping (the Blur and Split/Second race-load crashes of 2026-12-06).
+ */
+std::string RegisterSyncLines(const RecompilerLocalVariables& locals, bool to_ctx) {
+  std::string lines;
+  if (to_ctx) {
+    for (size_t i : {0, 11, 12}) {
+      if (locals.r[i])
+        EmitPrintln(lines, "\tctx.r{0} = r{0};", i);
+    }
+  }
+  for (const auto& [name, type] : SyncedNonVolatiles(locals)) {
+    if (to_ctx) {
+      EmitPrintln(lines, "\tsaved_{0} = ctx.{0};", name);
+      EmitPrintln(lines, "\tctx.{0} = {0};", name);
+    } else {
+      EmitPrintln(lines, "\t{0} = ctx.{0};", name);
+      EmitPrintln(lines, "\tctx.{0} = saved_{0};", name);
+    }
   }
   return lines;
 }
 
-/** Replaces each sync placeholder line with the copies, known only once the body is emitted. */
-void ExpandRegisterSync(std::string& body, const RecompilerLocalVariables& locals) {
+/**
+ * Replaces each sync placeholder line with the copies, known only once the body is emitted.
+ *
+ * @return True when the body had a placeholder, so it needs the saved_<reg> variables.
+ */
+bool ExpandRegisterSync(std::string& body, const RecompilerLocalVariables& locals) {
+  bool found = false;
   for (const bool to_ctx : {true, false}) {
     const std::string marker = std::format("\t{}\n", to_ctx ? kSyncToCtx : kSyncFromCtx);
     const std::string lines = RegisterSyncLines(locals, to_ctx);
     for (size_t at = body.find(marker); at != std::string::npos;
          at = body.find(marker, at + lines.size())) {
       body.replace(at, marker.size(), lines);
+      found = true;
     }
   }
+  return found;
 }
 
 MMIOClassification ClassifyFunctionMMIO(const FunctionNode& node, const EmitContext& ctx) {
@@ -784,7 +805,12 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
     EmitPrintln(body, "}}\n");
   }
 
-  ExpandRegisterSync(body, local_variables);
+  const bool syncs = ExpandRegisterSync(body, local_variables);
+  if (syncs) {
+    for (const auto& [reg, type] : SyncedNonVolatiles(local_variables)) {
+      EmitPrintln(out, "\t{} saved_{}{{}};", type, reg);
+    }
+  }
 
   if (local_variables.ctr)
     EmitPrintln(out, "\tPPCRegister ctr{{}};");

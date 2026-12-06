@@ -131,3 +131,25 @@ REX_TEST_CASE("An owner passes a localized r12 to a register-sharing funclet thr
     CHECK(funclet.find("ctx.r12") != std::string::npos);
   }
 }
+
+REX_TEST_CASE("An owner gives ctx back its caller's non volatiles after a funclet call",
+              "[codegen][funclet]") {
+  // Without the restore, a function with locals hands its own r31 (often zero) back through ctx to
+  // a caller that keeps registers in ctx, which crashed Blur and Split/Second at race load.
+  const auto body = GenerateOwner("non_volatile_as_local = true\ncr_as_local = true\n");
+  const auto call = body.find(std::format("sub_{:08X}(ctx, base);", Address(kFuncletIndex)));
+  REQUIRE(call != std::string::npos);
+  for (const std::string_view reg : {"r31", "f31", "v64", "v14", "cr5"}) {
+    INFO(reg);
+    const auto save = body.find(std::format("saved_{0} = ctx.{0};", reg));
+    const auto restore = body.find(std::format("ctx.{0} = saved_{0};", reg), call);
+    CHECK(save != std::string::npos);
+    CHECK(save < call);
+    CHECK(restore != std::string::npos);
+    CHECK(body.find(std::format("saved_{}{{}};", reg)) != std::string::npos);
+  }
+}
+
+REX_TEST_CASE("An owner without locals declares no saved registers", "[codegen][funclet]") {
+  CHECK(GenerateOwner("").find("saved_") == std::string::npos);
+}
