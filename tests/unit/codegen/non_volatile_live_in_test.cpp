@@ -143,3 +143,96 @@ REX_TEST_CASE("live ins: the warning names the function and its registers", "[co
     return line.starts_with("1 functions read non volatile registers");
   }));
 }
+
+namespace {
+
+constexpr u32 kMrR3R12 = 0x7D836378;
+constexpr u32 kMrR3R11 = 0x7D635B78;
+constexpr u32 kLiR11One = 0x39600001;
+constexpr std::string_view kNonArgumentLocals = "non_argument_as_local = true\n";
+
+bool ReportsChange(const Run& run, u32 caller, std::string_view registers, u32 site, u32 callee) {
+  const std::string text =
+      std::format("0x{:08X} reads {} after its call at 0x{:08X} to 0x{:08X}", Address(caller),
+                  registers, Address(site), Address(callee));
+  return std::ranges::any_of(
+      run.lines, [&](const std::string& line) { return line.find(text) != std::string::npos; });
+}
+
+bool ReportsFlow(const Run& run) {
+  return std::ranges::any_of(run.lines, [](const std::string& line) {
+    return line.find("localized register flow") != std::string::npos;
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("localized flow: a read of r12 on entry is reported with non_argument_as_local",
+              "[codegen][live_ins]") {
+  const auto run = Single({kMrR3R12, kBlr}, kNonArgumentLocals);
+  CHECK(std::ranges::contains(
+      run.lines, std::format("0x{:08X} may read r12 on entry (localized register flow)",
+                             Address(0))));
+}
+
+REX_TEST_CASE("localized flow: r11 set before it is read is not reported", "[codegen][live_ins]") {
+  CHECK_FALSE(ReportsFlow(Single({kLiR11One, kMrR3R11, kBlr}, kNonArgumentLocals)));
+}
+
+REX_TEST_CASE("localized flow: a caller reading the r11 its callee returns is reported",
+              "[codegen][live_ins]") {
+  const std::vector<u32> words = {BranchLink(0, 3), kMrR3R11, kBlr, kLiR11One, kBlr};
+  const auto run = Generate(words, {{Address(0), 3}, {Address(3), 2}}, kNonArgumentLocals);
+  CHECK(ReportsChange(run, 0, "r11", 0, 3));
+}
+
+REX_TEST_CASE("localized flow: a caller that sets r11 after the call is not reported",
+              "[codegen][live_ins]") {
+  const std::vector<u32> words = {BranchLink(0, 4), kLiR11One, kMrR3R11, kBlr, kLiR11One, kBlr};
+  const auto run = Generate(words, {{Address(0), 4}, {Address(4), 2}}, kNonArgumentLocals);
+  CHECK_FALSE(ReportsFlow(run));
+}
+
+REX_TEST_CASE("localized flow: a callee that sets r31 without saving it is reported",
+              "[codegen][live_ins]") {
+  const std::vector<u32> words = {kLiR31One, BranchLink(1, 4), kMrR3R31, kBlr, kLiR31One, kBlr};
+  const auto run = Generate(words, {{Address(0), 4}, {Address(4), 2}}, kLocals);
+  CHECK(ReportsChange(run, 0, "r31", 1, 4));
+}
+
+REX_TEST_CASE("localized flow: a callee that saves and restores r31 is not reported",
+              "[codegen][live_ins]") {
+  const std::vector<u32> words = {kLiR31One, BranchLink(1, 4), kMrR3R31, kBlr,
+                                  kStdR31R1, kLiR31One, kLdR31R1, kBlr};
+  const auto run = Generate(words, {{Address(0), 4}, {Address(4), 4}}, kLocals);
+  CHECK_FALSE(ReportsFlow(run));
+}
+
+REX_TEST_CASE("localized flow: nothing is reported without the flags", "[codegen][live_ins]") {
+  const std::vector<u32> words = {BranchLink(0, 3), kMrR3R11, kBlr, kLiR11One, kBlr};
+  CHECK_FALSE(ReportsFlow(Generate(words, {{Address(0), 3}, {Address(3), 2}}, "")));
+  CHECK_FALSE(ReportsFlow(Single({kMrR3R12, kBlr}, "")));
+}
+
+REX_TEST_CASE("localized flow: a vector load with base 0 does not read r0", "[codegen][live_ins]") {
+  constexpr u32 kLvx128V1R0R3 = 0x102018C3;  // lvx128 v1,r0,r3: the address is just r3
+  CHECK_FALSE(ReportsFlow(Single({kLvx128V1R0R3, kBlr}, kNonArgumentLocals)));
+}
+
+REX_TEST_CASE("localized flow: an unconditional trap reads no register", "[codegen][live_ins]") {
+  constexpr u32 kTwi31R0 = 0x0FE00016;  // twi 31,r0,22: a debug break
+  CHECK_FALSE(ReportsFlow(Single({kTwi31R0, kBlr}, kNonArgumentLocals)));
+}
+
+REX_TEST_CASE("localized flow: a cache operation with base 0 does not read r0",
+              "[codegen][live_ins]") {
+  constexpr u32 kDcbtR0R3 = 0x7C001A2C;  // dcbt r0,r3
+  CHECK_FALSE(ReportsFlow(Single({kDcbtR0R3, kBlr}, kNonArgumentLocals)));
+}
+
+REX_TEST_CASE("localized flow: subfe of a register with itself does not read it",
+              "[codegen][live_ins]") {
+  constexpr u32 kSubfeR3R31R31 = 0x7C7FF910;  // subfe r3,r31,r31: CA - 1
+  CHECK_FALSE(ReportsFlow(Single({kSubfeR3R31R31, kBlr}, kLocals)));
+  CHECK_FALSE(Single({kSubfeR3R31R31, kBlr}, kLocals).ReportsAny());
+}

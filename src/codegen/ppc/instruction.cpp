@@ -49,7 +49,9 @@ bool ZeroesFromMatchingSources(std::string_view name) {
   if (name.ends_with('.')) {
     name.remove_suffix(1);
   }
-  return name == "xor" || name == "andc" || name == "subf" || name == "vxor" || name == "vxor128" ||
+  // subfe rD,rA,rA is ~rA + rA + CA = CA - 1, a mask from the carry whatever rA holds.
+  return name == "xor" || name == "andc" || name == "subf" || name == "subfe" || name == "vxor" ||
+         name == "vxor128" ||
          name == "vandc" || name == "vandc128";
 }
 
@@ -255,6 +257,12 @@ RegisterEffects GetRegisterEffects(const Instruction& instr) {
   effects.frame_store = name.starts_with("st") && through_r1;
   effects.frame_load = name.starts_with('l') && through_r1;
   effects.zeroes = ZeroesFromMatchingSources(name) && insn.operands[1] == insn.operands[2];
+  // An unconditional trap (TO 31, e.g. twi 31,r0,22 for a debug break) traps whatever its
+  // registers hold, so it reads none of them.
+  if ((name == "twi" || name == "tdi" || name == "tw" || name == "td") &&
+      ((instr.code >> 21) & 31) == 31) {
+    return effects;
+  }
   bool first_register = true;
   bool first_gpr = true;
   for (unsigned position = 0; position < std::size(insn.opcode->operands); ++position) {
@@ -264,8 +272,15 @@ RegisterEffects GetRegisterEffects(const Instruction& instr) {
     const int register_class = OperandRegisterClass(insn.opcode, position);
     const u32 number = insn.operands[position];
     const u32 limit = register_class == kClassVR ? kVectorRegisterCount : kRegisterCount;
+    // The binutils tables give the VMX128 indexed loads and stores (lvx128, lvlx128, stvx128 and
+    // so on) and the cache operations (dcbt, dcbzl, dcbst, icbi) a plain RA operand, but as for
+    // every indexed form RA 0 means the value 0, not r0.
+    const bool vector_indexed_base = (name.starts_with("lv") || name.starts_with("stv") ||
+                                      name.starts_with("dcb") || name.starts_with("icb")) &&
+                                     register_class == kClassGPR && first_gpr;
     if (register_class == 0 || number >= limit ||
-        (register_class == kClassGPROrZero && number == 0) || IsEncodingField(name, position)) {
+        ((register_class == kClassGPROrZero || vector_indexed_base) && number == 0) ||
+        IsEncodingField(name, position)) {
       continue;
     }
     const bool is_destination = first_register && !reads_every_operand;

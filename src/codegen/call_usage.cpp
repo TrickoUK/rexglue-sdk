@@ -16,6 +16,8 @@ namespace {
 using rex::codegen::detail::Instruction;
 using rex::codegen::detail::Opcode;
 using rex::codegen::detail::RegisterEffects;
+using rex::codegen::MillicodeEntry;
+using rex::codegen::MillicodeType;
 
 constexpr u32 kFirstArgumentGPR = 3;
 constexpr u32 kGPRArgumentCount = 8;
@@ -343,6 +345,215 @@ std::unordered_map<u32, NonVolatileLiveIns> ComputeNonVolatileLiveIns(
       [&](const FunctionNode& fn, const std::unordered_map<u32, NonVolatileLiveIns>& callees) {
         return ComputeNonVolatileLiveIn(fn, opaque, callees);
       });
+}
+
+NonVolatileLiveIns LocalizableRegisters() {
+  NonVolatileLiveIns mask{kNonVolatileMask | 0x1801u, kNonVolatileMask | 0x1u, {}};
+  for (u32 n = 14; n < 128; ++n) {
+    mask.vr.set(n);
+  }
+  return mask;
+}
+
+namespace {
+
+/** The registers a save helper call covers: the ones a prologue saves through it. */
+NonVolatileLiveIns SavedBy(const MillicodeEntry& entry) {
+  NonVolatileLiveIns saved;
+  switch (entry.type) {
+    case MillicodeType::kGPRSave:
+    case MillicodeType::kGPRRestore:
+      for (u32 n = entry.reg; n < 32; ++n) {
+        saved.gpr |= 1u << n;
+      }
+      break;
+    case MillicodeType::kFPRSave:
+    case MillicodeType::kFPRRestore:
+      for (u32 n = entry.reg; n < 32; ++n) {
+        saved.fpr |= 1u << n;
+      }
+      break;
+    case MillicodeType::kVMXSave:
+    case MillicodeType::kVMXRestore:
+      for (u32 n = entry.reg; n < (entry.reg < 32 ? 32u : 128u); ++n) {
+        saved.vr.set(n);
+      }
+      break;
+  }
+  return saved;
+}
+
+/** True for a call or branch that leaves the function: its register effects are the callee's. */
+bool LeavesFunction(const FunctionNode& fn, const Instruction& instruction) {
+  return IsCallOutOfFunction(fn, instruction) ||
+         (instruction.branch_target && !fn.IsWithinBounds(*instruction.branch_target) &&
+          (instruction.opcode == Opcode::b || instruction.opcode == Opcode::ba ||
+           instruction.opcode == Opcode::bc || instruction.opcode == Opcode::bca));
+}
+
+}  // namespace
+
+std::unordered_map<u32, NonVolatileLiveIns> ComputeLocalizableLiveIns(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque) {
+  const NonVolatileLiveIns mask = LocalizableRegisters();
+  return ComputeOverCalls<NonVolatileLiveIns>(
+      functions, opaque,
+      [&](const FunctionNode& fn, const std::unordered_map<u32, NonVolatileLiveIns>& callees) {
+        if (fn.GetInstructions().empty()) {
+          return NonVolatileLiveIns{};
+        }
+        const std::vector<Node> nodes = BuildNodes(fn, opaque);
+        std::vector<NonVolatileLiveIns> uses(nodes.size());
+        std::vector<NonVolatileLiveIns> defs(nodes.size());
+        for (size_t i = 0; i < nodes.size(); ++i) {
+          const RegisterEffects& effects = nodes[i].effects;
+          defs[i] = {effects.gpr_def, effects.fpr_def, effects.vr_def};
+          if (!effects.frame_store && !effects.zeroes) {
+            uses[i] = NonVolatileLiveIns{effects.gpr_use, effects.fpr_use, effects.vr_use} & mask;
+          }
+          if (const std::optional<u32>& target = nodes[i].callee) {
+            if (const auto callee = callees.find(*target); callee != callees.end()) {
+              uses[i] = uses[i] | callee->second;
+            }
+          }
+        }
+        return LiveAtEntry(fn, nodes, uses, defs) & mask;
+      });
+}
+
+std::unordered_map<u32, NonVolatileLiveIns> ComputeLocalizableChanges(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque,
+    const std::unordered_map<u32, MillicodeEntry>& saves) {
+  const NonVolatileLiveIns mask = LocalizableRegisters();
+  return ComputeOverCalls<NonVolatileLiveIns>(
+      functions, opaque,
+      [&](const FunctionNode& fn, const std::unordered_map<u32, NonVolatileLiveIns>& callees) {
+        if (fn.GetInstructions().empty()) {
+          return NonVolatileLiveIns{};
+        }
+        const std::vector<Node> nodes = BuildNodes(fn, opaque);
+        // Registers the function saves in its frame are restored before it returns.
+        NonVolatileLiveIns saved;
+        std::vector<NonVolatileLiveIns> defs(nodes.size());
+        for (size_t i = 0; i < nodes.size(); ++i) {
+          const Node& node = nodes[i];
+          const Instruction& instruction = *node.instruction;
+          const RegisterEffects& effects = node.effects;
+          if (effects.frame_store) {
+            saved = saved | NonVolatileLiveIns{effects.gpr_use, effects.fpr_use, effects.vr_use};
+          }
+          if (instruction.IsCall() && instruction.branch_target) {
+            if (const auto save = saves.find(*instruction.branch_target); save != saves.end()) {
+              saved = saved | SavedBy(save->second);
+            }
+          }
+          if (LeavesFunction(fn, instruction)) {
+            // A call writes what its callee changes, not the r3-r12/f0-f13 of the ABI.
+            if (node.callee) {
+              if (const auto callee = callees.find(*node.callee); callee != callees.end()) {
+                defs[i] = callee->second;
+              }
+            }
+          } else {
+            defs[i] = {effects.gpr_def, effects.fpr_def, effects.vr_def};
+          }
+        }
+        // Forward: what may be changed at each node, unioned over the paths that reach it.
+        std::vector<NonVolatileLiveIns> changed(nodes.size());
+        std::vector<bool> reached(nodes.size(), false);
+        const auto entry = std::ranges::find(
+            nodes, fn.GetBase(), [](const Node& node) { return node.instruction->address; });
+        if (entry == nodes.end()) {
+          return NonVolatileLiveIns{};
+        }
+        std::deque<size_t> work{static_cast<size_t>(entry - nodes.begin())};
+        reached[work.front()] = true;
+        NonVolatileLiveIns at_exit;
+        while (!work.empty()) {
+          const size_t i = work.front();
+          work.pop_front();
+          const NonVolatileLiveIns out = changed[i] | defs[i];
+          for (const size_t successor : nodes[i].successors) {
+            if (successor == kExit) {
+              at_exit = at_exit | out;
+              continue;
+            }
+            const NonVolatileLiveIns merged = changed[successor] | out;
+            if (!reached[successor] || !(merged == changed[successor])) {
+              changed[successor] = merged;
+              reached[successor] = true;
+              work.push_back(successor);
+            }
+          }
+        }
+        // r0, r11, r12, f0 and v32 to v63 are volatile: a frame store of one is a spill, not a
+        // save the function undoes before it returns.
+        const NonVolatileLiveIns non_volatile{kNonVolatileMask, kNonVolatileMask,
+                                              NonVolatileVectorMask()};
+        return at_exit & mask & ~(saved & non_volatile);
+      });
+}
+
+std::vector<CalleeChangeRead> FindCalleeChangeReads(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque,
+    const std::unordered_map<u32, NonVolatileLiveIns>& changes) {
+  const NonVolatileLiveIns mask = LocalizableRegisters();
+  std::vector<CalleeChangeRead> found;
+  for (const FunctionNode* fn : functions) {
+    if (fn->GetInstructions().empty()) {
+      continue;
+    }
+    const std::vector<Node> nodes = BuildNodes(*fn, opaque);
+    std::vector<NonVolatileLiveIns> uses(nodes.size());
+    std::vector<NonVolatileLiveIns> defs(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const RegisterEffects& effects = nodes[i].effects;
+      defs[i] = {effects.gpr_def, effects.fpr_def, effects.vr_def};
+      if (!effects.frame_store && !effects.zeroes) {
+        uses[i] = NonVolatileLiveIns{effects.gpr_use, effects.fpr_use, effects.vr_use} & mask;
+      }
+    }
+    // Backward liveness to a fixpoint; live_in[i] for every node.
+    std::vector<NonVolatileLiveIns> live_in(nodes.size());
+    bool again = true;
+    while (again) {
+      again = false;
+      for (size_t i = nodes.size(); i-- > 0;) {
+        NonVolatileLiveIns out{};
+        for (const size_t successor : nodes[i].successors) {
+          if (successor != kExit) {
+            out = out | live_in[successor];
+          }
+        }
+        const NonVolatileLiveIns in = uses[i] | (out & ~defs[i]);
+        if (!(in == live_in[i])) {
+          live_in[i] = in;
+          again = true;
+        }
+      }
+    }
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const Instruction& instruction = *nodes[i].instruction;
+      if (!nodes[i].callee || !IsCallOutOfFunction(*fn, instruction)) {
+        continue;
+      }
+      const auto change = changes.find(*nodes[i].callee);
+      if (change == changes.end()) {
+        continue;
+      }
+      NonVolatileLiveIns after{};
+      for (const size_t successor : nodes[i].successors) {
+        if (successor != kExit) {
+          after = after | live_in[successor];
+        }
+      }
+      const NonVolatileLiveIns read = after & change->second & mask;
+      if (!(read == NonVolatileLiveIns{})) {
+        found.push_back({fn->GetBase(), instruction.address, *nodes[i].callee, read});
+      }
+    }
+  }
+  return found;
 }
 
 }  // namespace rex::codegen
