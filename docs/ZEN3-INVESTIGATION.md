@@ -225,15 +225,26 @@ with RA 0, `twi 31`, `subfe rX,rY,rY`), the findings are:
 - CR, CTR and XER: no function reads them before writing them, apart from the setjmp body, which
   codegen replaces.
 
-No finding explains the Blur race-load crash (2026-12-06, null guest read in `sub_822AA048`):
-
-- `r30+12`, a pool pointer in a container, is 0;
-- the crash report's `blur+0x20cc873` is a file offset. In this binary the virtual address is the
-  file offset + 0x1000, so `addr2line` on the raw value names the wrong function.
-
-The cause is not established. The locals build also uses `-march=znver3` and the small code model,
-so run `blur-zen3-small` (the same flags without locals) first. That shows whether the locals cause
-the crash at all.
+**Race-load crashes (2026-12-06): likely cause found and fixed (codegen 92eb1994), not yet
+confirmed by a run.**
+- *Bisect.* `blur-zen3-small` has the same compiler flags without locals and runs the race. The locals
+  builds of both games crash at race load:
+  - Blur: a null pool pointer read in `sub_822AA048`;
+  - Split/Second: a read of guest 0 in `sub_8223A240`.
+- *Pitfall.* The `+0x…` offsets in crash reports are file offsets. Add 0x1000 for the virtual address
+  before running `addr2line`.
+- *Mechanism.* Split/Second faults in a register-sharing function (`sub_8823A240`, called from the
+  sharing functions `sub_8823E0C8` and `sub_88217E78`). Right after an indirect call it reads
+  `ctx.r31`, which is 0.
+  - A function with locals copies its non-volatile locals into ctx before calling a register-sharing
+    function (or setjmp), and back afterwards.
+  - It left its own values in ctx, and with `non_volatile_as_local` no function saves non-volatiles in
+    a frame. So the nearest caller that keeps its registers in ctx got its r14–r31, f14–f31,
+    v14–v31/v64–v127 and cr2–cr4 back changed, often as zero.
+- *Fix.* The copy into ctx now keeps the old value in `saved_<reg>`, and the copy back restores it
+  (unit tests in `funclet_sync_test.cpp`).
+- *Checked.* No other ctx write of a localized non-volatile occurs in a function with locals, in any
+  module of either game.
 
 These flags change the generated code, so they need a correctness check in the game (a tour of each
 game, and the user's eye) before they become the default.
