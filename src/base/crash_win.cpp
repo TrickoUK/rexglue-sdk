@@ -127,6 +127,12 @@ bool IsReadable(u64 address, u64 size) {
   return true;
 }
 
+std::string_view DescribeThread(std::span<char> out) {
+  const auto result = std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()),
+                                       "(tid {})", GetCurrentThreadId());
+  return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
+}
+
 std::string_view DescribeCode(u64 address, std::span<char> out) {
   HMODULE module = nullptr;
   if (!GetModuleHandleExW(
@@ -178,6 +184,8 @@ void PrepareThreadForCrash() {
   ULONG guarantee = 64 * 1024;
   SetThreadStackGuarantee(&guarantee);
 }
+
+void NoteMappedModulesForCrashReport() {}
 
 }  // namespace rex::platform
 

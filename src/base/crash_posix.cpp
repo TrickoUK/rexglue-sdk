@@ -16,14 +16,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <format>
 
 #include <execinfo.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #if REX_PLATFORM_MAC
@@ -67,6 +70,12 @@ struct MappedModule {
 std::array<MappedModule, kMaxModules> g_modules;
 size_t g_module_count = 0;
 bool g_modules_read = false;
+
+// NoteMappedModulesForCrashReport: the code mappings at an earlier point (process shutdown), so an
+// address in a library unmapped since still gets a name. Written outside signal handlers only;
+// g_noted_count is published after the table.
+std::array<MappedModule, kMaxModules> g_noted;
+std::atomic<size_t> g_noted_count{0};
 
 struct AltStack {
   void* memory = nullptr;
@@ -183,8 +192,12 @@ void WriteAll(int fd, std::string_view text) {
   }
 }
 
-void ReadModules() {
-  g_modules_read = true;
+/** Fills a table with the executable mappings of /proc/self/maps. */
+size_t FillModules(std::array<MappedModule, kMaxModules>& table) {
+  static size_t count;
+  static std::array<MappedModule, kMaxModules>* target;
+  count = 0;
+  target = &table;
 #if REX_PLATFORM_LINUX
   // A shared object maps its file offset 0 (headers and read only data) first and its code later
   // at a file offset that differs from the code's virtual address (lld leaves a page between them),
@@ -211,7 +224,7 @@ void ReadModules() {
     if (name.empty()) {
       return true;
     }
-    MappedModule& module = g_modules[g_module_count++];
+    MappedModule& module = (*target)[count++];
     module.start = mapping.start;
     module.end = mapping.end;
     module.offset = mapping.offset;
@@ -219,9 +232,32 @@ void ReadModules() {
     name = name.substr(0, module.name.size());
     std::ranges::copy(name, module.name.begin());
     module.name_length = static_cast<u8>(name.size());
-    return g_module_count < g_modules.size();
+    return count < target->size();
   });
 #endif
+  return count;
+}
+
+void ReadModules() {
+  g_modules_read = true;
+  g_module_count = FillModules(g_modules);
+}
+
+/** Formats `name+0xRVA` for an address inside one of the modules, or returns empty. */
+std::string_view FormatModuleAddress(std::span<const MappedModule> modules, u64 address,
+                                     std::string_view suffix, std::span<char> out) {
+  const auto found = std::ranges::find_if(modules, [address](const MappedModule& module) {
+    return address >= module.start && address < module.end;
+  });
+  if (found == modules.end()) {
+    return {};
+  }
+  const auto result =
+      std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()), "{}+{:#010x}{}",
+                       std::string_view(found->name.data(), found->name_length),
+                       found->base ? address - found->base : address - found->start + found->offset,
+                       suffix);
+  return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
 }
 
 void ReporterSignalHandler(int signal_number, siginfo_t* info, void* signal_context) {
@@ -359,17 +395,34 @@ std::string_view DescribeCode(u64 address, std::span<char> out) {
   if (!g_modules_read) {
     ReadModules();
   }
-  const auto modules = std::span(g_modules).first(g_module_count);
-  const auto found = std::ranges::find_if(modules, [address](const MappedModule& module) {
-    return address >= module.start && address < module.end;
-  });
-  if (found == modules.end()) {
-    return {};
+  if (auto text = FormatModuleAddress(std::span(g_modules).first(g_module_count), address, "", out);
+      !text.empty()) {
+    return text;
+  }
+  // Not mapped now: a library unloaded after NoteMappedModulesForCrashReport.
+  const size_t noted = g_noted_count.load(std::memory_order_acquire);
+  return FormatModuleAddress(std::span(g_noted).first(noted), address, ", unmapped since", out);
+}
+
+std::string_view DescribeThread(std::span<char> out) {
+  const long tid = syscall(SYS_gettid);
+  char name[32] = {};
+  ssize_t length = 0;
+#if REX_PLATFORM_LINUX
+  if (const int fd = open("/proc/thread-self/comm", O_RDONLY | O_CLOEXEC); fd >= 0) {
+    length = read(fd, name, sizeof(name) - 1);
+    close(fd);
+  }
+#endif
+  if (length < 0) {
+    length = 0;
+  }
+  while (length > 0 && (name[length - 1] == '\n' || name[length - 1] == '\0')) {
+    --length;
   }
   const auto result =
-      std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()), "{}+{:#010x}",
-                       std::string_view(found->name.data(), found->name_length),
-                       found->base ? address - found->base : address - found->start + found->offset);
+      std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()), "'{}' (tid {})",
+                       std::string_view(name, static_cast<size_t>(length)), tid);
   return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
 }
 
@@ -444,6 +497,13 @@ void PrepareThreadForCrash() {
     return;
   }
   t_alt_stack.memory = memory;
+}
+
+void NoteMappedModulesForCrashReport() {
+  // A second call replaces the record; a report running meanwhile may read a mix (best effort).
+  g_noted_count.store(0, std::memory_order_release);
+  const size_t count = FillModules(g_noted);
+  g_noted_count.store(count, std::memory_order_release);
 }
 
 }  // namespace rex::platform

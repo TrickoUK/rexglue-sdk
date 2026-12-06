@@ -241,6 +241,23 @@ using CrashAddressDescriber = u32 (*)(u64 host_address, std::span<char> out);
 REX_API void UninstallCrashReporter();
 
 /**
+ * Records the code mappings of every module mapped now. A later crash report names an address in
+ * a module that was unmapped since (a library closed while one of its threads still ran) from this
+ * record, marked "unmapped since", instead of printing a bare address. Not for a signal handler.
+ */
+REX_API void NoteMappedModulesForCrashReport();
+
+/**
+ * Marks every shared library mapped now as never unloaded (RTLD_NODELETE), so a later dlclose,
+ * by the SDK or by a library such as the Vulkan loader, leaves its code mapped. For process exit:
+ * a thread a library started and did not join (a Vulkan layer's or driver's worker) then runs on
+ * until the process ends instead of jumping into unmapped code. Does nothing on Windows.
+ *
+ * @return The number of libraries pinned.
+ */
+REX_API u32 PinLoadedLibraries();
+
+/**
  * Sets the function the report calls to write the fault address as title terms.
  *
  * @param describer The describer, or null for none.

@@ -89,6 +89,13 @@ REX_API std::string_view DescribeCode(u64 address, std::span<char> out);
  */
 bool IsReadable(u64 address, u64 size);
 
+/**
+ * Names the calling thread (`name (tid N)`) without allocating or locking.
+ *
+ * @return The text inside out, or an empty view when the platform cannot tell.
+ */
+std::string_view DescribeThread(std::span<char> out);
+
 /** Writes up to 32 frames of the calling thread. */
 void LogBacktrace();
 

@@ -613,6 +613,12 @@ int App::Shutdown() {
   state.phase = AppPhase::kShutdown;
   ShutdownDeadline deadline(shutdown_deadline_ms.Get(),
                             [&state](std::string_view reason) { state.ExitNow(reason); });
+  // A crash report from here on names code in a library unmapped later; pinning keeps them mapped.
+  platform::NoteMappedModulesForCrashReport();
+  if (pin_libraries_at_exit.Get()) {
+    REXLOG_DEBUG("shutdown: {} libraries kept mapped until exit (app.pin_libraries_at_exit)",
+                 platform::PinLoadedLibraries());
+  }
   detail::SetShutdownWake({});
   if (state.ui_control) {
     state.ui_control->SetCloseHandler({});

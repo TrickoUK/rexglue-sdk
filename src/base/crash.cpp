@@ -144,6 +144,40 @@ void LogStackCodeAddresses(const HostThreadContext& context) {
   }
 }
 
+/**
+ * Follows the saved frame pointers from the faulting frame. backtrace() unwinds from the signal
+ * handler and stops at a frame it has no unwind data for (code in a library unmapped since, JIT
+ * code); a frame pointer chain still names the callers when they keep frame pointers.
+ */
+void LogFramePointerChain(const HostThreadContext& context) {
+#if REX_ARCH_AMD64
+  u64 frame = context.int_registers[5];  // rbp
+  const u64 sp = context.rsp;
+  if (!frame || frame < sp || frame - sp > (u64{1} << 24) || frame % sizeof(u64)) {
+    return;
+  }
+  Line("frame pointer chain (rbp {:#018x}):", frame);
+  for (u32 depth = 0; depth < 32 && frame % sizeof(u64) == 0; ++depth) {
+    if (!detail::IsReadable(frame, 2 * sizeof(u64))) {
+      break;
+    }
+    u64 saved[2] = {};
+    std::memcpy(saved, std::bit_cast<const void*>(frame), sizeof(saved));
+    const u64 return_address = saved[1];
+    if (!return_address) {
+      break;
+    }
+    Line("    [{:2}] {}", depth, CodeText(return_address));
+    if (saved[0] <= frame || saved[0] - frame > (u64{1} << 24)) {
+      break;
+    }
+    frame = saved[0];
+  }
+#else
+  (void)context;
+#endif
+}
+
 std::string TypeName(const std::type_info& type) {
 #if REX_PLATFORM_WIN32
   return type.name();
@@ -235,15 +269,28 @@ void ReportFault(const FaultReport& fault) {
     Line("fault address: {:#018x} ({})", *fault.fault_address,
          fault.access.empty() ? std::string_view("unknown") : fault.access);
   }
+  {
+    char thread[96];
+    if (const std::string_view name = detail::DescribeThread(thread); !name.empty()) {
+      Line("thread: {}", name);
+    }
+  }
   DescribeAddress(fault.fault_address.value_or(0));
   if (fault.context) {
     LogRegisters(*fault.context);
     LogStackCodeAddresses(*fault.context);
+    LogFramePointerChain(*fault.context);
   }
   if (!g_raw_output) {
     log::GetLoggerInstance().TryFlush(kLogTimeout);
   }
   Line("backtrace:");
+  if (fault.pc && !detail::IsReadable(fault.pc, 1)) {
+    // The unwinder faults or hangs on a frame whose code is unmapped (a library closed while its
+    // thread ran); the stack scan and the frame pointer chain above stand in for it.
+    Line("    skipped: the faulting pc is not mapped (see the stack code addresses above)");
+    return;
+  }
   LogBacktrace();
 }
 

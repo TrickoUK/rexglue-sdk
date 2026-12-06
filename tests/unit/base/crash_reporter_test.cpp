@@ -173,3 +173,27 @@ REX_TEST_CASE("The describer text is part of the report", "[base][crash][crash_r
   CHECK(result.status != 0);
   CHECK(result.Has("crash child describer 0"));
 }
+
+#if !REX_PLATFORM_WIN32
+REX_TEST_CASE("A call into a library closed since is named from the noted mappings",
+              "[base][crash][crash_report][exit]") {
+  const auto result = RunChild("closed-library-call");
+  if (result.Has("stays mapped")) {
+    SKIP("the test module stays mapped after dlclose on this system");
+  }
+  CHECK(result.status != 0);
+  CHECK(result.WasReported());
+  CHECK(result.Has("SIGSEGV"));
+  CHECK(result.Has("librexmod-test-alloc.so+0x"));
+  CHECK(result.Has("unmapped since"));
+  CHECK(result.Has("thread: '"));
+  CHECK(result.Has("end of crash report"));
+}
+
+REX_TEST_CASE("A pinned library stays callable after it is closed", "[base][crash][exit]") {
+  const auto result = RunChild("pinned-library-call");
+  CHECK(result.status == 0);
+  CHECK(result.Has("closed library still callable"));
+  CHECK_FALSE(result.WasReported());
+}
+#endif

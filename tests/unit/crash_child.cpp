@@ -31,6 +31,8 @@
 #include <rex/logging/log_category.h>
 #include <rex/memory/virtual_memory.h>
 #include <rex/platform.h>
+#include <rex/platform/dynlib.h>
+#include <rex/platform/file.h>
 #include <rex/platform/process.h>
 #include <rex/ppc/seh.h>
 #include <rex/ppc/hook.h>
@@ -300,7 +302,49 @@ int RunStackPushPastLimit() {
   return 0;
 }
 
+#if !REX_PLATFORM_WIN32
+/**
+ * Loads the alloc test module, optionally pins every library, closes the module and calls into
+ * it: the code a thread would run after its library was unloaded at exit.
+ */
+int CallClosedLibrary(bool pin) {
+  rex::platform::DynamicLibrary library;
+  const auto path = rex::platform::GetExecutableFolder() / "librexmod-test-alloc.so";
+  if (!library.Load(path, rex::platform::SymbolResolution::kImmediate)) {
+    std::fprintf(stderr, "cannot load %s\n", path.c_str());
+    return 2;
+  }
+  using GetFn = const void* (*)();
+  const auto get = library.GetSymbol<GetFn>("GetAllocEntries");
+  if (!get) {
+    return 3;
+  }
+  rex::platform::NoteMappedModulesForCrashReport();
+  if (pin) {
+    std::printf("pinned %u libraries\n", rex::platform::PinLoadedLibraries());
+  }
+  library.Close();
+  rex::platform::DynamicLibrary probe;
+  if (!pin && probe.Attach(path)) {
+    std::puts("the module stays mapped after close");
+    return 4;
+  }
+  std::fflush(stdout);
+  (void)get();
+  std::puts("closed library still callable");
+  return 0;
+}
+#endif
+
 int Run(std::string_view mode) {
+#if !REX_PLATFORM_WIN32
+  if (mode == "closed-library-call") {
+    return CallClosedLibrary(false);
+  }
+  if (mode == "pinned-library-call") {
+    return CallClosedLibrary(true);
+  }
+#endif
   if (mode == "null-write") {
     WriteNull();
   } else if (mode == "abort") {

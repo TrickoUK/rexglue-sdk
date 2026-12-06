@@ -1,5 +1,6 @@
 #include <rex/platform.h>
 #include <rex/platform/dynlib.h>
+#include <rex/platform/process.h>
 
 static_assert(REX_PLATFORM_WIN32, "This file is Windows-only");
 
@@ -93,6 +94,10 @@ std::span<const u8> FindImageSection(const void* image, std::string_view name) {
     }
   }
   return {};
+}
+
+u32 PinLoadedLibraries() {
+  return 0;
 }
 
 }  // namespace rex::platform

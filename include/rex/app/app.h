@@ -85,6 +85,12 @@ class REX_APP_API App : public SettingOwner {
               "Longest time Shutdown may take before the process exits without the rest of the "
               "teardown, 0 = no limit",
               Range{0, 600000});
+  // Libraries mapped when Shutdown starts stay mapped to the end of the process, so a thread a
+  // library started and never joined (a Vulkan layer's or driver's worker, an audio backend's) does
+  // not run into unmapped code after a dlclose (the crash at exit with a bare address in the
+  // report). false = unload as before.
+  REX_SETTING(bool, pin_libraries_at_exit, true,
+              "Keep every library mapped from the start of Shutdown to the end of the process");
 
   /**
    * @param name The app name, which names the config file and the log file.
