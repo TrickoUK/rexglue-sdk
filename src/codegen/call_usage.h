@@ -13,6 +13,7 @@
 
 #include <bitset>
 #include <span>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -108,5 +109,55 @@ NonVolatileLiveIns ComputeNonVolatileLiveIn(
  */
 std::unordered_map<u32, NonVolatileLiveIns> ComputeNonVolatileLiveIns(
     std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque);
+
+/**
+ * The registers the *_as_local codegen flags can keep in C++ locals: r0, r11, r12, r14 to r31,
+ * f0, f14 to f31 and v14 to v127. Every other register always stays in the PPCContext.
+ */
+NonVolatileLiveIns LocalizableRegisters();
+
+/**
+ * Finds the localizable registers every given function reads before it writes them, without
+ * leaving out the registers the function also writes (ComputeNonVolatileLiveIns does). With the
+ * *_as_local flags such a read sees the function's own zeroed copy instead of the caller's value.
+ *
+ * @param opaque As for ComputeNonVolatileLiveIn.
+ * @return The registers read by each function that reads any, by entry address.
+ */
+std::unordered_map<u32, NonVolatileLiveIns> ComputeLocalizableLiveIns(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque);
+
+/**
+ * Finds the localizable registers every given function can return changed: a register it writes
+ * on a path to a return and does not restore. A register counts as restored when the function
+ * saves it in its frame (a store through r1, or a call to a save helper that covers it), as a
+ * prologue does. A direct call or tail branch changes what its target changes. A call to a function
+ * in opaque, or an indirect call, changes nothing. Code from the Xbox 360 compiler with link-time
+ * code generation can return values in such registers (r11, r12, f0, v32 to v63, or a non
+ * volatile register a split piece of a function sets for the rest of it).
+ *
+ * @param saves The save and restore helpers, by entry address, with the register they start at.
+ * @return The changed registers of each function that changes any, by entry address.
+ */
+std::unordered_map<u32, NonVolatileLiveIns> ComputeLocalizableChanges(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque,
+    const std::unordered_map<u32, MillicodeEntry>& saves);
+
+/** A call after which the caller reads a localizable register the callee changes. */
+struct CalleeChangeRead {
+  u32 caller = 0;
+  u32 site = 0;
+  u32 callee = 0;
+  NonVolatileLiveIns registers;
+};
+
+/**
+ * Finds the direct calls after which the caller reads, before it writes it, a localizable register
+ * the callee changes (from ComputeLocalizableChanges). With the *_as_local flags the callee changes
+ * its own copy, so the caller reads its stale one.
+ */
+std::vector<CalleeChangeRead> FindCalleeChangeReads(
+    std::span<const FunctionNode* const> functions, const std::unordered_set<u32>& opaque,
+    const std::unordered_map<u32, NonVolatileLiveIns>& changes);
 
 }  // namespace rex::codegen

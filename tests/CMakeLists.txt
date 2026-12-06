@@ -50,6 +50,43 @@ add_configure_target_args_test(
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
 )
 
+# The CPU flags: Zen 3 by default with the small code model, the kill switches restore the old flags
+function (add_cpu_flags_test name arguments expected)
+  add_test(NAME ${name}
+           COMMAND ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR} ${arguments} -P
+                   ${CMAKE_CURRENT_SOURCE_DIR}/cpu_flags.cmake
+  )
+  set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}")
+endfunction ()
+add_cpu_flags_test(cpu_flags_default "" "cpu flags: \\[-mcmodel=small -march=znver3 -ffp-contract=off\\]")
+add_cpu_flags_test(cpu_flags_sse41_kill_switch "-DREXGLUE_X86_MARCH=" "cpu flags: \\[-mcmodel=small -msse4.1\\]")
+add_cpu_flags_test(
+  cpu_flags_large_kill_switch "-DREXGLUE_CODE_MODEL=large"
+  "cpu flags: \\[-mcmodel=large -march=znver3 -ffp-contract=off\\].*large code model: ON"
+)
+add_cpu_flags_test(cpu_flags_rejects_unknown_model "-DREXGLUE_CODE_MODEL=tiny" "must be small, medium or large")
+
+# The flags of this build: a guest fmul and fadd stay unfused, and a guest fused op is the FMA
+# instruction when the -march has it (not a libm call)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT MSVC)
+  add_test(NAME cpu_flags_no_contraction
+           COMMAND ${CMAKE_CXX_COMPILER} ${REXGLUE_CPU_FLAGS} -O3 -S -o -
+                   ${CMAKE_CURRENT_SOURCE_DIR}/cpu_flags/separate_mul_add.cpp
+  )
+  set_tests_properties(
+    cpu_flags_no_contraction PROPERTIES PASS_REGULAR_EXPRESSION "mulsd" FAIL_REGULAR_EXPRESSION "fmadd|fmsub"
+  )
+  if (REXGLUE_X86_MARCH)
+    add_test(NAME cpu_flags_guest_fma_inline
+             COMMAND ${CMAKE_CXX_COMPILER} ${REXGLUE_CPU_FLAGS} -O3 -S -o -
+                     ${CMAKE_CURRENT_SOURCE_DIR}/cpu_flags/guest_fused.cpp
+    )
+    set_tests_properties(
+      cpu_flags_guest_fma_inline PROPERTIES PASS_REGULAR_EXPRESSION "vfmadd" FAIL_REGULAR_EXPRESSION "call.*fma"
+    )
+  endif ()
+endif ()
+
 # Compile and run checks for the entry point macros
 add_subdirectory(samples)
 

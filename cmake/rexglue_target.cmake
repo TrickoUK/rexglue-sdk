@@ -79,16 +79,54 @@ function (_rexglue_stage_macos_vulkan_runtime out_var target_name)
 endfunction ()
 
 # rexglue_uses_large_code_model(<out_var>)
-# Sets <out_var> to ON where ReXGlue binaries use the large code model, which is Linux x86_64. The
-# object files of that model put each COMDAT function in its own .ltext.* section, and GNU ld keeps
-# each one as an output section. Past 65,280 sections GNU ld cannot write the dynamic symbol table
-# of a binary that exports symbols, and lld can, so the binaries link with lld (see
-# rexglue_link_flags).
-function (rexglue_uses_large_code_model out_var)
+# Sets <out_var> to ON where ReXGlue binaries use the large code model: Linux x86_64 with
+# REXGLUE_CODE_MODEL=large. The object files of that model put each COMDAT function in its own
+# .ltext.* section, and GNU ld keeps each one as an output section. Past 65,280 sections GNU ld
+# cannot write the dynamic symbol table of a binary that exports symbols, and lld can, so the
+# binaries link with lld (see rexglue_link_flags). The other models also link with lld on Linux
+# x86_64 (rexglue_uses_lld), so switching the model changes nothing else.
+# REXGLUE_CODE_MODEL: the x86-64 code model on Linux. The largest binary (Blur, 58 MB) is far below
+# the 2 GB that the small model reaches, and the large model costs every call an indirect call
+# through the GOT plus a movabs, and every global access a GOT load (docs/ZEN3-INVESTIGATION.md).
+# large restores the old model.
+function (rexglue_code_model out_var)
+  set(model "")
   if (UNIX
       AND NOT APPLE
       AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
   )
+    set(REXGLUE_CODE_MODEL "small" CACHE STRING "x86-64 code model on Linux: small, medium or large")
+    set_property(CACHE REXGLUE_CODE_MODEL PROPERTY STRINGS small medium large)
+    if (NOT REXGLUE_CODE_MODEL MATCHES "^(small|medium|large)$")
+      message(FATAL_ERROR "REXGLUE_CODE_MODEL must be small, medium or large, not '${REXGLUE_CODE_MODEL}'")
+    endif ()
+    set(model "${REXGLUE_CODE_MODEL}")
+  endif ()
+  set(${out_var}
+      "${model}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+function (rexglue_uses_large_code_model out_var)
+  rexglue_code_model(model)
+  if (model STREQUAL "large")
+    set(${out_var}
+        ON
+        PARENT_SCOPE
+    )
+  else ()
+    set(${out_var}
+        OFF
+        PARENT_SCOPE
+    )
+  endif ()
+endfunction ()
+
+# rexglue_uses_lld(<out_var>): ON on Linux x86_64, where every code model links with lld.
+function (rexglue_uses_lld out_var)
+  rexglue_code_model(model)
+  if (model)
     set(${out_var}
         ON
         PARENT_SCOPE
@@ -110,9 +148,9 @@ endfunction ()
 # -mcmodel=large, and macOS maps binaries in the low address space so +/-2GB is sufficient.
 function (rexglue_cpu_flags out_var)
   set(flags "")
-  rexglue_uses_large_code_model(large_model)
-  if (large_model)
-    list(APPEND flags -mcmodel=large)
+  rexglue_code_model(model)
+  if (model)
+    list(APPEND flags -mcmodel=${model})
   elseif (
     UNIX
     AND NOT APPLE
@@ -121,10 +159,11 @@ function (rexglue_cpu_flags out_var)
     list(APPEND flags -march=armv8-a)
   endif ()
   if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    # CPU target. Default: the SSE4.1 floor. A 2026-12-05 A/B (Blur and Split/Second races, game
-    # binaries only) showed no gain from -march=znver3 (Blur 1-2% slower, Split/Second within noise),
-    # so it is opt-in. -ffp-contract=off keeps FMA hardware from fusing separate guest fmul/fadd.
-    set(REXGLUE_X86_MARCH "" CACHE STRING "x86-64 -march for ReXGlue binaries, e.g. znver3 (empty = -msse4.1)")
+    # CPU target. Default: Zen 3 (AVX2, FMA, BMI1/2, MOVBE), the minimum CPU of the Linux builds.
+    # -ffp-contract=off keeps FMA hardware from fusing separate guest fmul/fadd; the guest's own
+    # fused ops (fmadd, vmaddfp) use the FMA instruction instead of a libm call or a double path.
+    # REXGLUE_X86_MARCH='' restores the old -msse4.1 floor. See docs/ZEN3-INVESTIGATION.md.
+    set(REXGLUE_X86_MARCH "znver3" CACHE STRING "x86-64 -march for ReXGlue binaries (empty = -msse4.1)")
     if (REXGLUE_X86_MARCH)
       list(APPEND flags -march=${REXGLUE_X86_MARCH} -ffp-contract=off)
     else ()
@@ -145,11 +184,11 @@ endfunction ()
 # a versioned install such as ld.lld-20 works without an unversioned ld.lld.
 function (rexglue_link_flags out_var)
   set(flags "")
-  rexglue_uses_large_code_model(large_model)
-  if (large_model)
+  rexglue_uses_lld(use_lld)
+  if (use_lld)
     find_program(REXGLUE_LLD NAMES ld.lld-20 ld.lld)
     if (NOT REXGLUE_LLD)
-      message(FATAL_ERROR "ReXGlue links with lld on Linux x86_64 because of the large code model. "
+      message(FATAL_ERROR "ReXGlue links with lld on Linux x86_64. "
                           "Install lld-20 (sudo apt install lld-20) and configure again."
       )
     endif ()
@@ -173,10 +212,8 @@ function (rexglue_apply_target_settings target_name)
   target_compile_options(${target_name} PRIVATE ${flags})
   rexglue_link_flags(link_flags)
   target_link_options(${target_name} PRIVATE ${link_flags})
-  if (UNIX
-      AND NOT APPLE
-      AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
-  )
+  rexglue_uses_large_code_model(large_model)
+  if (large_model)
     target_link_options(${target_name} PRIVATE -Wl,--no-relax)
   endif ()
 endfunction ()
