@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include <rex/assert.h>
@@ -160,6 +161,19 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
   return true;
 }
 
+namespace {
+
+/** False when REX_TEXTURE_3D_MIP_STRIDE=0 (kill switch for the per-level 3D mip stride). */
+bool Use3DMipLevelDepth() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("REX_TEXTURE_3D_MIP_STRIDE");
+    return !(v && v[0] == '0' && v[1] == '\0');
+  }();
+  return enabled;
+}
+
+}  // namespace
+
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
                                          u32 height_texels, u32 depth_or_array_size, bool is_tiled,
@@ -267,8 +281,17 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
         level_layout.row_pitch_bytes * level_layout.z_layer_stride_block_rows;
     u32 z_stride_bytes = level_layout.array_layer_stride_bytes;
     if (dimension == xenos::DataDimension::k3D) {
+      // A 3D mip level holds its own depth of slices: next_pow2(depth) >> level, at least 1,
+      // aligned to the 4-slice tile (Xenia canary/edge texture_util.cc). The base level (when it
+      // is not the packed tail) holds the full depth. REX_TEXTURE_3D_MIP_STRIDE=0 restores the
+      // old rule (every level strided by the base depth), which put mip 2+ of a 128x128x32
+      // volume past the real mip chain.
+      const u32 level_depth =
+          (is_base && layout.packed_level != 0) || !Use3DMipLevelDepth()
+              ? depth_or_array_size
+              : std::max(rex::next_pow2(depth_or_array_size) >> level, static_cast<u32>(1));
       level_layout.array_layer_stride_bytes *=
-          rex::RoundUpPow2(depth_or_array_size, xenos::kTextureTileDepth);
+          rex::RoundUpPow2(level_depth, xenos::kTextureTileDepth);
     }
     level_layout.array_layer_stride_bytes = rex::RoundUpPow2(
         level_layout.array_layer_stride_bytes, xenos::kTextureSubresourceAlignmentBytes);
