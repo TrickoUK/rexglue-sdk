@@ -11,9 +11,26 @@
 
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include <rex/platform.h>
+#include <rex/ppc/context.h>
 
 namespace rex::kernel {
+
+class MemoryView;
+
+/**
+ * Describes an indirect call to a guest address with no recompiled function: the return address,
+ * the stack pointer, r3 to r10, and the guest words at r3 and at the pointer stored at r3 (for a
+ * virtual call, the object and its table; a null entry there is the usual cause).
+ *
+ * @param ctx The register file of the calling thread at the call.
+ * @param memory The guest memory, read only where the title could read it.
+ * @return One log line per entry, each starting with "invalid call:".
+ */
+std::vector<std::string> DescribeInvalidCall(const PPCContext& ctx, const MemoryView& memory);
 
 /** Sets the kernel calls of the PPC runtime. Calls nest, and the last unregister clears them. */
 void RegisterPPCHooks();

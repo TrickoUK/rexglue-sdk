@@ -74,9 +74,11 @@ void EndReport();
  * Names the module that holds a host code address, without allocating or locking.
  *
  * @param out The buffer the name goes into.
- * @return `module+0xRVA` inside out, or an empty view when no module holds the address.
+ * @return `module+0xRVA` inside out, or an empty view when no module holds the address. The RVA
+ * is the offset from the module's load base (its ELF virtual address on Linux), the address that
+ * addr2line and objdump take, not the file offset. Exported for its unit test.
  */
-std::string_view DescribeCode(u64 address, std::span<char> out);
+REX_API std::string_view DescribeCode(u64 address, std::span<char> out);
 
 /**
  * Reports whether a host range can be read without a fault.

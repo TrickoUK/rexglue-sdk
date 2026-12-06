@@ -57,6 +57,9 @@ struct MappedModule {
   u64 start = 0;
   u64 end = 0;
   u64 offset = 0;
+  /** Where the file's offset 0 is mapped, so address - base is the ELF virtual address that
+   * addr2line and objdump take. Zero when the file's first mapping was not seen. */
+  u64 base = 0;
   std::array<char, kModuleNameSize> name{};
   u8 name_length = 0;
 };
@@ -183,11 +186,25 @@ void WriteAll(int fd, std::string_view text) {
 void ReadModules() {
   g_modules_read = true;
 #if REX_PLATFORM_LINUX
+  // A shared object maps its file offset 0 (headers and read only data) first and its code later
+  // at a file offset that differs from the code's virtual address (lld leaves a page between them),
+  // so the load base comes from the file's offset 0 mapping, which /proc/self/maps lists first.
+  static char base_path[256];
+  static size_t base_path_length = 0;
+  static u64 base_start = 0;
+  base_path_length = 0;
   memory::ForEachMapping([](const memory::ProcMapping& mapping) {
     std::string_view name = mapping.path;
+    if (mapping.offset == 0 && !name.empty() && name.size() <= sizeof(base_path)) {
+      std::ranges::copy(name, base_path);
+      base_path_length = name.size();
+      base_start = mapping.start;
+    }
     if (mapping.perms[2] != 'x' || name.empty() || name.front() == '[') {
       return true;
     }
+    const bool base_known =
+        base_path_length == name.size() && std::string_view(base_path, base_path_length) == name;
     if (const size_t slash = name.rfind('/'); slash != std::string_view::npos) {
       name.remove_prefix(slash + 1);
     }
@@ -198,6 +215,7 @@ void ReadModules() {
     module.start = mapping.start;
     module.end = mapping.end;
     module.offset = mapping.offset;
+    module.base = base_known ? base_start : 0;
     name = name.substr(0, module.name.size());
     std::ranges::copy(name, module.name.begin());
     module.name_length = static_cast<u8>(name.size());
@@ -351,7 +369,7 @@ std::string_view DescribeCode(u64 address, std::span<char> out) {
   const auto result =
       std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()), "{}+{:#010x}",
                        std::string_view(found->name.data(), found->name_length),
-                       address - found->start + found->offset);
+                       found->base ? address - found->base : address - found->start + found->offset);
   return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
 }
 

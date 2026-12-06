@@ -34,6 +34,11 @@ struct KernelHooks {
                                        u16 declared_fpr);
   /** Writes the text of a debug print service trap to the debug output of the bound runtime. */
   void (*write_debug_text)(u32 address, u32 length);
+  /**
+   * Logs what the kernel knows about an indirect call to an address with no recompiled function,
+   * before the runtime stops: the argument registers and the guest memory they point at.
+   */
+  void (*describe_invalid_call)(const PPCContext& ctx);
 };
 
 /**

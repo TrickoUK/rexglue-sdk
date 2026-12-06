@@ -66,7 +66,7 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
 
   const rex::ppc::KernelHooks fake = {
       FakeGetBoundThread, FakeResolveFunction, nullptr, nullptr, FakeCheckBoundDetourArguments,
-      FakeWriteDebugText,
+      FakeWriteDebugText, nullptr,
   };
 
   SECTION("Without hooks no thread is bound and an address resolves to a trap") {
@@ -109,7 +109,7 @@ REX_TEST_CASE("Debug print service traps reach the kernel hook with the text add
   rex::ppc::SetKernelHooks(nullptr);
   g_debug_text_writes = 0;
   const rex::ppc::KernelHooks fake = {
-      nullptr, nullptr, nullptr, nullptr, nullptr, FakeWriteDebugText,
+      nullptr, nullptr, nullptr, nullptr, nullptr, FakeWriteDebugText, nullptr,
   };
   PPCContext ctx{};
   ctx.r3.u64 = 0x82000100;

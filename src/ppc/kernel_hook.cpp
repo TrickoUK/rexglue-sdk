@@ -20,8 +20,15 @@ const KernelHooks* GetHooks() {
 }
 
 void InvalidFunctionTrap(PPCContext& ctx, u8* /*base*/) {
-  REXCPU_FATAL("Call to invalid or unregistered function at guest address 0x{:08X}",
-               ctx.last_indirect_target);
+  // The recompiled bctrl sets lr to its return address before the call, so lr - 4 is the guest call
+  // site (a bctr tail call leaves the caller's lr). The kernel adds the registers and memory.
+  if (const KernelHooks* hooks = GetHooks(); hooks && hooks->describe_invalid_call) {
+    hooks->describe_invalid_call(ctx);
+  }
+  REXCPU_FATAL(
+      "Call to invalid or unregistered function at guest address 0x{:08X} (lr 0x{:08X}, call "
+      "site likely 0x{:08X})",
+      ctx.last_indirect_target, static_cast<u32>(ctx.lr), static_cast<u32>(ctx.lr) - 4);
 }
 
 }  // namespace

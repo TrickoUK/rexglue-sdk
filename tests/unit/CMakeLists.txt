@@ -220,6 +220,7 @@ add_executable(
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp
   kernel/memory_view_test.cpp
+  kernel/invalid_call_test.cpp
   kernel/setting_keys_test.cpp
   kernel/title_launch_test.cpp
   kernel/title_runtime_test.cpp

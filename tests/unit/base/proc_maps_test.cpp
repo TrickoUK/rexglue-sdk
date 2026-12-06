@@ -19,12 +19,16 @@
 #include <fstream>
 #include <string>
 
+#include <charconv>
+
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include <rex/memory/virtual_memory.h>
 
+#include "base/crash_report.h"
 #include "base/proc_map.h"
 
 namespace {
@@ -103,6 +107,27 @@ REX_TEST_CASE(
   CHECK(seen);
   CHECK(AccessOf(mapped.address) == rex::memory::PageAccess::kReadOnly);
   CHECK(AccessOf(after.address) == rex::memory::PageAccess::kReadWrite);
+}
+
+REX_TEST_CASE("A crash report names code in a shared library by its virtual address offset",
+              "[base][crash]") {
+  // Code in librexbase: lld maps its code at a file offset one page below its virtual address, so a
+  // file offset would point addr2line at the wrong instruction (seen on a guest crash report).
+  const auto address = reinterpret_cast<rex::u64>(&rex::platform::detail::DescribeCode);
+  Dl_info info{};
+  REQUIRE(dladdr(reinterpret_cast<void*>(address), &info) != 0);
+  const rex::u64 expected = address - reinterpret_cast<rex::u64>(info.dli_fbase);
+
+  char text[128];
+  const std::string_view described = rex::platform::detail::DescribeCode(address, text);
+  CAPTURE(described, expected);
+  const size_t plus = described.rfind("+0x");
+  REQUIRE(plus != std::string_view::npos);
+  rex::u64 offset = 0;
+  const std::string_view digits = described.substr(plus + 3);
+  REQUIRE(std::from_chars(digits.data(), digits.data() + digits.size(), offset, 16).ec ==
+          std::errc{});
+  CHECK(offset == expected);
 }
 
 #endif

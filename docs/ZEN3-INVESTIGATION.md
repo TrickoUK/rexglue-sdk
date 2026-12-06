@@ -231,8 +231,9 @@ confirmed by a run.**
   builds of both games crash at race load:
   - Blur: a null pool pointer read in `sub_822AA048`;
   - Split/Second: a read of guest 0 in `sub_8823A240`.
-- *Pitfall.* The `+0x…` offsets in crash reports are file offsets. Add 0x1000 for the virtual address
-  before running `addr2line`.
+- *Pitfall.* The `+0x…` offsets in crash reports were file offsets. Add 0x1000 for the virtual
+  address before running `addr2line` on reports from builds before branch `invalid-call-diag`, which
+  prints the virtual address offset.
 - *Mechanism.* Split/Second faults in a register-sharing function (`sub_8823A240`, called from the
   sharing functions `sub_8823E0C8` and `sub_88217E78`). Right after an indirect call it reads
   `ctx.r31`, which is 0.
