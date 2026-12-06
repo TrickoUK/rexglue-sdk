@@ -45,6 +45,7 @@
 #include "kernel/title_fixture.h"
 #include "temp_folder.h"
 #include "test_memory.h"
+#include "fake_title_context.h"
 #include "ui/ui_harness.h"
 #include <rex/app/app.h>
 #include <rex/apu/audio_system.h>
@@ -503,3 +504,74 @@ REX_TEST_CASE("loading a provider adds its scope and unloading removes it", "[gp
 }
 
 }  // namespace settings_scope_tests
+
+namespace {
+
+/** Attaches a title with no graphics driver and counts its vblank interrupts for a while. */
+struct NullVblankRun {
+  rex::u32 vblanks = 0;
+  rex::u32 other = 0;
+  rex::u32 after_detach = 0;
+  double seconds = 0.0;
+};
+
+NullVblankRun RunNullVblanks(GraphicsApp& app, std::chrono::milliseconds duration) {
+  NullVblankRun run;
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::IGraphicsControl* control = app.GetGraphicsControl();
+  REQUIRE(control != nullptr);
+  rex::TitleInfo info;
+  info.video_mode.refresh_rate = 60.0f;
+  const auto start = std::chrono::steady_clock::now();
+  REQUIRE(control->AttachTitle(info, title, title, title));
+  std::this_thread::sleep_for(duration);
+  run.vblanks = title.vblank_interrupts.load();
+  run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  control->DetachTitle();
+  const rex::u32 detached = title.vblank_interrupts.load();
+  std::this_thread::sleep_for(100ms);
+  run.after_detach = title.vblank_interrupts.load() - detached;
+  run.other = title.other_interrupts.load();
+  return run;
+}
+
+}  // namespace
+
+// The display controller raises vblank interrupts whether or not a GPU driver runs. A project that
+// presents with its own renderer loads no driver; titles that count vblanks for game time (one tick
+// per vblank, as Split/Second's main loop does) ran at half speed at 30 fps without them.
+REX_TEST_CASE("with no driver the title still gets vblank interrupts at the refresh rate",
+              "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  CHECK_FALSE(app.GetGraphics().HasDriver());
+  const NullVblankRun run = RunNullVblanks(app, 500ms);
+  CAPTURE(run.vblanks, run.seconds);
+  // 60 Hz with slack for a loaded machine; never more than the clock allows plus one catch-up.
+  CHECK(run.vblanks >= static_cast<rex::u32>(run.seconds * 60.0 * 0.5));
+  CHECK(run.vblanks <= static_cast<rex::u32>(run.seconds * 60.0) + 5);
+  CHECK(run.other == 0);
+  CHECK(run.after_detach == 0);
+}
+
+REX_TEST_CASE("gpu.null_vblank=false turns the no-driver vblank interrupts off", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  REQUIRE(app.GetGraphics().GetSettings().null_vblank.SetText(rex::SettingLayer::kRuntime,
+                                                              "false"));
+  const NullVblankRun run = RunNullVblanks(app, 200ms);
+  CHECK(run.vblanks == 0);
+}
+
+REX_TEST_CASE("gpu.vblank_rate sets the no-driver vblank rate", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  REQUIRE(app.GetGraphics().GetSettings().vblank_rate.SetText(rex::SettingLayer::kRuntime, "20"));
+  const NullVblankRun run = RunNullVblanks(app, 500ms);
+  CAPTURE(run.vblanks, run.seconds);
+  CHECK(run.vblanks >= static_cast<rex::u32>(run.seconds * 20.0 * 0.5));
+  CHECK(run.vblanks <= static_cast<rex::u32>(run.seconds * 20.0) + 5);
+}

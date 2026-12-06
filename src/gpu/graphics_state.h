@@ -69,6 +69,17 @@ struct GraphicsSystem::State {
 
   std::atomic<bool> warned{false};
   std::atomic<u32> warning_count{0};
+
+  /**
+   * With no driver, raises the guest's vblank interrupts (source 0, CPU 2) on a host thread, as
+   * the Xenos driver's vsync thread does. The console's display controller raises them whether or
+   * not anything executes the GPU ring; titles count them for game time (gpu.null_vblank).
+   */
+  [[nodiscard]] Result<void> StartNullVblanks(IGuestInterrupts& interrupts, f64 refresh_rate_hz);
+
+  std::atomic<u64> null_vblanks{0};
+  /** Declared last, so the thread stops before the state it reads goes away. */
+  ScopeGuard null_vblank_thread;
 };
 
 }  // namespace rex::gpu
