@@ -192,9 +192,48 @@ Results of the replay benchmark: see section 6.
 `non_volatile_as_local` on every binary, and `share_registers = true` for the functions codegen
 reports as reading non-volatile registers their caller set (Blur 14, all vector helpers reading
 v123–v127; Split/Second 16, in splitsecond1.dll). Kill switch: set the flags to false and rerun
-codegen. No game source reads `ctx.r0`, `r11`, `r12`, `r14`–`r31`, CR, CTR, XER or the
-non-argument vector registers (grep of `blur/src`, `splitsecond/src`, `rexrender`), so hooks are not
-affected; native D3D hooks read only argument registers, which stay in `ctx`.
+codegen.
+
+**Hooks and detours (audited 2026-12-06).** Every hook and detour reads only registers that stay in
+`ctx`. rexrender's hook dispatch (`hooks/hook_dispatch.cpp`, `module_router.cpp`, `module_shim.h`)
+reads `r3`–`r10` as arguments and `r1` for the stack. Handlers see `call.ctx` and read only `r1`,
+`r3` and `lr`. `xdk/swap_kickoff.h` snapshots and restores the whole `ctx` around the guest call it
+makes. `debug/stall_watchdog` reads `lr`. `blur/src` and `splitsecond/src` read no registers other
+than these. The SDK kernel touches `f0`–`f31` only in `KeSave/RestoreFloatingPointState`, which is
+harmless because non-volatile locals are preserved by each function. Blur's three mid-asm hooks
+(`r11`, `r5`) get the local by reference. Split/Second has none.
+
+**Localized register flow (codegen check, 2026-12-06).** Codegen's old live-in report covers only
+non-volatile registers read on entry, and it drops any register the function also writes. Two
+further cases break under the flags:
+
+- a function reads `r0`, `r11`, `r12` or `f0` that its caller set;
+- a caller reads a register after a call that changed it.
+
+Codegen now warns about both ("localized register flow"; unit tests in
+`non_volatile_live_in_test.cpp`). After the decoder false positives were fixed (VMX128 and cache ops
+with RA 0, `twi 31`, `subfe rX,rY,rY`), the findings are:
+
+- Blur: the stack probe `0x82954F04` reads `r12`, the frame size its caller set. With a zeroed `r12`
+  it probes no pages, which is harmless here but wrong. It now has `share_registers`.
+- Split/Second: the same probe in splitsecond1 (`0x888BDCA4`) and skipper (`0x981253A4`), also given
+  `share_registers`. Skipper has 17 one-instruction entry points (`stb r0,…`) reached only by
+  indirect calls. `r0` is caller garbage there in either build.
+- Both games: one exception-unwind path restores `r14`–`r31` from a CONTEXT record (Blur
+  `0x8296FABC` via `0x8296B728`; Split/Second `0x88DB628C` via `0x88DB5710`). It runs only when an
+  exception is unwound, which recompiled code does not support anyway.
+- CR, CTR and XER: no function reads them before writing them, apart from the setjmp body, which
+  codegen replaces.
+
+No finding explains the Blur race-load crash (2026-12-06, null guest read in `sub_822AA048`):
+
+- `r30+12`, a pool pointer in a container, is 0;
+- the crash report's `blur+0x20cc873` is a file offset. In this binary the virtual address is the
+  file offset + 0x1000, so `addr2line` on the raw value names the wrong function.
+
+The cause is not established. The locals build also uses `-march=znver3` and the small code model,
+so run `blur-zen3-small` (the same flags without locals) first. That shows whether the locals cause
+the crash at all.
 
 These flags change the generated code, so they need a correctness check in the game (a tour of each
 game, and the user's eye) before they become the default.
