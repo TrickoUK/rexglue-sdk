@@ -25,10 +25,13 @@ clang 20.1.2, 16 threads.
    - **guest registers in C++ locals** (the codegen's `*_as_local` manifest flags, off in both
      games): −57% `ctx` loads and stores, −21% instructions, −27% code bytes, and the save/restore
      helper calls disappear.
-   Together with znver3: **−28% instructions and −31% code bytes** in the hot functions.
+   Together with znver3: **−28% instructions and −31% code bytes** in the hot functions (static),
+   **−24 to −27% cycles** in a replay benchmark of the hot functions, against −0 to −3.5% for
+   znver3 alone.
 5. Recommendation: make `znver3` + small code model the SDK default (branch `zen3`), and turn on the
    `*_as_local` flags per title after a correctness run. Measure with game-thread cycles per frame
-   (perf stat), not fps.
+   (perf stat), not fps. Expected: Split/Second about +4–5% fps from the locals (main-thread bound);
+   Blur about 10% less game-thread time, no fps change (render-thread bound).
 
 ## 1. What the generated code looks like
 
@@ -198,4 +201,100 @@ game, and the user's eye) before they become the default.
 
 ## 6. Results and expectations
 
-(filled in below)
+### Binary size
+
+| | base (sse4.1, large) | znver3, large | znver3, small | znver3, small, locals |
+|---|---|---|---|---|
+| Blur executable | 57.7 MB | 57.7 MB | 51.4 MB | 40.8 MB |
+| Split/Second `libsplitsecond_SPLITSECOND1.so` | 67 MB | 67 MB | 60 MB | 48 MB |
+
+### Replay benchmark
+
+Self-counted user cycles and instructions of the benchmark thread (`perf_event_open` in the
+driver, so CPU frequency and other processes do not enter), per call with the empty-loop cost
+subtracted, share-weighted over the hot functions, median of 5 interleaved rounds on a pinned core
+(06:52–06:57, load 0.8 at start). Functions taking more than 5,000 cycles per call (long loops on
+zero data) are left out. Relative to `-msse4.1`, large model:
+
+| variant | Blur cycles | Blur insn | Split/Second cycles | Split/Second insn |
+|---|---|---|---|---|
+| `-msse4.1 -mtune=znver3` | −0.9% | +0.2% | +1.4% | −0.2% |
+| `-mavx2 -mbmi -mbmi2 -mmovbe -mfma` | +0.6% | −7.4% | −0.3% | −10.3% |
+| `-march=x86-64-v3` | −3.0% | −7.0% | −0.7% | −10.3% |
+| `-march=znver3` | −3.5% | −7.1% | −0.1% | −10.5% |
+| `-msse4.1`, small model | −2.8% | −6.4% | −1.9% | −5.1% |
+| `-march=znver3`, medium model | −5.3% | −13.5% | −1.8% | −15.6% |
+| `-march=znver3`, small model | −4.8% | −13.5% | −1.4% | −15.6% |
+| locals, `-msse4.1`, large | −24.4% | −42.0% | −11.7% | −16.9% |
+| locals, `-msse4.1`, small | −30.3% | −45.8% | −14.7% | −20.7% |
+| **locals, `-march=znver3`, small** | **−26.5%** | **−48.6%** | **−24.0%** | **−29.4%** |
+
+Round-to-round spread of the cycle sums is 1–5% with an occasional outlier round (the per-round
+columns are in `zen3/bench/analyze2.py` output); instruction counts are exact. So the flag-only
+variants (−0 to −5% cycles) are at the edge of what this benchmark resolves, and the locals
+variants (−24 to −30%) are far outside it.
+
+What it shows: the instructions znver3 removes are cheap ones (a `bswap` next to a load, a register
+move): −7 to −10% instructions become −0 to −3.5% cycles. The code is latency and memory bound
+(context loads and stores, pointer chasing), so the instruction count is the wrong yardstick for
+`-march`. Taking the context traffic out is what moves cycles.
+
+Limits: the replay runs each function from a zeroed state, so it follows prologues, millicode
+calls and early exits, not the data-dependent paths of a race. It overstates the gain from removing
+the save/restore millicode calls (a larger share of a short path) and understates i-cache effects
+(76 objects, a tiny footprint against the game's 42 MB of guest code). Bit-exactness: the context
+hash after the first call is identical across all flag variants for all 70 functions that run
+(and across the two locals variants).
+
+### Expected effect on a full run
+
+The guest code is about 40% of Blur's game-thread cycles and about 19% of Split/Second's main
+thread (12-05/06 profiles). A cycle reduction of X% in the guest code gives about 0.4·X% on Blur's
+game thread and 0.19·X% on Split/Second's main thread.
+
+| change | guest code cycles (replay) | Blur game thread | Split/Second main thread / fps |
+|---|---|---|---|
+| znver3 only (the 12-05 A/B) | −0 to −3.5% | about −1% | about 0%: invisible, as measured |
+| znver3 + small model | −1.5 to −5% | about −1 to −2% | about −0.3 to −1% |
+| + registers in locals | −24 to −27% | about −10% | about −4.5%, so about +4–5% fps where the main thread is the limit (32.4 → about 34 fps) |
+
+The small model also applies to the SDK and rexrender (two thirds of Blur's game thread), which the
+replay does not cover; expect a little more there, not less. Blur's fps does not move at 60 (cap) or
+uncapped (render-thread bound); its gain is game-thread headroom, visible in perf stat. These are
+expectations from the replay and the profile shares, not measurements of a run.
+
+### A/B builds and commands
+
+Built from the same commits (SDK `zen3` worktree, blur 3bf665b, splitsecond 0e04b78, rexrender main),
+diagnostics rexrender (as the 12-05 A/B):
+
+| variant | flags | Blur binary | Split/Second binary |
+|---|---|---|---|
+| base | `-msse4.1`, large model (today's main) | `blur-zen3-base/out/build/linux-amd64/Release/blur` | `splitsecond-zen3-base/out/build/linux-amd64/Release/splitsecond` |
+| znver3 | `-march=znver3`, large model | `blur-zen3-znver3/...` | `splitsecond-zen3-znver3/...` |
+| small | `-march=znver3`, small model (branch `zen3` default) | `blur-zen3-small/...` | `splitsecond-zen3-small/...` |
+| locals | small + `*_as_local` (branch `zen3-locals`) | `blur-zen3-locals/...` | `splitsecond-zen3-locals/...` |
+
+(all under `/var/home/bazzite/Projects/xbox360/`; SDK installs in
+`rexglue-sdk-zen3/out/install/zen3-{base,znver3,small}`.)
+
+Commands (scratchpad `zen3/`, on a quiet machine; each run waits for load < 1.5 and no game):
+
+```
+Z=/tmp/claude-1000/s/307431749060/scratchpad/zen3
+$Z/perfab-all.sh "blur splitsecond" "base znver3 small locals" 3      # 24 interleaved runs
+MODE=record $Z/perfab-all.sh "blur splitsecond" "base locals" 1      # guest-code share, optional
+cat $Z/ab/summary.txt
+```
+
+One run: `$Z/perfab.sh <blur|splitsecond> <base|znver3|small|locals|main> <n> [record]`. It runs
+`race-30s-driving` uncapped (Blur with run-ahead 1), attaches
+`perf stat -t <game thread> -e cycles:u,instructions:u,branch-misses:u,ic_tag_hit_miss.instruction_cache_miss:u,ic_fetch_stall.ic_stall_any:u -- sleep 20`
+at "measure start", and prints fps, the rexrender timing line, and game-thread cycles and
+instructions per frame, IPC, branch misses and i-cache misses per 1000 instructions.
+
+**Compare game-thread Mcyc per frame** (the work the game thread does for one frame; lower is
+better), using the mean of 3 runs per variant. Instructions per frame is a cross-check that the
+runs did the same work. fps only for Split/Second, where the main thread is the limit.
+
+The locals builds change the generated code: watch both games (the user) before relying on them.
