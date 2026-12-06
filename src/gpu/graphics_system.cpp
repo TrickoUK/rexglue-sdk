@@ -1,14 +1,18 @@
 #include "gpu/graphics_system.h"
 
 #include <algorithm>
+#include <format>
 
+#include <rex/chrono.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform.h>
+#include <rex/platform/thread.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/xenos/register.h>
 #include <rex/utility.h>
 
 #include "gpu/graphics_state.h"
+#include "gpu/xenos/vblank_pacing.h"
 
 namespace rex::gpu {
 
@@ -159,7 +163,11 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   if (state_->driver == nullptr) {
     state_->title_info = info;
     state_->memory = &memory;
-    return {};
+    if (!settings_.null_vblank.Get()) {
+      REXGPU_INFO("no graphics driver: guest vblank interrupts off (gpu.null_vblank=false)");
+      return {};
+    }
+    return state_->StartNullVblanks(interrupts, info.video_mode.refresh_rate);
   }
   return state_->driver->AttachTitle(info, memory, watch, interrupts);
 }
@@ -168,8 +176,75 @@ void GraphicsSystem::DetachTitle() {
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
   } else {
+    state_->null_vblank_thread.Reset();
     state_->memory = nullptr;
   }
+}
+
+Result<void> GraphicsSystem::State::StartNullVblanks(IGuestInterrupts& interrupts,
+                                                     f64 refresh_rate_hz) {
+  null_vblank_thread.Reset();
+  const u64 frequency = Clock::GetGuestTickFrequency();
+  const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(frequency);
+  const f64 configured_rate = owner.settings_.vblank_rate.Get();
+  const u64 first_interval = GetVblankIntervalTicks(configured_rate, refresh_rate_hz, frequency);
+  REXGPU_INFO("no graphics driver: guest vblank interrupts at {:.2f} Hz (gpu.null_vblank, "
+              "gpu.vblank_rate {})",
+              static_cast<f64>(frequency) / static_cast<f64>(first_interval), configured_rate);
+  auto thread = interrupts.StartHostThread(
+      "Null VSync", [this, &interrupts, refresh_rate_hz, frequency,
+                     nanoseconds_per_tick](const std::stop_token& stop) {
+        constexpr std::chrono::milliseconds kLongestSleep{50};
+        // A debug line every 10 s: delivered blanks per guest second, to check against the rate.
+        const u64 report_ticks = frequency * 10;
+        u64 last_frame_time = Clock::QueryGuestTickCount();
+        u64 report_start = last_frame_time;
+        u64 report_count = null_vblanks.load(std::memory_order_relaxed);
+        u64 scheduled_interval = 0;
+        bool refused = false;
+        while (!stop.stop_requested()) {
+          const u64 interval_ticks = GetVblankIntervalTicks(owner.settings_.vblank_rate.Get(),
+                                                            refresh_rate_hz, frequency);
+          ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
+                              interval_ticks);
+          DeliverVblanks(
+              Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
+              [&] {
+                null_vblanks.fetch_add(1, std::memory_order_relaxed);
+                if (auto raised = interrupts.RaiseGraphicsInterrupt(0, 2); !raised && !refused) {
+                  refused = true;
+                  REXGPU_ERROR("Graphics interrupt refused, {}", raised.error().message);
+                }
+              },
+              [&] { return !stop.stop_requested(); });
+          const u64 current_time = Clock::QueryGuestTickCount();
+          if (current_time - report_start >= report_ticks) {
+            const u64 count = null_vblanks.load(std::memory_order_relaxed);
+            REXGPU_DEBUG("no graphics driver: {} guest vblanks in {:.2f} guest s ({:.2f} Hz), {} "
+                         "total",
+                         count - report_count,
+                         static_cast<f64>(current_time - report_start) /
+                             static_cast<f64>(frequency),
+                         static_cast<f64>(count - report_count) * static_cast<f64>(frequency) /
+                             static_cast<f64>(current_time - report_start),
+                         count);
+            report_start = current_time;
+            report_count = count;
+          }
+          const u64 next_time = last_frame_time + interval_ticks;
+          const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
+          rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
+              std::chrono::nanoseconds(
+                  static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick)),
+              kLongestSleep));
+        }
+      });
+  if (!thread) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("Unable to start the null vblank thread, {}", thread.error().message));
+  }
+  null_vblank_thread = std::move(*thread);
+  return {};
 }
 
 void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {

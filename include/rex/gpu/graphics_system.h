@@ -43,6 +43,11 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
               "when vsync is off",
               Range{0.0, 1000.0});
+  REX_SETTING(bool, null_vblank, true,
+              "With no graphics driver (a project that presents with its own renderer), still "
+              "raise the guest's vblank interrupts at gpu.vblank_rate, as the console's display "
+              "controller does. Titles that count vblanks for game time run slow without them. "
+              "Read when the title attaches");
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, anisotropic_override, 3,

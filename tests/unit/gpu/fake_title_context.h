@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -63,7 +64,14 @@ class FakeTitleContext final : public IPhysicalMemory,
   }
   void WatchPhysicalWrites(PhysicalRange) override {}
   ScopeGuard LockWriteWatches() override { return ScopeGuard(); }
-  Result<void> RaiseGraphicsInterrupt(u32, u32) override { return {}; }
+  Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override {
+    if (source == 0 && cpu == 2) {
+      vblank_interrupts.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      other_interrupts.fetch_add(1, std::memory_order_relaxed);
+    }
+    return {};
+  }
   Result<ScopeGuard> StartHostThread(std::string_view,
                                      MoveOnlyFunction<void(std::stop_token)> fn) override {
     auto thread = std::make_shared<std::jthread>(std::move(fn));
@@ -87,6 +95,8 @@ class FakeTitleContext final : public IPhysicalMemory,
     return stores_;
   }
   std::vector<IPhysicalWriteListener*> listeners;
+  std::atomic<u32> vblank_interrupts{0};  ///< Source 0 on CPU 2, as the vsync thread raises them.
+  std::atomic<u32> other_interrupts{0};
 
  private:
   kernel::GuestAddressSpace& memory_;

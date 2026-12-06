@@ -47,3 +47,35 @@ REX_TEST_CASE("The 3D lower bound moves to the next tile at the tile depth", "[g
   CHECK(first == 0);
   CHECK(next == kSlabBytes + kBankSwizzleBytes);
 }
+
+REX_TEST_CASE("Each 3D mip level is strided by its own depth, not the base depth",
+              "[gpu][texture]") {
+  // A 128x128x32 tiled DXT1 volume with packed mips (Split/Second's particle flipbooks, guest
+  // fetch constant 81000002 11773052 07C3F87F 00280D10 000001C3 117B3C00). Guest memory has mip 1
+  // (64x64x16) at the mip address, mip 2 (32x32x8) 128 KB in, the packed tail (mip 3+) 64 KB
+  // later. Striding every level by the base depth (32 slices) put mip 2 at 256 KB, inside
+  // another texture, so both render paths sampled garbage alpha for small particles.
+  const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+      rex::xenos::DataDimension::k3D, 128 / 32, 128, 128, 32, true,
+      rex::xenos::TextureFormat::k_DXT1, true, true, 7);
+  REQUIRE(layout.packed_level == 3);
+  CHECK(layout.mip_offsets_bytes[1] == 0);
+  // Mip 1: 32-block (256 B) rows x 32 rows x 16 slices.
+  CHECK(layout.mips[1].array_layer_stride_bytes == 256u * 32u * 16u);
+  CHECK(layout.mip_offsets_bytes[2] == 0x20000);
+  // Mip 2: 8 slices.
+  CHECK(layout.mips[2].array_layer_stride_bytes == 256u * 32u * 8u);
+  CHECK(layout.mip_offsets_bytes[3] == 0x30000);
+  // The base level keeps the full depth.
+  CHECK(layout.base.array_layer_stride_bytes == 256u * 32u * 32u);
+}
+
+REX_TEST_CASE("A 3D mip level smaller than a tile in depth still takes a whole 4-slice tile",
+              "[gpu][texture]") {
+  // 64x64x2 volume: mip 1 has 1 slice, aligned up to the 4-slice tile.
+  const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+      rex::xenos::DataDimension::k3D, 64 / 32, 64, 64, 2, true,
+      rex::xenos::TextureFormat::k_8_8_8_8, false, true, 1);
+  // Mip 1 is 32x32: a 32-block (128 B) row pitch, 32 rows, 1 slice aligned up to 4.
+  CHECK(layout.mips[1].array_layer_stride_bytes == 128u * 32u * 4u);
+}
