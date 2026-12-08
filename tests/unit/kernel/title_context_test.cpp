@@ -821,3 +821,88 @@ REX_TEST_CASE("an achievement shows the text of its lock state", "[kernel][title
   achievement.unlocked = true;
   CHECK(achievement.GetDescription() == "Done");
 }
+
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID && __has_include(<linux/udmabuf.h>)
+#include <fcntl.h>
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+// Guest memory is a sealed memfd by default (so a native renderer can let the GPU write it through
+// a dma-buf). The write watch protects all three CPU views of that file, its commit listeners run
+// as on an shm_open file, and a write through a dma-buf of the same pages (the GPU's) is not seen
+// by the watch: it changes no CPU page table entry, so no fault. A renderer that skips compares of
+// watched pages must therefore stamp its GPU writes itself (rexrender's completion tracker).
+REX_TEST_CASE("the write watch on the sealed guest memory file: three views, commits, dma-buf",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::memory::FileMappingHandle fd = memory.GetSealedMappingFile();
+  REQUIRE(fd != rex::memory::kFileMappingHandleInvalid);
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+
+  ViewPage page(memory, 0x10000);
+  const rex::u32 physical = page.physical() + 0x1000;
+  const std::array<rex::u8*, 3> hosts = ViewHosts(memory, physical);
+  for (size_t v = 0; v < hosts.size(); ++v) {
+    INFO("store through view " << v);
+    listener.calls = 0;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+    Store(hosts[v] + 0x20, 0xF00D0000u + static_cast<rex::u32>(v));
+    CHECK(listener.calls.load() == 1);
+    // The view is the file: the store is at the physical range's file offset.
+    rex::u32 in_file = 0;
+    REQUIRE(pread(fd, &in_file, 4,
+                  static_cast<off_t>(rex::kernel::GuestAddressSpace::kPhysicalFileOffset +
+                                     physical + 0x20)) == 4);
+    CHECK(in_file == 0xF00D0000u + static_cast<rex::u32>(v));
+  }
+
+  {
+    INFO("watched while free, allocated again");
+    rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, 0x1000);
+    rex::u32 address = 0;
+    REQUIRE(heap->Alloc(0x1000, 0x1000, kReserveCommit, kReadWrite, false, &address));
+    const rex::u32 freed = memory.GetPhysicalAddress(address);
+    REQUIRE(heap->Release(address));
+    listener.calls = 0;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({freed, 0x1000}, nullptr));
+    REQUIRE(heap->AllocFixed(address, 0x1000, 0x1000, kReserveCommit, kReadWrite));
+    CheckCommitEndedWatch(context, memory, listener, freed);
+    heap->Release(address);
+  }
+
+  const int udmabuf = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+  if (udmabuf < 0) {
+    WARN("/dev/udmabuf cannot be opened (errno " << errno
+                                                 << "): the dma-buf part is not checked");
+    return;
+  }
+  udmabuf_create create{};
+  create.memfd = static_cast<rex::u32>(fd);
+  create.flags = UDMABUF_FLAGS_CLOEXEC;
+  create.offset = rex::kernel::GuestAddressSpace::kPhysicalFileOffset + physical;
+  create.size = 0x1000;
+  const int dmabuf = ioctl(udmabuf, UDMABUF_CREATE, &create);
+  close(udmabuf);
+  REQUIRE(dmabuf >= 0);
+  auto* through = static_cast<rex::u8*>(
+      mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, dmabuf, 0));
+  REQUIRE(through != MAP_FAILED);
+  listener.calls = 0;
+  REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+  Store(through + 0x40, 0xBEEF0001u);
+  CHECK(listener.calls.load() == 0);  // No fault: the watch does not see it.
+  for (rex::u8* host : hosts) {
+    CHECK(Load(host + 0x40) == 0xBEEF0001u);  // Reading a watched page does not fault either.
+  }
+  CHECK(listener.calls.load() == 0);
+  Store(hosts[0] + 0x44, 1);  // The watch is still armed for CPU stores.
+  CHECK(listener.calls.load() == 1);
+  munmap(through, 0x1000);
+  close(dmabuf);
+}
+#endif
