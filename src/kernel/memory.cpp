@@ -272,7 +272,9 @@ GuestAddressSpace::~GuestAddressSpace() {
 
   if (mapping_ != rex::memory::kFileMappingHandleInvalid) {
     UnmapViews();
-    rex::memory::CloseFileMappingHandle(mapping_, file_name_);
+    // A sealed memfd has no name: unlinking file_name_ could remove another object's.
+    rex::memory::CloseFileMappingHandle(mapping_, mapping_sealed_ ? std::filesystem::path{}
+                                                                  : file_name_);
     mapping_base_ = nullptr;
     mapping_ = rex::memory::kFileMappingHandleInvalid;
     mapping_sealed_ = false;
@@ -301,7 +303,8 @@ bool GuestAddressSpace::Initialize() {
       rex::RoundUpNonZero(static_cast<size_t>(0x120000000ull) + system_allocation_granularity_,
                           static_cast<size_t>(system_allocation_granularity_));
   // Linux: a sealable memfd, whose physical range a native renderer can import into the GPU
-  // (GetMappingFile; /dev/udmabuf). REX_GUEST_MEMORY_MEMFD=0, or a failure: shm_open as before.
+  // (GetSealedMappingFile, GuestMemory::GetPhysicalMemoryFile; /dev/udmabuf).
+  // REX_GUEST_MEMORY_MEMFD=0, or a failure: shm_open as before.
   mapping_sealed_ = false;
   if (const char* memfd = std::getenv("REX_GUEST_MEMORY_MEMFD"); !(memfd && memfd[0] == '0')) {
     mapping_ = rex::memory::CreateSealedFileMappingHandle(file_name_.string(), mapping_size);

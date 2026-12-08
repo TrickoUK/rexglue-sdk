@@ -443,6 +443,9 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
 void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
   close(handle);
 #if !REX_PLATFORM_ANDROID
+  if (path.empty()) {
+    return;  // A memfd (CreateSealedFileMappingHandle): no name to unlink.
+  }
   auto full_path = BuildSHMName(path);
   shm_unlink(full_path.c_str());
 #endif

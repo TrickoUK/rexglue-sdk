@@ -310,4 +310,32 @@ REX_TEST_CASE("REX_GUEST_MEMORY_MEMFD=0 keeps the shm_open guest memory file",
     unsetenv("REX_GUEST_MEMORY_MEMFD");
   }
 }
+
+// The sealed memfd has no name, so closing it must not shm_unlink the address space's file name:
+// another shared memory object of that name (a later run's, a stale one) is not ours to remove.
+REX_TEST_CASE("Closing the sealed guest memory file unlinks no shared memory name",
+              "[kernel][guest_memory]") {
+  std::string shm_name;
+  {
+    rex::kernel::GuestAddressSpace memory;
+    REQUIRE(memory.Initialize());
+    REQUIRE(memory.GetSealedMappingFile() != rex::memory::kFileMappingHandleInvalid);
+    shm_name = "/" + memory.GetFileName().string();
+    for (size_t i = 1; i < shm_name.size(); ++i) {
+      if (shm_name[i] == '/') {
+        shm_name[i] = '_';
+      }
+    }
+    // An object that only shares the name (shm_open's namespace; the memfd is not in it).
+    const int other = shm_open(shm_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    REQUIRE(other >= 0);
+    close(other);
+  }  // Disposes the address space and closes its memfd.
+  const int still = shm_open(shm_name.c_str(), O_RDONLY, 0);
+  CHECK(still >= 0);
+  if (still >= 0) {
+    close(still);
+  }
+  shm_unlink(shm_name.c_str());
+}
 #endif

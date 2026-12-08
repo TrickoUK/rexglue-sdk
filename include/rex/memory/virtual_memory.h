@@ -165,7 +165,7 @@ REX_API FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& p
  * Creates an unnamed shared memory object sealed against shrinking (Linux: memfd_create with
  * MFD_ALLOW_SEALING, then F_SEAL_SHRINK), so a range of it can be wrapped in a dma-buf
  * (/dev/udmabuf) and imported by a GPU. Views map it as they map CreateFileMappingHandle's
- * objects, and CloseFileMappingHandle closes it.
+ * objects; CloseFileMappingHandle with an empty path closes it (it has no name to unlink).
  *
  * @param name A label for /proc (no file is created).
  * @return Handle to the object, or kFileMappingHandleInvalid on failure and on other platforms
@@ -185,9 +185,11 @@ REX_API std::filesystem::path CreateFileMappingName(std::string_view prefix);
 REX_API void RemoveStaleFileMappings(std::string_view prefix);
 
 /**
- * Closes a handle CreateFileMappingHandle returned. POSIX unlinks the object.
+ * Closes a handle CreateFileMappingHandle or CreateSealedFileMappingHandle returned. POSIX
+ * unlinks the object's name, if it has one.
  *
- * @param path Name the object was created with.
+ * @param path Name the object was created with; empty for a CreateSealedFileMappingHandle object
+ *        (nothing is unlinked: another object could have that name).
  */
 REX_API void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path);
 
