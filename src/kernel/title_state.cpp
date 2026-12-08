@@ -590,6 +590,10 @@ rex::xam::IAchievementManager& TitleState::GetAchievementManager() {
   return xam_managers_->GetAchievementManager();
 }
 
+IPhysicalWriteWatch* TitleState::GetPhysicalWriteWatch() {
+  return title_context_.get();
+}
+
 IOverlappedDispatcher& TitleState::GetOverlappedDispatcher() {
   return *dispatcher_;
 }

@@ -41,6 +41,7 @@
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/filesystem/xdbf.h>
+#include <rex/guest.h>
 #include <rex/kernel/guest_allocator.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/title_runtime.h>
@@ -316,6 +317,9 @@ class TitleState : public ITitleExit,
   rex::xam::IContentManager& GetContentManager();
 
   rex::xam::IAchievementManager& GetAchievementManager();
+
+  /** The title context's write watch between AttachSystems and DetachSystems, else null. */
+  IPhysicalWriteWatch* GetPhysicalWriteWatch();
 
   kernel::IOverlappedDispatcher& GetOverlappedDispatcher();
   kernel::IDPCQueue& GetDPCQueue();

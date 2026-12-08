@@ -27,6 +27,7 @@
 struct PPCFuncMapping;
 
 namespace rex {
+class IPhysicalWriteWatch;
 namespace filesystem {
 class IFileSystem;
 class IXDBFTitleData;
@@ -185,6 +186,18 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   rex::xam::IContentManager& GetContentManager();
 
   rex::xam::IAchievementManager& GetAchievementManager();
+
+  /**
+   * Returns the write watch of guest physical memory (rex/guest.h): a watched page is read only
+   * in the CPU views until the title writes it, and the write calls the listeners first. It is
+   * the watch the graphics driver gets at attach, for a host component that serves graphics
+   * itself (a native renderer).
+   *
+   * @return The watch, valid from Launch until Unload frees the title's systems (it is still
+   *         valid in OnGuestThreadsStopped callbacks, where a listener's guard must be destroyed),
+   *         or null outside that time.
+   */
+  IPhysicalWriteWatch* GetPhysicalWriteWatch();
 
   kernel::IObjectTable& GetObjectTable();
 

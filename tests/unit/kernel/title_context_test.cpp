@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <thread>
 
 #include <rex/kernel/title_runtime.h>
@@ -52,11 +53,50 @@ class PhysicalBlock {
   ~PhysicalBlock() { memory_.SystemHeapFree(address_); }
 
   rex::u32 GetPhysical() const { return physical_; }
+  rex::u32 GetVirtual() const { return address_; }
 
  private:
   rex::kernel::GuestAddressSpace& memory_;
   rex::u32 address_ = 0;
   rex::u32 physical_ = 0;
+};
+
+/** Unwatches only the written pages, as a listener that keeps its own per page state must. */
+struct ExactListener final : rex::IPhysicalWriteListener {
+  rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool) override {
+    ++calls;
+    last = range;
+    return range;
+  }
+  std::atomic<int> calls{0};
+  rex::PhysicalRange last;
+};
+
+/** One page of physical memory allocated in the CPU view the page size selects. */
+class ViewPage {
+ public:
+  ViewPage(rex::kernel::GuestAddressSpace& memory, rex::u32 page_size,
+           rex::u32 protect = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite)
+      : heap_(memory.LookupHeapByType(true, page_size)) {
+    REQUIRE(heap_->Alloc(page_size, page_size,
+                         rex::kernel::kMemoryAllocationReserve |
+                             rex::kernel::kMemoryAllocationCommit,
+                         protect, false, &address_));
+    physical_ = memory.GetPhysicalAddress(address_);
+    host_ = memory.TranslateVirtual<rex::u8*>(address_);
+  }
+  ~ViewPage() { heap_->Release(address_); }
+
+  rex::kernel::BaseHeap& heap() const { return *heap_; }
+  rex::u32 address() const { return address_; }
+  rex::u32 physical() const { return physical_; }
+  rex::u8* host() const { return host_; }
+
+ private:
+  rex::kernel::BaseHeap* heap_;
+  rex::u32 address_ = 0;
+  rex::u32 physical_ = 0;
+  rex::u8* host_ = nullptr;
 };
 
 }  // namespace
@@ -108,6 +148,85 @@ REX_TEST_CASE("write listener fires once per watch", "[kernel][title_context]") 
   context.WatchPhysicalWrites({block.GetPhysical(), 0x1000});
   REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
   CHECK(listener.calls.load() == 2);
+}
+
+// A store from host code into a watched page of a CPU view faults; the SDK's access violation
+// handler calls the listener with the physical page, unprotects it and the store runs again.
+// 4 KB pages at 0xE0000000, 64 KB at 0xA0000000, 16 MB at 0xC0000000.
+REX_TEST_CASE("a watched page fires once for a store through each CPU view",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  for (const rex::u32 page_size : {0x1000u, 0x10000u, 0x1000000u}) {
+    INFO("guest page size " << page_size);
+    ViewPage page(memory, page_size);
+    listener.calls = 0;
+    context.WatchPhysicalWrites({page.physical() + 0x1000, 0x1000});
+    *reinterpret_cast<volatile rex::u32*>(page.host() + 0x1010) = 0x5A5A0001;
+    CHECK(listener.calls.load() == 1);
+    CHECK(listener.last.address <= page.physical() + 0x1010);
+    CHECK(listener.last.address + listener.last.length > page.physical() + 0x1010);
+    CHECK(*reinterpret_cast<volatile rex::u32*>(page.host() + 0x1010) == 0x5A5A0001u);
+    *reinterpret_cast<volatile rex::u32*>(page.host() + 0x1014) = 0x5A5A0002;
+    CHECK(listener.calls.load() == 1);
+    // A page outside the watched range never faults.
+    *reinterpret_cast<volatile rex::u32*>(page.host()) = 0x5A5A0003;
+    CHECK(listener.calls.load() == 1);
+    // Watched again, it fires again.
+    context.WatchPhysicalWrites({page.physical() + 0x1000, 0x1000});
+    *reinterpret_cast<volatile rex::u32*>(page.host() + 0x1ffc) = 0x5A5A0004;
+    CHECK(listener.calls.load() == 2);
+  }
+}
+
+// A page the title cannot write is not watched (the title must see its own access violation),
+// and making it writable again tells no listener: a host that tracks writes must not count on a
+// watch over such a page.
+REX_TEST_CASE("a read only page is left unwatched", "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
+  context.WatchPhysicalWrites({page.physical(), 0x1000});
+  REQUIRE(page.heap().Protect(page.address(), 0x1000,
+                              rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite));
+  *reinterpret_cast<volatile rex::u32*>(page.host()) = 0x5A5A0005;
+  CHECK(listener.calls.load() == 0);
+}
+
+// The kernel reads files through the physical view, which never faults, and notifies the
+// listeners itself.
+REX_TEST_CASE("a file read into a watched page fires the listener", "[kernel][title_context]") {
+  rex::test::KernelFixture fixture([](const std::filesystem::path& root) {
+    std::ofstream out(root / "watch.bin", std::ios::binary);
+    const char bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    out.write(bytes, sizeof(bytes));
+  });
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  PhysicalBlock block(memory, 0x1000);
+  context.WatchPhysicalWrites({block.GetPhysical(), 0x1000});
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 handle_ptr = c.Alloc(4);
+    const rex::u32 status_block = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\watch.bin"),
+                                      status_block, 0, 0, 3, 1, 0x20}) == 0);
+    const rex::u32 file = c.Load32(handle_ptr);
+    CHECK(c.Kernel("NtReadFile", {file, 0, 0, 0, status_block, block.GetVirtual(), 8,
+                                  c.AllocQuad(0)}) == 0);
+    CHECK(c.Load32(block.GetVirtual()) == 0x01020304u);
+    CHECK(c.Kernel("NtClose", {file}) == 0);
+  });
+  CHECK(listener.calls.load() == 1);
+  CHECK(listener.last.address <= block.GetPhysical());
+  CHECK(listener.last.address + listener.last.length >= block.GetPhysical() + 8);
 }
 
 REX_TEST_CASE("release store seen by acquire load", "[kernel][title_context]") {

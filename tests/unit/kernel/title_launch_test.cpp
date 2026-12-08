@@ -22,6 +22,7 @@
 #include <functional>
 #include <mutex>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -33,6 +34,7 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/driver.h>
+#include <rex/guest.h>
 #include <rex/app_info.h>
 #include <rex/kernel/export.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -152,6 +154,43 @@ REX_TEST_CASE_METHOD(Fixture, "launch attaches every system", "[kernel][title]")
     CHECK(g_counts.graphics_detach == 1);
     CHECK_FALSE(title.IsLoaded());
     CHECK_FALSE(title.IsRunning());
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
+namespace {
+struct NullListener final : rex::IPhysicalWriteListener {
+  rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool) override { return range; }
+};
+}  // namespace
+
+// A host that serves graphics itself (rexrender) watches guest writes through the runtime: the
+// watch exists from Launch, is still there when the guest threads have stopped, where the host
+// removes its listener, and Unload then finishes (the context waits for its listeners).
+REX_TEST_CASE_METHOD(Fixture, "the physical write watch is served from launch until unload",
+                     "[kernel][title]") {
+  LaunchApp app;
+  app.body = [](LaunchApp&) {
+    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    CHECK(title.GetPhysicalWriteWatch() == nullptr);
+    REQUIRE(title.Load());
+    CHECK(title.GetPhysicalWriteWatch() == nullptr);
+    NullListener listener;
+    std::optional<rex::ScopeGuard> listening;
+    rex::IPhysicalWriteWatch* at_stop = nullptr;
+    rex::ScopeGuard stopped = title.OnGuestThreadsStopped([&] {
+      at_stop = title.GetPhysicalWriteWatch();
+      listening.reset();
+    });
+    REQUIRE(title.Launch());
+    rex::IPhysicalWriteWatch* watch = title.GetPhysicalWriteWatch();
+    REQUIRE(watch != nullptr);
+    listening.emplace(watch->AddWriteListener(listener));
+    UnloadWithin(title, 5s);
+    CHECK(at_stop == watch);
+    CHECK_FALSE(listening.has_value());
+    CHECK(title.GetPhysicalWriteWatch() == nullptr);
   };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);

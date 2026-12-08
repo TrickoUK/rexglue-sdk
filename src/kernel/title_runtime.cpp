@@ -129,6 +129,10 @@ rex::xam::IAchievementManager& TitleRuntime::GetAchievementManager() {
   return state_->GetAchievementManager();
 }
 
+IPhysicalWriteWatch* TitleRuntime::GetPhysicalWriteWatch() {
+  return state_->GetPhysicalWriteWatch();
+}
+
 kernel::IObjectTable& TitleRuntime::GetObjectTable() {
   return state_->GetObjectTable();
 }
