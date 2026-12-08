@@ -20,7 +20,7 @@ Some host libraries, such as SDL, must run on the thread that created the window
 | `TitleInfo` | `rex/title.h` | Holds the title ID and the `VideoMode`. |
 | `IPhysicalMemory` | `rex/guest.h` | Reads and writes guest physical memory. |
 | `IPhysicalWriteWatch` | `rex/guest.h` | Reports writes to watched physical pages. |
-| `IGuestInterrupts` | `rex/guest.h` | Starts host threads that can call into the game, and raises the graphics interrupt. |
+| `IGuestInterrupts` | `rex/guest.h` | Starts host threads that can call into the game, and raises the graphics interrupt or another game function as an interrupt. |
 | `IAchievementRegistry` | `rex/title.h` | Lists the achievements and their icons, and reports unlocks. |
 
 Each system receives only what it uses:
@@ -100,6 +100,14 @@ The game registers a graphics interrupt callback, which the GPU calls at each vb
 - On a thread that `StartHostThread` did not start, it returns a `kRuntime` error.
 - It does nothing before the game sets a callback, and nothing while the game is terminating.
 - A `cpu` of `0xFFFFFFFF` runs the callback as CPU 2.
+
+`RaiseInterrupt(function, args, cpu)` runs any game function the same way, as an interrupt on the calling thread. A host that serves the GPU itself uses it for the callbacks a command buffer requests (D3D's `InsertCallback`):
+
+- The function gets `args` in r3 and up, at most 5.
+- It runs at DPC level with no TLS, with the thread's processor number set to `cpu`. Registers, IRQL and TLS come back afterwards, and the DPCs it queued run.
+- It returns a `kRuntime` error on a thread that `StartHostThread` did not start, for more than 5 arguments, a `cpu` above 5 other than `0xFFFFFFFF` (CPU 2), or a function of 0. It does nothing while the game is terminating.
+
+A host that is not a graphics system gets the interface from `TitleRuntime::GetGuestInterrupts()`, from `Launch` until `Unload`. It must destroy the guards of the threads it started when the guest threads have stopped (`TitleRuntime::OnGuestThreadsStopped`), because the title waits for them before it frees its systems.
 
 ## Achievements
 
