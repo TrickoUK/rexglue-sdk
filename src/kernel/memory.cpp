@@ -43,6 +43,7 @@
 #include <rex/kernel/types/status.h>
 #include <rex/utility.h>
 #include "kernel/settings_access.h"
+#include "kernel/write_watch_test_hook.h"
 
 #if REX_PLATFORM_MAC
 #include <sys/mman.h>
@@ -143,6 +144,16 @@ void DeferLog(rex::log::Level level, std::format_string<Args...> fmt, Args&&... 
 
 std::atomic<u32> g_recovered_protect_count{0};
 std::atomic<u32> g_recovered_protect_address{0};
+
+std::atomic<WatchProtectHook> g_watch_protect_hook{nullptr};
+
+/** Makes watched host pages read only (the write watch's one protection change that may fail). */
+bool ProtectWatched(u8* base, size_t length, rex::memory::PageAccess access) {
+  if (const WatchProtectHook hook = g_watch_protect_hook.load(std::memory_order_acquire)) {
+    return hook(base, length);
+  }
+  return rex::memory::Protect(base, length, access);
+}
 
 u32 DescribeCrashAddress(u64 host_address, std::span<char> out) {
   constexpr u64 kGuestAddressSpace = u64{1} << 32;
@@ -694,15 +705,52 @@ void GuestAddressSpace::UnregisterPhysicalMemoryInvalidationCallback(void* callb
   }
 }
 
-void GuestAddressSpace::EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
+bool GuestAddressSpace::EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
                                                             bool enable_invalidation_notifications,
                                                             bool enable_data_providers) {
-  heaps_.va0000000.EnableAccessCallbacks(physical_address, length,
-                                         enable_invalidation_notifications, enable_data_providers);
-  heaps_.vc0000000.EnableAccessCallbacks(physical_address, length,
-                                         enable_invalidation_notifications, enable_data_providers);
-  heaps_.ve0000000.EnableAccessCallbacks(physical_address, length,
-                                         enable_invalidation_notifications, enable_data_providers);
+  bool all = true;
+  for (PhysicalHeap* view : PhysicalViews()) {
+    all &= view->EnableAccessCallbacks(physical_address, length, enable_invalidation_notifications,
+                                       enable_data_providers);
+  }
+  return all;
+}
+
+bool GuestAddressSpace::WatchPhysicalWritesAllOrNone(u32 physical_address, u32 length,
+                                                     void (*on_watched)(void* context),
+                                                     void* context) {
+  if (length == 0) {
+    return false;
+  }
+  const DeferredLogScope deferred_logs;
+  std::lock_guard lock(watch_mutex_);
+  const std::array<PhysicalHeap*, 3> views = PhysicalViews();
+  for (PhysicalHeap* view : views) {
+    if (!view->CanWatchPhysicalLocked(physical_address, length)) {
+      return false;
+    }
+  }
+  std::array<std::vector<std::pair<u32, u32>>, 3> newly_watched;
+  for (size_t v = 0; v < views.size(); ++v) {
+    if (!views[v]->WatchPhysicalLocked(physical_address, length, &newly_watched[v])) {
+      // Refused by the host part way: undo what this call watched, so a false result leaves the
+      // watch as it was (a caller counting its watched pages stays exact).
+      for (size_t u = 0; u <= v; ++u) {
+        for (const auto& [first, last] : newly_watched[u]) {
+          views[u]->UnwatchSystemPagesLocked(first, last, true);
+        }
+      }
+      return false;
+    }
+  }
+  if (on_watched) {
+    on_watched(context);
+  }
+  return true;
+}
+
+void SetWatchProtectHookForTest(WatchProtectHook hook) {
+  g_watch_protect_hook.store(hook, std::memory_order_release);
 }
 
 u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
@@ -2078,99 +2126,206 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
   return BaseHeap::ProtectLocked(address, size, protect, nullptr);
 }
 
+bool PhysicalHeap::SystemPagesOfPhysical(u32 physical_address, u32 length, u32* first,
+                                         u32* last) const {
+  if (length == 0) {
+    return false;
+  }
+  const u32 physical_address_offset = GetPhysicalAddress(heap_base_);
+  if (physical_address < physical_address_offset) {
+    if (physical_address_offset - physical_address >= length) {
+      return false;
+    }
+    length -= physical_address_offset - physical_address;
+    physical_address = physical_address_offset;
+  }
+  const u32 heap_relative_address = physical_address - physical_address_offset;
+  if (heap_relative_address >= heap_size_) {
+    return false;
+  }
+  length = std::min(length, heap_size_ - heap_relative_address);
+  *first = (heap_relative_address + GetHostAddressOffset()) / system_page_size_;
+  *last = std::min(
+      (heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_,
+      system_page_count_ - 1);
+  return *first <= *last;
+}
+
+u32 PhysicalHeap::PhysicalOfSystemPage(u32 system_page) const {
+  return rex::SatSub(system_page * system_page_size_, GetHostAddressOffset()) +
+         GetPhysicalAddress(heap_base_);
+}
+
+rex::memory::PageAccess PhysicalHeap::LockedHostPageGuestAccess(u32 system_page) {
+  // Lock order: the watch lock (held by the caller), then the heap lock, as everywhere.
+  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  return GetHostPageGuestAccess(system_page);
+}
+
 /**
  * Enables write invalidation notifications for system pages.
  *
- * A page the title cannot write is left alone because access violations must reach the title there.
+ * A page the title cannot write through this view is left alone because access violations must
+ * reach the title there. The rule is the host access rule of this view (GetHostPageGuestAccess),
+ * not the page table of the view that allocated the page: a view that did not allocate it maps
+ * it writable (a released physical alias stays accessible), so it is watched too.
  *
  * @param physical_address Start of the physical range.
  * @param length Size of the range in bytes.
  * @param enable_invalidation_notifications True to notify when the title writes the range.
  * @param enable_data_providers True to enable data providers, unsupported.
  */
-void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+bool PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
                                          bool enable_invalidation_notifications,
                                          bool enable_data_providers) {
   REX_ASSERT(!enable_data_providers);
-  if (!enable_invalidation_notifications && !enable_data_providers) {
-    return;
+  if (!enable_invalidation_notifications) {
+    return false;
   }
-  u32 physical_address_offset = GetPhysicalAddress(heap_base_);
-  if (physical_address < physical_address_offset) {
-    if (physical_address_offset - physical_address >= length) {
-      return;
-    }
-    length -= physical_address_offset - physical_address;
-    physical_address = physical_address_offset;
-  }
-  u32 heap_relative_address = physical_address - physical_address_offset;
-  if (heap_relative_address >= heap_size_) {
-    return;
-  }
-  length = std::min(length, heap_size_ - heap_relative_address);
-  if (length == 0) {
-    return;
-  }
-
-  u32 system_page_first = (heap_relative_address + GetHostAddressOffset()) / system_page_size_;
-  u32 system_page_last =
-      (heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_;
-  system_page_last = std::min(system_page_last, system_page_count_ - 1);
-  REX_ASSERT(system_page_first <= system_page_last);
-
-  rex::memory::PageAccess protect_access = enable_data_providers
-                                               ? rex::memory::PageAccess::kNoAccess
-                                               : rex::memory::PageAccess::kReadOnly;
-  u8* protect_base = membase_ + heap_base_;
-  u32 protect_system_page_first = UINT32_MAX;
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
+  return WatchPhysicalLocked(physical_address, length, nullptr);
+}
+
+bool PhysicalHeap::CanWatchPhysicalLocked(u32 physical_address, u32 length) {
+  u32 first;
+  u32 last;
+  if (!SystemPagesOfPhysical(physical_address, length, &first, &last)) {
+    return true;  // This view maps none of it.
+  }
+  for (u32 i = first; i <= last; ++i) {
+    if (!IsHostPageWriteWatched(i) &&
+        LockedHostPageGuestAccess(i) != rex::memory::PageAccess::kReadWrite) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool PhysicalHeap::WatchPhysicalLocked(u32 physical_address, u32 length,
+                                       std::vector<std::pair<u32, u32>>* newly_watched) {
+  u32 system_page_first;
+  u32 system_page_last;
+  if (!SystemPagesOfPhysical(physical_address, length, &system_page_first, &system_page_last)) {
+    return true;  // This view maps none of it.
+  }
+  u8* protect_base = membase_ + heap_base_;
+  bool all_watched = true;
+  // Pages to watch are protected in runs; a run the host refuses stays unwatched (its flags are
+  // cleared again), so a flagged page is always a read only one.
+  u32 run_first = UINT32_MAX;
+  const auto flush = [&](u32 run_end) {
+    if (run_first == UINT32_MAX) {
+      return;
+    }
+    const u32 run_last = run_end - 1;
+    if (ProtectWatched(protect_base + static_cast<size_t>(run_first) * system_page_size_,
+                       static_cast<size_t>(run_end - run_first) * system_page_size_,
+                       rex::memory::PageAccess::kReadOnly)) {
+      if (newly_watched) {
+        newly_watched->emplace_back(run_first, run_last);
+      }
+    } else {
+      static std::atomic<u32> refusals{0};
+      if (refusals.fetch_add(1, std::memory_order_relaxed) < 8) {
+        DeferLog(rex::log::Level::kWarn,
+                 "Physical write watch: the host refused to protect {} pages at view {:08X} host "
+                 "page {} (vm.max_map_count?); they stay unwatched (first 8 refusals logged)",
+                 run_end - run_first, heap_base_, run_first);
+      }
+      // The protection may have changed in part: restore what the title may do there.
+      UnwatchSystemPagesLocked(run_first, run_last, true);
+      all_watched = false;
+    }
+    run_first = UINT32_MAX;
+  };
   for (u32 i = system_page_first; i <= system_page_last; ++i) {
     SystemPageFlagsBlock& page_flags_block = system_page_flags_[i >> 6];
-    u64 page_flags_bit = static_cast<u64>(1) << (i & 63);
-    u32 guest_page_number =
+    const u64 page_flags_bit = static_cast<u64>(1) << (i & 63);
+    const u32 guest_page_number =
         rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
+    bool protect_system_page = false;
     if (guest_page_number >= page_table_.size()) {
       std::string text =
           std::format("Access callback page OOB: system_page={} guest_page={} offset=0x{:X}", i,
                       guest_page_number, GetHostAddressOffset());
       REX_ASSERT_ALWAYS(text.c_str());
       DeferText(rex::log::Level::kError, std::move(text));
-      continue;
-    }
-    // A host page larger than a guest page takes the access of every guest page in it.
-    rex::memory::PageAccess current_page_access =
-        page_size_ < system_page_size_
-            ? GetHostPageAccess(i)
-            : ToPageAccess(page_table_[guest_page_number].current_protect);
-    bool protect_system_page = false;
-    if (current_page_access != rex::memory::PageAccess::kNoAccess) {
-      if (enable_invalidation_notifications) {
-        if (current_page_access != rex::memory::PageAccess::kReadOnly &&
-            (page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
-          protect_system_page = true;
-          page_flags_block.notify_on_invalidation |= page_flags_bit;
-        }
+      all_watched = false;
+    } else if ((page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
+      if (LockedHostPageGuestAccess(i) == rex::memory::PageAccess::kReadWrite) {
+        protect_system_page = true;
+        page_flags_block.notify_on_invalidation |= page_flags_bit;
+      } else {
+        all_watched = false;  // The title cannot write it here (or cannot see it at all).
       }
     }
     if (protect_system_page) {
-      if (protect_system_page_first == UINT32_MAX) {
-        protect_system_page_first = i;
+      if (run_first == UINT32_MAX) {
+        run_first = i;
       }
     } else {
-      if (protect_system_page_first != UINT32_MAX) {
-        rex::memory::Protect(
-            protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
-            static_cast<size_t>(i - protect_system_page_first) * system_page_size_, protect_access);
-        protect_system_page_first = UINT32_MAX;
-      }
+      flush(i);
     }
   }
-  if (protect_system_page_first != UINT32_MAX) {
-    rex::memory::Protect(
-        protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
-        static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
-        protect_access);
+  flush(system_page_last + 1);
+  return all_watched;
+}
+
+void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last,
+                                            bool unprotect) {
+  system_page_last = std::min(system_page_last, system_page_count_ - 1);
+  if (system_page_first > system_page_last) {
+    return;
+  }
+  if (unprotect) {
+    u8* protect_base = membase_ + heap_base_;
+    u32 unprotect_system_page_first = UINT32_MAX;
+    const auto flush = [&](u32 run_end) {
+      if (unprotect_system_page_first != UINT32_MAX) {
+        rex::memory::Protect(
+            protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
+            static_cast<size_t>(run_end - unprotect_system_page_first) * system_page_size_,
+            rex::memory::PageAccess::kReadWrite);
+        unprotect_system_page_first = UINT32_MAX;
+      }
+    };
+    for (u32 i = system_page_first; i <= system_page_last; ++i) {
+      // Only a watched page the title may write gets write access back; any other keeps what its
+      // own rule gave it.
+      const bool unprotect_page =
+          IsHostPageWriteWatched(i) &&
+          LockedHostPageGuestAccess(i) == rex::memory::PageAccess::kReadWrite;
+      if (unprotect_page) {
+        if (unprotect_system_page_first == UINT32_MAX) {
+          unprotect_system_page_first = i;
+        }
+      } else {
+        flush(i);
+      }
+    }
+    flush(system_page_last + 1);
+  }
+
+  const u32 block_index_first = system_page_first >> 6;
+  const u32 block_index_last = system_page_last >> 6;
+  for (u32 i = block_index_first; i <= block_index_last; ++i) {
+    u64 mask = 0;
+    if (i == block_index_first) {
+      mask |= (static_cast<u64>(1) << (system_page_first & 63)) - 1;
+    }
+    if (i == block_index_last && (system_page_last & 63) != 63) {
+      mask |= ~((static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1);
+    }
+    system_page_flags_[i].notify_on_invalidation &= mask;
+  }
+}
+
+void PhysicalHeap::UnwatchPhysicalLocked(u32 physical_address, u32 length) {
+  u32 first;
+  u32 last;
+  if (SystemPagesOfPhysical(physical_address, length, &first, &last)) {
+    UnwatchSystemPagesLocked(first, last, true);
   }
 }
 
@@ -2208,8 +2363,8 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
       (heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_;
   system_page_last = std::min(system_page_last, system_page_count_ - 1);
   REX_ASSERT(system_page_first <= system_page_last);
-  u32 block_index_first = system_page_first >> 6;
-  u32 block_index_last = system_page_last >> 6;
+  const u32 block_index_first = system_page_first >> 6;
+  const u32 block_index_last = system_page_last >> 6;
 
   bool any_watched = false;
   for (u32 i = block_index_first; i <= block_index_last; ++i) {
@@ -2272,59 +2427,23 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     REX_ASSERT(unwatch_first <= unwatch_last);
     system_page_first = unwatch_first / system_page_size_;
     system_page_last = unwatch_last / system_page_size_;
-    block_index_first = system_page_first >> 6;
-    block_index_last = system_page_last >> 6;
   }
 
-  if (unprotect) {
-    u8* protect_base = membase_ + heap_base_;
-    u32 unprotect_system_page_first = UINT32_MAX;
-    for (u32 i = system_page_first; i <= system_page_last; ++i) {
-      bool unprotect_page = (system_page_flags_[i >> 6].notify_on_invalidation &
-                             (static_cast<u64>(1) << (i & 63))) != 0;
-      if (unprotect_page) {
-        u32 guest_page_number =
-            rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
-        const rex::memory::PageAccess guest_access =
-            page_size_ < system_page_size_
-                ? GetHostPageGuestAccess(i)
-                : ToPageAccess(page_table_[guest_page_number].current_protect);
-        if (guest_access != rex::memory::PageAccess::kReadWrite) {
-          unprotect_page = false;
-        }
-      }
-      if (unprotect_page) {
-        if (unprotect_system_page_first == UINT32_MAX) {
-          unprotect_system_page_first = i;
-        }
-      } else {
-        if (unprotect_system_page_first != UINT32_MAX) {
-          rex::memory::Protect(
-              protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-              static_cast<size_t>(i - unprotect_system_page_first) * system_page_size_,
-              rex::memory::PageAccess::kReadWrite);
-          unprotect_system_page_first = UINT32_MAX;
-        }
+  // The same physical pages are unwatched in the other two CPU views as well (each by its own
+  // host access rule): the listeners were told of these pages once, so no view may keep them
+  // watched (a later write there would notify again for nothing, and its protection would stay
+  // split without anyone counting it). Those views get write access back even when `unprotect` is
+  // false: that only means the caller sets this view's protection itself.
+  system_page_last = std::min(system_page_last, system_page_count_ - 1);
+  const u32 unwatch_physical = PhysicalOfSystemPage(system_page_first);
+  const u32 unwatch_physical_end = PhysicalOfSystemPage(system_page_last + 1);
+  UnwatchSystemPagesLocked(system_page_first, system_page_last, unprotect);
+  if (unwatch_physical_end > unwatch_physical) {
+    for (PhysicalHeap* view : memory_->PhysicalViews()) {
+      if (view != this) {
+        view->UnwatchPhysicalLocked(unwatch_physical, unwatch_physical_end - unwatch_physical);
       }
     }
-    if (unprotect_system_page_first != UINT32_MAX) {
-      rex::memory::Protect(
-          protect_base + static_cast<size_t>(unprotect_system_page_first) * system_page_size_,
-          static_cast<size_t>(system_page_last + 1 - unprotect_system_page_first) *
-              system_page_size_,
-          rex::memory::PageAccess::kReadWrite);
-    }
-  }
-
-  for (u32 i = block_index_first; i <= block_index_last; ++i) {
-    u64 mask = 0;
-    if (i == block_index_first) {
-      mask |= (static_cast<u64>(1) << (system_page_first & 63)) - 1;
-    }
-    if (i == block_index_last && (system_page_last & 63) != 63) {
-      mask |= ~((static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1);
-    }
-    system_page_flags_[i].notify_on_invalidation &= mask;
   }
 
   return true;

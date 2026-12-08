@@ -41,6 +41,15 @@ class IPhysicalWriteListener {
    * @return The largest range around it that needs no watch, or {0, 0xFFFFFFFF} for none.
    */
   virtual PhysicalRange OnPhysicalWrite(PhysicalRange range, bool exact) = 0;
+
+  /**
+   * Called by IPhysicalWriteWatch::WatchPhysicalWritesAllOrNone for the listener it was given,
+   * under the write watch lock, when the range became watched: before any OnPhysicalWrite for a
+   * later write to it. A listener that counts its watched pages stays exact with it.
+   *
+   * @param range The watched range, in whole pages.
+   */
+  virtual void OnPhysicalWatched([[maybe_unused]] PhysicalRange range) {}
 };
 
 /**
@@ -111,9 +120,35 @@ class IPhysicalWriteWatch {
   [[nodiscard]] virtual ScopeGuard AddWriteListener(IPhysicalWriteListener& listener) = 0;
 
   /**
-   * Watches a range, snapped to whole pages, until the next write to it.
+   * Watches a range, snapped to whole pages, until the next write to it, in each CPU view
+   * (0xA0000000, 0xC0000000, 0xE0000000) the title may write it through. A page the title cannot
+   * write in a view is not watched there, and a later protection change there notifies nobody.
+   *
+   * @return True when every page of the range is watched in every CPU view that maps it. False
+   *         when a page was skipped, or the host refused a protection change (for example at
+   *         vm.max_map_count); pages that could not be protected are left unwatched.
    */
-  virtual void WatchPhysicalWrites(PhysicalRange range) = 0;
+  virtual bool WatchPhysicalWrites(PhysicalRange range) = 0;
+
+  /**
+   * Watches every page of a range, snapped to whole pages, until the next write to it, in every
+   * CPU view that maps it, or none. For a listener that counts what it watched: it is called for
+   * every page that stops being watched while it is registered, and `watcher` is told of the
+   * range under the same lock when it is watched.
+   *
+   * @param watcher Told of the range (OnPhysicalWatched) when it is watched, or null.
+   * @return True when the whole range is watched. False, with no page newly watched, when the
+   *         title cannot write a page in some view, or the host refused a protection change (for
+   *         example at vm.max_map_count).
+   */
+  [[nodiscard]] virtual bool WatchPhysicalWritesAllOrNone(PhysicalRange range,
+                                                          IPhysicalWriteListener* watcher) = 0;
+
+  /**
+   * Stops watching a range: every listener is called for its watched pages as for a write (the
+   * pages are unwatched in every CPU view).
+   */
+  virtual void UnwatchPhysicalWrites(PhysicalRange range) = 0;
 
   /**
    * Takes the write watch lock for a listener that updates its own watch state.

@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -536,13 +537,40 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool Protect(u32 address, u32 size, u32 protect, u32* old_protect = nullptr) override;
 
   /**
-   * Enables write invalidation notifications for the system pages of a physical range.
+   * Enables write invalidation notifications for the system pages of a physical range in this
+   * view. A host page is watched when the host access rule (GetHostPageGuestAccess) lets the title
+   * write it through this view, whichever view allocated it.
    *
    * @param enable_invalidation_notifications True to notify when the title writes the range.
    * @param enable_data_providers True to enable data providers, which are unsupported.
+   * @return True when every host page of the range that this view maps is watched. False when a
+   *         page the title cannot write here was skipped, or the host refused a protection change
+   *         (for example at vm.max_map_count): those pages are left unwatched.
    */
-  void EnableAccessCallbacks(u32 physical_address, u32 length,
+  bool EnableAccessCallbacks(u32 physical_address, u32 length,
                              bool enable_invalidation_notifications, bool enable_data_providers);
+  /**
+   * EnableAccessCallbacks for write notifications, with the watch lock held.
+   *
+   * @param newly_watched Receives the runs of host pages this call watched (first, last), or null.
+   */
+  bool WatchPhysicalLocked(u32 physical_address, u32 length,
+                           std::vector<std::pair<u32, u32>>* newly_watched);
+  /**
+   * With the watch lock held: true when every host page of the range that this view maps is
+   * already watched or writable by the title through this view, so WatchPhysicalLocked can watch
+   * it.
+   */
+  bool CanWatchPhysicalLocked(u32 physical_address, u32 length);
+  /**
+   * With the watch lock held: stops watching host pages [first, last] of this view, restoring
+   * write access where the title may write. Tells no listener.
+   *
+   * @param unprotect False to leave the host protection alone (the caller sets it).
+   */
+  void UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last, bool unprotect);
+  /** UnwatchSystemPagesLocked for the host pages of this view that map a physical range. */
+  void UnwatchPhysicalLocked(u32 physical_address, u32 length);
   /**
    * Triggers the physical memory access callbacks of the watched pages in a range.
    *
@@ -565,6 +593,18 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
 
  protected:
   bool IsHostPageWriteWatched(u32 host_page_number) const override;
+
+  /**
+   * The host pages of this view that map physical [physical_address, physical_address + length),
+   * clipped to the heap.
+   *
+   * @return False when the view maps none of the range.
+   */
+  bool SystemPagesOfPhysical(u32 physical_address, u32 length, u32* first, u32* last) const;
+  /** The physical address of the start of a host page of this view (with GetHostAddressOffset). */
+  u32 PhysicalOfSystemPage(u32 system_page) const;
+  /** The host access the title has to a host page of this view, under the heap lock. */
+  rex::memory::PageAccess LockedHostPageGuestAccess(u32 system_page);
 
   /**
    * Takes the memory watch lock when this heap or its parent has guest pages smaller than host
@@ -732,11 +772,31 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   void UnregisterPhysicalMemoryInvalidationCallback(void* callback_handle);
 
   /**
-   * Enables physical memory access callbacks for a memory range, snapped to system page boundaries.
+   * Enables physical memory access callbacks for a memory range, snapped to system page
+   * boundaries, in each of the three CPU views (0xA0000000, 0xC0000000, 0xE0000000) by its host
+   * access rule. A page the title cannot write in a view is skipped there.
+   *
+   * @return True when every page of the range is watched in every view that maps it.
    */
-  void EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
+  bool EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
                                            bool enable_invalidation_notifications,
                                            bool enable_data_providers);
+  /**
+   * Watches every page of a physical range for writes in every CPU view that maps it, or none.
+   *
+   * @param on_watched Called with `context` under the watch lock when the range is watched (before
+   *        any callback for a later write to it), or null.
+   * @return True when the whole range is watched. False, with no page newly watched, when the
+   *         title cannot write a page in some view (a later protect change there would notify
+   *         nobody) or the host refused a protection change (for example at vm.max_map_count).
+   */
+  bool WatchPhysicalWritesAllOrNone(u32 physical_address, u32 length,
+                                    void (*on_watched)(void* context) = nullptr,
+                                    void* context = nullptr);
+  /** The three CPU views of physical memory, for the write watch. */
+  std::array<PhysicalHeap*, 3> PhysicalViews() {
+    return {&heaps_.va0000000, &heaps_.vc0000000, &heaps_.ve0000000};
+  }
 
   /**
    * Allocates virtual memory from the system heap, kept apart from title memory but reachable with

@@ -62,7 +62,11 @@ class FakeTitleContext final : public IPhysicalMemory,
     listeners.push_back(&listener);
     return ScopeGuard();
   }
-  void WatchPhysicalWrites(PhysicalRange) override {}
+  bool WatchPhysicalWrites(PhysicalRange) override { return false; }
+  bool WatchPhysicalWritesAllOrNone(PhysicalRange, IPhysicalWriteListener*) override {
+    return false;
+  }
+  void UnwatchPhysicalWrites(PhysicalRange) override {}
   ScopeGuard LockWriteWatches() override { return ScopeGuard(); }
   Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override {
     if (source == 0 && cpu == 2) {

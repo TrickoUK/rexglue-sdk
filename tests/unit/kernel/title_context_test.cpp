@@ -28,6 +28,7 @@
 #include "kernel/title_context.h"
 #include "temp_folder.h"
 #include "kernel/title_state.h"
+#include "kernel/write_watch_test_hook.h"
 
 namespace {
 
@@ -227,6 +228,262 @@ REX_TEST_CASE("a file read into a watched page fires the listener", "[kernel][ti
   CHECK(listener.calls.load() == 1);
   CHECK(listener.last.address <= block.GetPhysical());
   CHECK(listener.last.address + listener.last.length >= block.GetPhysical() + 8);
+}
+
+namespace {
+
+/** The host address of `physical` through the views 0xA0000000, 0xC0000000, 0xE0000000. */
+std::array<rex::u8*, 3> ViewHosts(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
+  return {memory.TranslateVirtual<rex::u8*>(0xA0000000u + physical),
+          memory.TranslateVirtual<rex::u8*>(0xC0000000u + physical),
+          memory.TranslateVirtual<rex::u8*>(0xE0000000u + physical - 0x1000)};
+}
+
+void Store(rex::u8* host, rex::u32 value) {
+  *reinterpret_cast<volatile rex::u32*>(host) = value;
+}
+
+rex::u32 Load(const rex::u8* host) {
+  return *reinterpret_cast<const volatile rex::u32*>(host);
+}
+
+/** Replaces the watch's protection change for the scope of a test. */
+struct ProtectHookScope {
+  explicit ProtectHookScope(rex::kernel::WatchProtectHook hook) {
+    rex::kernel::SetWatchProtectHookForTest(hook);
+  }
+  ~ProtectHookScope() { rex::kernel::SetWatchProtectHookForTest(nullptr); }
+  ProtectHookScope(const ProtectHookScope&) = delete;
+  ProtectHookScope& operator=(const ProtectHookScope&) = delete;
+};
+
+std::atomic<int> g_protect_calls_before_refusal{0};
+
+/** Protects as the host would until g_protect_calls_before_refusal runs out, then refuses. */
+bool RefuseAfterCount(void* base, size_t length) {
+  if (g_protect_calls_before_refusal.fetch_sub(1) <= 0) {
+    return false;
+  }
+  return rex::memory::Protect(base, length, rex::memory::PageAccess::kReadOnly);
+}
+
+}  // namespace
+
+// The three CPU views map the same physical memory, and the title may write a page through any
+// of them, not only the one it was allocated in. A watched page is protected in every view the
+// title may write it through, and the first store through any of them notifies once: after it,
+// the page is unwatched in all three, so no later store notifies again.
+REX_TEST_CASE("a watched page fires once for a store through any alias view",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  for (const rex::u32 page_size : {0x1000u, 0x10000u, 0x1000000u}) {
+    ViewPage page(memory, page_size);
+    const rex::u32 physical = page.physical() + 0x1000;
+    const std::array<rex::u8*, 3> hosts = ViewHosts(memory, physical);
+    for (size_t v = 0; v < hosts.size(); ++v) {
+      INFO("allocated with guest page size " << page_size << ", stored through view " << v);
+      listener.calls = 0;
+      CHECK(context.WatchPhysicalWrites({physical, 0x1000}));
+      const rex::u32 value = 0x5A5A0100u + static_cast<rex::u32>(v);
+      Store(hosts[v] + 0x20, value);
+      CHECK(listener.calls.load() == 1);
+      CHECK(listener.last.address <= physical + 0x20);
+      CHECK(listener.last.address + listener.last.length > physical + 0x20);
+      CHECK(Load(page.host() + 0x1020) == value);
+      for (size_t w = 0; w < hosts.size(); ++w) {
+        Store(hosts[w] + 0x24, static_cast<rex::u32>(w));
+      }
+      CHECK(listener.calls.load() == 1);
+    }
+  }
+}
+
+// WatchPhysicalWritesAllOrNone watches a range in every view or not at all: a page the title
+// cannot write in one view refuses the whole range (a later protect change there would notify
+// nobody), and none of it is protected anywhere.
+REX_TEST_CASE("an all-or-none watch refuses a range with a read only page",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, 0x1000);
+  rex::u32 address = 0;
+  REQUIRE(heap->Alloc(0x2000, 0x1000,
+                      rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+                      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false,
+                      &address));
+  REQUIRE(heap->Protect(address + 0x1000, 0x1000, rex::kernel::kMemoryProtectRead));
+  const rex::u32 physical = memory.GetPhysicalAddress(address);
+  CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({physical, 0x2000}, nullptr));
+  for (rex::u8* host : ViewHosts(memory, physical)) {
+    Store(host, 1);  // The writable page, every view.
+  }
+  for (rex::u8* host : ViewHosts(memory, physical + 0x1000)) {
+    if (host != memory.TranslateVirtual<rex::u8*>(address + 0x1000)) {
+      Store(host, 2);  // The read only page through the aliases that may write it.
+    }
+  }
+  CHECK(listener.calls.load() == 0);
+  // The writable page alone is watched whole.
+  CHECK(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+  Store(ViewHosts(memory, physical)[1], 3);
+  CHECK(listener.calls.load() == 1);
+  heap->Release(address);
+}
+
+// The host may refuse the protection change (mprotect fails at vm.max_map_count, 65530 by
+// default on some systems). A refused page must not stay marked as watched while writable: the
+// watch reports the failure, and watching it again later protects it.
+REX_TEST_CASE("a refused protection change is reported and leaves the page unwatched",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  ViewPage page(memory, 0x1000);
+  {
+    ProtectHookScope refuse([](void*, size_t) { return false; });
+    CHECK_FALSE(context.WatchPhysicalWrites({page.physical(), 0x1000}));
+    CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+  }
+  for (rex::u8* host : ViewHosts(memory, page.physical())) {
+    Store(host, 1);
+  }
+  CHECK(listener.calls.load() == 0);
+  CHECK(context.WatchPhysicalWrites({page.physical(), 0x1000}));
+  Store(page.host() + 4, 2);
+  CHECK(listener.calls.load() == 1);
+
+  // Refused part way (the second view): what the first view watched is undone.
+  listener.calls = 0;
+  {
+    g_protect_calls_before_refusal = 1;
+    ProtectHookScope refuse_second(&RefuseAfterCount);
+    CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+  }
+  const std::array<rex::u8*, 3> hosts = ViewHosts(memory, page.physical());
+  for (size_t v = 0; v < hosts.size(); ++v) {
+    INFO("store through view " << v);
+    Store(hosts[v] + 8, 3);
+    CHECK(listener.calls.load() == 0);
+  }
+  CHECK(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+  Store(ViewHosts(memory, page.physical())[0] + 8, 4);
+  CHECK(listener.calls.load() == 1);
+}
+
+// A listener that counts what it watched is told of a range when WatchPhysicalWritesAllOrNone
+// watched it (not when it refused), and UnwatchPhysicalWrites calls the listeners of the watched
+// pages as a write would and unwatches them in every view.
+REX_TEST_CASE("an all-or-none watch tells its watcher, and unwatching tells the listeners",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  struct Counting final : rex::IPhysicalWriteListener {
+    rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool) override {
+      ++writes;
+      last_write = range;
+      return range;
+    }
+    void OnPhysicalWatched(rex::PhysicalRange range) override {
+      ++watched;
+      last_watched = range;
+    }
+    int writes = 0;
+    int watched = 0;
+    rex::PhysicalRange last_write;
+    rex::PhysicalRange last_watched;
+  } listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  ViewPage page(memory, 0x10000);
+  REQUIRE(context.WatchPhysicalWritesAllOrNone({page.physical() + 0x2000, 0x2000}, &listener));
+  CHECK(listener.watched == 1);
+  CHECK(listener.last_watched.address == page.physical() + 0x2000);
+  CHECK(listener.last_watched.length == 0x2000);
+  {
+    ProtectHookScope refuse([](void*, size_t) { return false; });
+    CHECK_FALSE(
+        context.WatchPhysicalWritesAllOrNone({page.physical() + 0x8000, 0x1000}, &listener));
+  }
+  CHECK(listener.watched == 1);
+  context.UnwatchPhysicalWrites({page.physical(), 0x10000});
+  CHECK(listener.writes == 1);
+  CHECK(listener.last_write.address <= page.physical() + 0x2000);
+  CHECK(listener.last_write.address + listener.last_write.length >= page.physical() + 0x4000);
+  for (rex::u8* host : ViewHosts(memory, page.physical() + 0x2000)) {
+    Store(host, 5);
+    Store(host + 0x1000, 6);
+  }
+  CHECK(listener.writes == 1);
+}
+
+// The order a write-tracking host relies on: take a sequence, watch, read. While no listener
+// call was stamped after that sequence, the page still holds what was read, with a concurrent
+// writer storing through the allocating view or through an alias.
+REX_TEST_CASE("a watch armed before a read sees a concurrent store through any view",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  struct Stamping final : rex::IPhysicalWriteListener {
+    rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool) override {
+      const rex::u64 s = sequence.fetch_add(1) + 1;
+      rex::u64 old = stamp.load();
+      while (old < s && !stamp.compare_exchange_weak(old, s)) {
+      }
+      return range;
+    }
+    std::atomic<rex::u64> sequence{0};
+    std::atomic<rex::u64> stamp{0};
+  } listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  for (const rex::u32 page_size : {0x1000u, 0x10000u}) {
+    ViewPage page(memory, page_size);
+    for (int writer_view = 0; writer_view < 3; ++writer_view) {
+      INFO("guest page size " << page_size << ", writer through view " << writer_view);
+      auto* read_word = reinterpret_cast<std::atomic<rex::u32>*>(page.host() + 0x40);
+      auto* write_word = reinterpret_cast<std::atomic<rex::u32>*>(
+          ViewHosts(memory, page.physical())[writer_view] + 0x40);
+      std::atomic<bool> stop{false};
+      std::thread writer([&] {
+        rex::u32 x = 0;
+        while (!stop.load(std::memory_order_relaxed)) {
+          write_word->store(++x, std::memory_order_relaxed);
+          if ((x & 0x3FF) == 0) {
+            std::this_thread::yield();
+          }
+        }
+      });
+      rex::u64 trusted = 0;
+      rex::u64 stale = 0;
+      const auto end = std::chrono::steady_clock::now() + 200ms;
+      while (std::chrono::steady_clock::now() < end) {
+        const rex::u64 seq = listener.sequence.load();
+        (void)context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr);
+        const rex::u32 read = read_word->load(std::memory_order_relaxed);
+        for (int i = 0; i < 50 && listener.stamp.load() <= seq; ++i) {
+          ++trusted;
+          // Read again after the stamp check, so a store the check raced with is not counted.
+          const rex::u32 now = read_word->load(std::memory_order_relaxed);
+          if (now != read && listener.stamp.load() <= seq) {
+            ++stale;
+          }
+        }
+      }
+      stop = true;
+      writer.join();
+      CHECK(trusted > 0);
+      CHECK(stale == 0);
+    }
+  }
 }
 
 REX_TEST_CASE("release store seen by acquire load", "[kernel][title_context]") {

@@ -46,7 +46,10 @@ class TitleContext final : public IPhysicalMemory,
   [[nodiscard]] Result<void> StoreRelease32(u32 address, u32 value) override;
   [[nodiscard]] Result<u32> LoadAcquire32(u32 address) override;
   [[nodiscard]] ScopeGuard AddWriteListener(IPhysicalWriteListener& listener) override;
-  void WatchPhysicalWrites(PhysicalRange range) override;
+  bool WatchPhysicalWrites(PhysicalRange range) override;
+  [[nodiscard]] bool WatchPhysicalWritesAllOrNone(PhysicalRange range,
+                                                  IPhysicalWriteListener* watcher) override;
+  void UnwatchPhysicalWrites(PhysicalRange range) override;
   [[nodiscard]] ScopeGuard LockWriteWatches() override;
   [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
   [[nodiscard]] Result<ScopeGuard> StartHostThread(
@@ -57,6 +60,8 @@ class TitleContext final : public IPhysicalMemory,
       MoveOnlyFunction<void(const Achievement&)> fn) override;
 
  private:
+  /** Calls the write listeners of the watched pages of a physical range, in every CPU view. */
+  void NotifyWritten(u32 address, u32 length);
   void AddHandle();
   void ReleaseHandle();
 
