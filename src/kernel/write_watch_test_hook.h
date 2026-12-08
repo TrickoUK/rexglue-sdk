@@ -22,7 +22,9 @@ namespace rex::kernel {
 using WatchProtectHook = bool (*)(void* base, size_t length);
 
 /**
- * Replaces the protection change the physical write watch uses to watch pages, for tests.
+ * Replaces the protection change the physical write watch uses to watch pages, for tests only.
+ * It is in release builds too (the tests link the shipped kernel objects); this header is not
+ * installed, and nothing but the unit tests may call it.
  *
  * @param hook The hook, or nullptr for the host's.
  */

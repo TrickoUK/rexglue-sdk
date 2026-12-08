@@ -68,7 +68,7 @@ sequenceDiagram
 ```
 
 1. `AddWriteListener` adds the listener and returns a `ScopeGuard`. Destroying the guard removes the listener, so the listener must outlive the guard.
-2. `WatchPhysicalWrites` watches a range of physical addresses until the next write to it. A range that ends above `0x20000000` is ignored.
+2. `WatchPhysicalWrites` watches a range of physical addresses until the next write to it, and returns false when it could not watch every page in every view. A range that ends above `0x20000000` is ignored. `WatchPhysicalWritesAllOrNone` watches the whole range or nothing; use it when the driver trusts its copy only while the watch holds. `UnwatchPhysicalWrites` gives a range up.
 3. On a write to a watched page, `OnPhysicalWrite(range, exact)` runs on the writing thread, with the write watch lock held. `range` is in physical addresses and covers whole host pages.
 4. `exact` is false when a write hit a watched page. The listener then returns the largest range around `range` that it no longer needs watched, or `{0, 0xFFFFFFFF}` when it needs no range to stay watched. `exact` is true when the runtime unwatches exactly `range`, such as after `CopyToPhysical`. The return value is then ignored.
 5. A watch fires once. To watch the range again, the driver calls `WatchPhysicalWrites` after the listener returns.
@@ -79,7 +79,8 @@ The Xenos drivers use write watches in two places. Shared memory, the driver's c
 
 A `RankedMutex` carries a rank, and a thread may take it only when its rank is above every rank the thread holds. A Debug build reports a lock taken out of order. The write watch lock is a `RankedMutex` with the highest rank, `LockRank::kLeaf`, and it is not recursive. So while a thread holds it, in a listener or under `LockWriteWatches`, the thread must not:
 
-- Call `AddWriteListener`, `WatchPhysicalWrites`, `LockWriteWatches` or `CopyToPhysical`.
+- Call `AddWriteListener`, `WatchPhysicalWrites`, `WatchPhysicalWritesAllOrNone`, `UnwatchPhysicalWrites`, `LockWriteWatches` or `CopyToPhysical`.
+- Allocate, free or protect memory in a physical view, which takes the lock too.
 - Destroy a listener guard.
 - Take another `RankedMutex`.
 

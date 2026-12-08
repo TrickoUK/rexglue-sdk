@@ -169,18 +169,23 @@ A write watch makes the next write to a physical page call the write listeners. 
 Watches are kept per host page, the size `rex::memory::GetPageSize` returns, and per physical view:
 
 - `WatchPhysicalWrites` watches the host pages that cover the range in each of the three views.
-- In each view, it watches only the pages whose protection there is read write, and sets their host protection to read only.
+- In each view, it watches only the pages the game may write there, by the host protection rule of that view: pages committed read write in the view, and pages the view did not allocate, because a released physical page stays writable through every view unless `runtime.protect_on_release` is set. It sets their host protection to read only.
+- When the host refuses that change, for example `mprotect` once the process reaches `vm.max_map_count` mappings, those pages stay unwatched and `WatchPhysicalWrites` returns false. It also returns false when it skipped a page the game cannot write in some view.
+- `WatchPhysicalWritesAllOrNone` watches the whole range in every view, or undoes what it watched and returns false. It tells the `watcher` it was given of the range through `OnPhysicalWatched`, under the write watch lock, so a listener can count the pages it has watched.
+- `UnwatchPhysicalWrites` unwatches the watched pages of a range in every view and calls the listeners for them as for a write.
+- A watched page that is alone in its run splits the host mapping of each view in up to three, so it may cost up to 6 more mappings in the process (2 in each view). Watching many isolated pages can reach `vm.max_map_count` (65530 by default on many systems), after which the game's own allocations fail.
 - When a host page holds several guest pages, as on macOS arm64, its protection is the combined protection of all the guest pages in it. A host page with any writable guest page is watched, and when its watch fires the page becomes writable again by the same rule.
 
 These writes call the listeners:
 
 - A write through a view address to a watched page faults. The [access violation handler](#access-violation-handler) calls every listener on the writing thread with the physical range of that host page and `exact` false. This covers game code and host writes through `GuestMemory`.
-- After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
-- `CopyToPhysical` writes the bytes, then calls the listeners once for each view that has a watched page in the range. It passes the host pages that cover the range and `exact` true, and unwatches exactly those pages in that view.
-- Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages of that view with `exact` true.
+- After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, unwatches the same physical pages in the other two views, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
+- `CopyToPhysical` writes the bytes, then calls the listeners once with the host pages that cover the range and `exact` true, and unwatches exactly those pages in every view.
+- Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages with `exact` true and unwatches them in every view.
+- Committing pages in any view, with `Alloc`, `AllocFixed` or `AllocRange` of a physical view, does the same. A page watched while it was free or decommitted, or while only another view had allocated it, gets write access from the commit, so its watch ends there.
 - Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
 
-A watch fires once. After it fires, the page stays unwatched in that view until `WatchPhysicalWrites` covers it again. A page watched in two views fires again on a write through the other view.
+A watch fires once. After it fires, the page is unwatched in all three views until `WatchPhysicalWrites` covers it again, so a write through another view does not fire again.
 
 ## Pointers and Byte Order
 

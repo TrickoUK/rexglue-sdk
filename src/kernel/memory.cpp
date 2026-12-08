@@ -145,6 +145,10 @@ void DeferLog(rex::log::Level level, std::format_string<Args...> fmt, Args&&... 
 std::atomic<u32> g_recovered_protect_count{0};
 std::atomic<u32> g_recovered_protect_address{0};
 
+// Test only, but compiled into every build: the unit tests link the same kernel objects as the
+// shipped library, so it cannot be left out by a define. Nothing outside the tests sets it (its
+// header is private to src/kernel and not installed); unset it costs one atomic load per watched
+// run protected.
 std::atomic<WatchProtectHook> g_watch_protect_hook{nullptr};
 
 /** Makes watched host pages read only (the write watch's one protection change that may fail). */
@@ -1916,6 +1920,23 @@ void PhysicalHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, He
   system_page_flags_.resize((system_page_count_ + 63) / 64);
 }
 
+void PhysicalHeap::UnwatchAllocatedLocked(u32 address, u32 size) {
+  // Pages watched while free, decommitted or allocated through another view were watched by the
+  // alias rule (a released physical alias stays writable); the commit just gave them this view's
+  // protection, write access included, with the watch flag still set. The listeners hear of it as
+  // of a write (the memory now holds something new) and the pages are unwatched in every view.
+  const u32 physical = GetPhysicalAddress(address);
+  for (PhysicalHeap* view : memory_->PhysicalViews()) {
+    const u32 offset = view->GetPhysicalAddress(view->heap_base_);
+    if (u64{physical} + size <= offset) {
+      continue;
+    }
+    const u32 first = std::max(physical, offset);
+    view->TriggerCallbacksLocked(view->heap_base_ + (first - offset), size - (first - physical),
+                                 true, true);
+  }
+}
+
 bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
                          u32* out_address) {
   *out_address = 0;
@@ -1928,7 +1949,8 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  auto reconcile_lock = AcquireHostPageReconcileLock();
+  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  std::lock_guard watch_lock(memory_->watch_mutex_);
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
@@ -1951,6 +1973,7 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
     parent_heap_->ReleaseLocked(parent_address, nullptr);
     return false;
   }
+  UnwatchAllocatedLocked(address, size);
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
   *out_address = address;
@@ -1964,7 +1987,8 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  auto reconcile_lock = AcquireHostPageReconcileLock();
+  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  std::lock_guard watch_lock(memory_->watch_mutex_);
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
@@ -2008,6 +2032,7 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
     }
     return false;
   }
+  UnwatchAllocatedLocked(address, size);
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
 
@@ -2023,7 +2048,8 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  auto reconcile_lock = AcquireHostPageReconcileLock();
+  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  std::lock_guard watch_lock(memory_->watch_mutex_);
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
@@ -2048,6 +2074,7 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
     parent_heap_->ReleaseLocked(parent_address, nullptr);
     return false;
   }
+  UnwatchAllocatedLocked(address, size);
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
   *out_address = address;
@@ -2084,7 +2111,8 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
     return false;
   }
 
-  // Invalidate here because Alloc cannot see callbacks enabled in other heaps mapping the memory.
+  // The memory is free for other allocations now: tell the listeners and unwatch it. A watch armed
+  // later while it is free lasts until a view commits it again (UnwatchAllocatedLocked).
   u32 region_size;
   if (QuerySize(base_address, &region_size)) {
     TriggerCallbacksLocked(base_address, region_size, true, true);
@@ -2168,7 +2196,10 @@ rex::memory::PageAccess PhysicalHeap::LockedHostPageGuestAccess(u32 system_page)
  * A page the title cannot write through this view is left alone because access violations must
  * reach the title there. The rule is the host access rule of this view (GetHostPageGuestAccess),
  * not the page table of the view that allocated the page: a view that did not allocate it maps
- * it writable (a released physical alias stays accessible), so it is watched too.
+ * it writable (a released physical alias stays accessible), so it is watched too. A commit in
+ * any view (Alloc, AllocFixed, AllocRange) gives the page write access again, so it ends the
+ * watch: the listeners are called as for a write and the page is unwatched in every view
+ * (UnwatchAllocatedLocked).
  *
  * @param physical_address Start of the physical range.
  * @param length Size of the range in bytes.

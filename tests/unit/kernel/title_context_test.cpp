@@ -486,6 +486,109 @@ REX_TEST_CASE("a watch armed before a read sees a concurrent store through any v
   }
 }
 
+namespace {
+
+constexpr rex::u32 kReserveCommit =
+    rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit;
+constexpr rex::u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+
+/**
+ * After a commit gave a watched page write access: the commit itself called the listener once,
+ * and watching the page again protects it, so a store through any view calls it once more.
+ */
+void CheckCommitEndedWatch(rex::kernel::TitleContext& context,
+                           rex::kernel::GuestAddressSpace& memory, ExactListener& listener,
+                           rex::u32 physical) {
+  CHECK(listener.calls.load() == 1);
+  const std::array<rex::u8*, 3> hosts = ViewHosts(memory, physical);
+  for (size_t v = 0; v < hosts.size(); ++v) {
+    INFO("watched again, store through view " << v);
+    listener.calls = 0;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+    Store(hosts[v] + 0x10, 0xC0DE0000u + static_cast<rex::u32>(v));
+    CHECK(listener.calls.load() == 1);
+  }
+}
+
+}  // namespace
+
+// A released physical page stays writable through the CPU views (the alias rule), so it can be
+// watched while free. Allocating it again commits it with write access in the allocating view,
+// which ends the watch: the listeners hear of it as of a write, and the page is unwatched in
+// every view, not left flagged as watched while writable (a later store unseen, a later watch
+// reported as armed without protecting anything).
+REX_TEST_CASE("a page watched while free stops being watched when it is allocated",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  for (const rex::u32 page_size : {0x1000u, 0x10000u, 0x1000000u}) {
+    for (const int how : {0, 1, 2}) {
+      INFO("guest page size " << page_size << ", allocated again with "
+                              << (how == 0 ? "Alloc" : how == 1 ? "AllocFixed" : "AllocRange"));
+      rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, page_size);
+      rex::u32 address = 0;
+      REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &address));
+      const rex::u32 physical = memory.GetPhysicalAddress(address);
+      REQUIRE(heap->Release(address));
+      listener.calls = 0;
+      REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+      CHECK(listener.calls.load() == 0);
+      rex::u32 again = 0;
+      if (how == 0) {
+        REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &again));
+      } else if (how == 1) {
+        REQUIRE(heap->AllocFixed(address, page_size, page_size, kReserveCommit, kReadWrite));
+        again = address;
+      } else {
+        REQUIRE(heap->AllocRange(address, address + page_size - 1, page_size, page_size,
+                                 kReserveCommit, kReadWrite, false, &again));
+      }
+      REQUIRE(again == address);
+      CheckCommitEndedWatch(context, memory, listener, physical);
+      heap->Release(address);
+    }
+  }
+}
+
+// The same for a page decommitted (which unwatches it), watched while decommitted, and committed
+// again, and for a live page that a second view commits over (AllocFixed through another view).
+REX_TEST_CASE("a commit in any view ends the watch of a page watched while not committed there",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  ExactListener listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  for (const rex::u32 page_size : {0x1000u, 0x10000u}) {
+    INFO("decommitted, guest page size " << page_size);
+    rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, page_size);
+    rex::u32 address = 0;
+    REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &address));
+    const rex::u32 physical = memory.GetPhysicalAddress(address);
+    REQUIRE(heap->Decommit(address, page_size));
+    listener.calls = 0;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+    REQUIRE(heap->AllocFixed(address, page_size, page_size, rex::kernel::kMemoryAllocationCommit,
+                             kReadWrite));
+    CheckCommitEndedWatch(context, memory, listener, physical);
+    heap->Release(address);
+  }
+  {
+    INFO("live in the 64 KB view, committed over through the 4 KB view");
+    ViewPage page(memory, 0x10000);
+    rex::kernel::BaseHeap* small = memory.LookupHeapByType(true, 0x1000);
+    const rex::u32 small_address = 0xE0000000u + page.physical() - 0x1000;
+    listener.calls = 0;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+    REQUIRE(small->AllocFixed(small_address, 0x1000, 0x1000, kReserveCommit, kReadWrite));
+    CheckCommitEndedWatch(context, memory, listener, page.physical());
+    small->Release(small_address);
+  }
+}
+
 REX_TEST_CASE("release store seen by acquire load", "[kernel][title_context]") {
   rex::test::KernelFixture fixture;
   rex::kernel::TitleContext context(fixture.GetRuntime());

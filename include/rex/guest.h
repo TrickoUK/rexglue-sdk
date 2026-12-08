@@ -121,8 +121,12 @@ class IPhysicalWriteWatch {
 
   /**
    * Watches a range, snapped to whole pages, until the next write to it, in each CPU view
-   * (0xA0000000, 0xC0000000, 0xE0000000) the title may write it through. A page the title cannot
-   * write in a view is not watched there, and a later protection change there notifies nobody.
+   * (0xA0000000, 0xC0000000, 0xE0000000) the title may write it through. A write is a CPU store
+   * through one of those views (title or host code), a copy through this interface, or an event
+   * that ends the watch as if it were one: a commit, decommit or release of the page in any view.
+   * Writes that do not fault on the CPU (the GPU, or host code writing physical memory through
+   * another mapping) are not seen. A page the title cannot write in a view is not watched there,
+   * and a later protection change there notifies nobody.
    *
    * @return True when every page of the range is watched in every CPU view that maps it. False
    *         when a page was skipped, or the host refused a protection change (for example at
