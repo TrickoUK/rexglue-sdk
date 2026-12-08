@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -157,6 +158,23 @@ void FunctionDispatcher::RaiseGraphicsInterrupt(u32 source, u32 cpu) {
   thread->SetActiveCPU(cpu);
   u64 args[] = {source, interrupt >> 32};
   ExecuteInterrupt(thread->GetThreadState(), callback, args, rex::CountOf(args));
+}
+
+u64 FunctionDispatcher::RaiseInterrupt(u32 function, std::span<const u64> args, u32 cpu) {
+  KernelThread* thread = KernelThread::GetCallingThread();
+  REX_ASSERT(thread != nullptr);
+  REX_ASSERT(args.size() <= 5);
+  if (cpu == 0xFFFFFFFF) {
+    cpu = 2;
+  }
+  // The PCR holds the processor number (GetActiveCPU reads it for a host thread): an unchanged
+  // number needs no affinity system call (a GPU interrupt thread raises about 100 a frame).
+  if (thread->GetActiveCPU() != cpu) {
+    thread->SetActiveCPU(static_cast<u8>(cpu));
+  }
+  u64 copy[5] = {};
+  std::copy(args.begin(), args.end(), copy);
+  return ExecuteInterrupt(thread->GetThreadState(), function, copy, args.size());
 }
 
 bool FunctionDispatcher::InitializeFunctionTable(u32 code_base, u32 code_size, u32 image_base,

@@ -320,6 +320,8 @@ class TitleState : public ITitleExit,
 
   /** The title context's write watch between AttachSystems and DetachSystems, else null. */
   IPhysicalWriteWatch* GetPhysicalWriteWatch();
+  /** The title context's interrupts between AttachSystems and DetachSystems, else null. */
+  IGuestInterrupts* GetGuestInterrupts();
 
   kernel::IOverlappedDispatcher& GetOverlappedDispatcher();
   kernel::IDPCQueue& GetDPCQueue();

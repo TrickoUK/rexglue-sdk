@@ -85,6 +85,17 @@ class REX_KERNEL_API FunctionDispatcher : public IFunctionRegistrar {
   void RaiseGraphicsInterrupt(u32 source, u32 cpu);
 
   /**
+   * Runs a guest function as an interrupt on the calling thread (ExecuteInterrupt) with the
+   * thread's processor number set to `cpu`. The host affinity changes only when the processor
+   * number does (RaiseGraphicsInterrupt changes it every time).
+   *
+   * @param args The call arguments, at most 5.
+   * @param cpu The guest CPU, 0 to 5, or 0xFFFFFFFF for CPU 2.
+   * @return The value in r3 when the call returns, or 0xDEADBABE when no function is set there.
+   */
+  u64 RaiseInterrupt(u32 function, std::span<const u64> args, u32 cpu);
+
+  /**
    * Runs recompiled code like a trap frame APC delivery, then restores the register state.
    *
    * @return The value in r3 when the call returns, or 0xDEADBABE when it could not run.

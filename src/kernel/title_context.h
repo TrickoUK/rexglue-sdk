@@ -52,6 +52,8 @@ class TitleContext final : public IPhysicalMemory,
   void UnwatchPhysicalWrites(PhysicalRange range) override;
   [[nodiscard]] ScopeGuard LockWriteWatches() override;
   [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
+  [[nodiscard]] Result<void> RaiseInterrupt(u32 function, std::span<const u64> args,
+                                            u32 cpu) override;
   [[nodiscard]] Result<ScopeGuard> StartHostThread(
       std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
   std::vector<Achievement> GetAchievements() override;

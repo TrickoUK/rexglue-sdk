@@ -183,6 +183,28 @@ class IGuestInterrupts {
   [[nodiscard]] virtual Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) = 0;
 
   /**
+   * Calls a title function as an interrupt on the calling thread, as RaiseGraphicsInterrupt calls
+   * the title's graphics interrupt callback: one interrupt at a time, at DPC level with no TLS,
+   * with the thread's processor number set to `cpu`, its registers, IRQL and TLS restored and the
+   * queued DPCs run afterwards. For a host that serves the GPU itself and raises the interrupts a
+   * command buffer requests (the callbacks D3D's InsertCallback writes). Nothing runs once the
+   * title is terminating.
+   *
+   * @param function The guest address of the function.
+   * @param args Its arguments (r3 up), at most 5.
+   * @param cpu The target guest CPU, 0 to 5, or 0xFFFFFFFF for CPU 2.
+   * @return Ok, or an error when the calling thread did not come from StartHostThread, the
+   *         arguments or CPU are out of range, the function is 0, or the host does not support it.
+   */
+  [[nodiscard]] virtual Result<void> RaiseInterrupt(u32 function, std::span<const u64> args,
+                                                    u32 cpu) {
+    (void)function;
+    (void)args;
+    (void)cpu;
+    return Err(ErrorCategory::kRuntime, "this host cannot raise title interrupts");
+  }
+
+  /**
    * Starts a host thread that may call into the title, such as RaiseGraphicsInterrupt.
    *
    * @param fn The thread body, which returns when the stop token is requested.

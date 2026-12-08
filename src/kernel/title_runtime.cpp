@@ -133,6 +133,10 @@ IPhysicalWriteWatch* TitleRuntime::GetPhysicalWriteWatch() {
   return state_->GetPhysicalWriteWatch();
 }
 
+IGuestInterrupts* TitleRuntime::GetGuestInterrupts() {
+  return state_->GetGuestInterrupts();
+}
+
 kernel::IObjectTable& TitleRuntime::GetObjectTable() {
   return state_->GetObjectTable();
 }

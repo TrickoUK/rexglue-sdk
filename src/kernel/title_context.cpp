@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -217,6 +218,27 @@ Result<void> TitleContext::RaiseGraphicsInterrupt(u32 source, u32 cpu) {
     return {};
   }
   StateOf(runtime_).GetFunctionDispatcher()->RaiseGraphicsInterrupt(source, cpu);
+  return {};
+}
+
+Result<void> TitleContext::RaiseInterrupt(u32 function, std::span<const u64> args, u32 cpu) {
+  if (!t_host_thread) {
+    return Err(ErrorCategory::kRuntime, "the calling thread did not come from StartHostThread");
+  }
+  if (function == 0) {
+    return Err(ErrorCategory::kRuntime, "no interrupt function");
+  }
+  if (args.size() > 5) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("{} interrupt arguments, at most 5", args.size()));
+  }
+  if (cpu >= 6 && cpu != 0xFFFFFFFF) {
+    return Err(ErrorCategory::kRuntime, std::format("guest CPU {} out of range", cpu));
+  }
+  if (StateOf(runtime_).IsTerminatingTitle()) {
+    return {};
+  }
+  StateOf(runtime_).GetFunctionDispatcher()->RaiseInterrupt(function, args, cpu);
   return {};
 }
 

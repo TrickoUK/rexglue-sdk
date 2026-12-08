@@ -27,6 +27,7 @@
 struct PPCFuncMapping;
 
 namespace rex {
+class IGuestInterrupts;
 class IPhysicalWriteWatch;
 namespace filesystem {
 class IFileSystem;
@@ -198,6 +199,17 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    *         or null outside that time.
    */
   IPhysicalWriteWatch* GetPhysicalWriteWatch();
+
+  /**
+   * Returns the title's interrupt interface (rex/guest.h): host threads that may call into the
+   * title, and the interrupts they raise. It is the one the graphics driver gets at attach, for a
+   * host component that serves graphics itself (a native renderer raising GPU callbacks).
+   *
+   * @return The interface, valid from Launch until Unload frees the title's systems (still valid
+   *         in OnGuestThreadsStopped callbacks, where the host threads it started must be
+   *         stopped), or null outside that time.
+   */
+  IGuestInterrupts* GetGuestInterrupts();
 
   kernel::IObjectTable& GetObjectTable();
 

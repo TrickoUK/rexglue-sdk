@@ -24,6 +24,9 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/kernel/heap.h>
+#include <rex/kernel/function_dispatcher.h>
+#include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/types/thread.h>
 #include <rex/title.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -756,6 +759,99 @@ REX_TEST_CASE("interrupt refused on a foreign thread", "[kernel][title_context]"
     std::this_thread::sleep_for(1ms);
   }
   CHECK(host_result.load() == 1);
+}
+
+namespace {
+
+/** What an interrupt function saw (RaiseInterrupt test). */
+struct InterruptSeen {
+  std::atomic<int> runs{0};
+  rex::u64 r3 = 0, r4 = 0;
+  rex::u32 tls = 0xFFFFFFFF;
+  rex::u8 irql = 0xFF, cpu = 0xFF;
+};
+InterruptSeen g_interrupt_seen;
+rex::kernel::GuestAddressSpace* g_interrupt_space = nullptr;
+
+void RecordInterrupt(PPCContext& ctx, rex::u8*) {
+  const auto* pcr = g_interrupt_space->TranslateVirtual<const rex::kernel::X_KPCR*>(ctx.r13.u32);
+  g_interrupt_seen.r3 = ctx.r3.u64;
+  g_interrupt_seen.r4 = ctx.r4.u64;
+  g_interrupt_seen.tls = pcr->tls_ptr;
+  g_interrupt_seen.irql = pcr->current_irql;
+  g_interrupt_seen.cpu = pcr->prcb_data.current_cpu;
+  ctx.r3.u64 = 0;
+  ++g_interrupt_seen.runs;
+}
+
+}  // namespace
+
+// A host that serves the GPU itself raises the callbacks a command buffer requests as interrupts
+// (rexrender's GPU interrupt thread): the function gets its arguments, runs at DPC level with no
+// TLS on the target CPU, and the thread's IRQL and TLS come back afterwards; the CPU stays set.
+REX_TEST_CASE("a title function raised as an interrupt from a host thread",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  g_interrupt_space = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  g_interrupt_seen.runs = 0;
+  const rex::u32 function =
+      StateOf(fixture.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&RecordInterrupt, 0);
+  REQUIRE(function != 0);
+  const std::array<rex::u64, 2> args = {0x1234, 0x5678};
+
+  // Refused on a thread StartHostThread did not start, and nothing runs.
+  CHECK_FALSE(context.RaiseInterrupt(function, args, 1).has_value());
+  CHECK(g_interrupt_seen.runs.load() == 0);
+
+  struct After {
+    bool ok = false, bad_args = false, bad_cpu = false, no_function = false;
+    rex::u32 tls = 0;
+    rex::u8 irql = 0xFF, cpu = 0xFF;
+    rex::u32 tls_before = 0;
+    rex::u8 irql_before = 0xFF;
+    rex::u8 cpu_second = 0xFF;
+  };
+  After after;
+  std::atomic<bool> done{false};
+  auto thread = context.StartHostThread("interrupt test", [&](const std::stop_token&) {
+    rex::kernel::KernelThread* self = rex::kernel::KernelThread::GetCallingThread();
+    auto* pcr = g_interrupt_space->TranslateVirtual<rex::kernel::X_KPCR*>(self->GetPCRPtr());
+    after.tls_before = pcr->tls_ptr;
+    after.irql_before = pcr->current_irql;
+    after.ok = context.RaiseInterrupt(function, args, 1).has_value();
+    after.tls = pcr->tls_ptr;
+    after.irql = pcr->current_irql;
+    after.cpu = pcr->prcb_data.current_cpu;
+    const std::array<rex::u64, 6> six{};
+    after.bad_args = !context.RaiseInterrupt(function, six, 1).has_value();
+    after.bad_cpu = !context.RaiseInterrupt(function, args, 6).has_value();
+    after.no_function = !context.RaiseInterrupt(0, args, 1).has_value();
+    // 0xFFFFFFFF is CPU 2, as for RaiseGraphicsInterrupt.
+    if (context.RaiseInterrupt(function, args, 0xFFFFFFFF).has_value()) {
+      after.cpu_second = g_interrupt_seen.cpu;
+    }
+    done = true;
+  });
+  REQUIRE(thread.has_value());
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  REQUIRE(done.load());
+  CHECK(after.ok);
+  CHECK(g_interrupt_seen.runs.load() == 2);  // The refused calls ran nothing.
+  CHECK(g_interrupt_seen.r3 == 0x1234);
+  CHECK(g_interrupt_seen.r4 == 0x5678);
+  CHECK(g_interrupt_seen.tls == 0);
+  CHECK(g_interrupt_seen.irql == rex::kernel::kIRQLDPC);
+  CHECK(after.cpu_second == 2);
+  CHECK(after.tls == after.tls_before);
+  CHECK(after.irql == after.irql_before);
+  CHECK(after.cpu == 1);
+  CHECK(after.bad_args);
+  CHECK(after.bad_cpu);
+  CHECK(after.no_function);
 }
 
 REX_TEST_CASE("handles released before detach returns", "[kernel][title_context]") {

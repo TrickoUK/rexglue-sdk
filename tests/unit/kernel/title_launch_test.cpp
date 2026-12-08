@@ -196,6 +196,46 @@ REX_TEST_CASE_METHOD(Fixture, "the physical write watch is served from launch un
   CHECK(app.Finish() == 0);
 }
 
+// A host that serves the GPU itself raises GPU callbacks from its own host thread: the interrupt
+// interface exists from Launch, a host thread started through it and stopped when the guest
+// threads have stopped lets Unload finish (the context waits for its threads), and it is gone
+// after Unload.
+REX_TEST_CASE_METHOD(Fixture, "the guest interrupts are served from launch until unload",
+                     "[kernel][title]") {
+  LaunchApp app;
+  app.body = [](LaunchApp&) {
+    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    CHECK(title.GetGuestInterrupts() == nullptr);
+    REQUIRE(title.Load());
+    CHECK(title.GetGuestInterrupts() == nullptr);
+    std::optional<rex::ScopeGuard> thread;
+    rex::IGuestInterrupts* at_stop = nullptr;
+    rex::ScopeGuard stopped = title.OnGuestThreadsStopped([&] {
+      at_stop = title.GetGuestInterrupts();
+      thread.reset();
+    });
+    REQUIRE(title.Launch());
+    rex::IGuestInterrupts* interrupts = title.GetGuestInterrupts();
+    REQUIRE(interrupts != nullptr);
+    std::atomic<bool> running{false};
+    auto started = interrupts->StartHostThread("launch test", [&](std::stop_token stop) {
+      running = true;
+      while (!stop.stop_requested()) {
+        std::this_thread::sleep_for(1ms);
+      }
+    });
+    REQUIRE(started.has_value());
+    thread.emplace(std::move(*started));
+    REQUIRE(WaitFor([&] { return running.load(); }));
+    UnloadWithin(title, 5s);
+    CHECK(at_stop == interrupts);
+    CHECK_FALSE(thread.has_value());
+    CHECK(title.GetGuestInterrupts() == nullptr);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "a language of 0 follows the host at launch", "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {

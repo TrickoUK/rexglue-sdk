@@ -594,6 +594,10 @@ IPhysicalWriteWatch* TitleState::GetPhysicalWriteWatch() {
   return title_context_.get();
 }
 
+IGuestInterrupts* TitleState::GetGuestInterrupts() {
+  return title_context_.get();
+}
+
 IOverlappedDispatcher& TitleState::GetOverlappedDispatcher() {
   return *dispatcher_;
 }
