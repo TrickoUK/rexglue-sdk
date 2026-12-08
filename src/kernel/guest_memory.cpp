@@ -169,6 +169,19 @@ kernel::MemoryView GuestMemory::GetView() const {
   return kernel::MemoryView(*state_->memory);
 }
 
+GuestMemory::PhysicalMemoryFile GuestMemory::GetPhysicalMemoryFile() const {
+  PhysicalMemoryFile file;
+#if !REX_PLATFORM_WIN32
+  const rex::memory::FileMappingHandle fd = state_->memory->GetSealedMappingFile();
+  if (fd != rex::memory::kFileMappingHandleInvalid) {
+    file.fd = fd;
+    file.offset = GuestAddressSpace::kPhysicalFileOffset;
+    file.size = 0x20000000;
+  }
+#endif
+  return file;
+}
+
 Result<u32> GuestMemory::HostToGuest(const void* host) const {
   const u8* membase = state_->memory->GetVirtualMembase();
   const auto base = reinterpret_cast<std::uintptr_t>(membase);

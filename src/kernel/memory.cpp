@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -274,6 +275,7 @@ GuestAddressSpace::~GuestAddressSpace() {
     rex::memory::CloseFileMappingHandle(mapping_, file_name_);
     mapping_base_ = nullptr;
     mapping_ = rex::memory::kFileMappingHandleInvalid;
+    mapping_sealed_ = false;
   }
 
   virtual_membase_ = nullptr;
@@ -298,8 +300,17 @@ bool GuestAddressSpace::Initialize() {
   const size_t mapping_size =
       rex::RoundUpNonZero(static_cast<size_t>(0x120000000ull) + system_allocation_granularity_,
                           static_cast<size_t>(system_allocation_granularity_));
-  mapping_ = rex::memory::CreateFileMappingHandle(file_name_, mapping_size,
-                                                  rex::memory::PageAccess::kReadWrite, false);
+  // Linux: a sealable memfd, whose physical range a native renderer can import into the GPU
+  // (GetMappingFile; /dev/udmabuf). REX_GUEST_MEMORY_MEMFD=0, or a failure: shm_open as before.
+  mapping_sealed_ = false;
+  if (const char* memfd = std::getenv("REX_GUEST_MEMORY_MEMFD"); !(memfd && memfd[0] == '0')) {
+    mapping_ = rex::memory::CreateSealedFileMappingHandle(file_name_.string(), mapping_size);
+    mapping_sealed_ = mapping_ != rex::memory::kFileMappingHandleInvalid;
+  }
+  if (!mapping_sealed_) {
+    mapping_ = rex::memory::CreateFileMappingHandle(file_name_, mapping_size,
+                                                    rex::memory::PageAccess::kReadWrite, false);
+  }
   if (mapping_ == rex::memory::kFileMappingHandleInvalid) {
     REXSYS_ERROR("Unable to reserve the 4gb guest address space.");
     REX_ASSERT_ALWAYS();

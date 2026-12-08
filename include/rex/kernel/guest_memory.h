@@ -142,6 +142,23 @@ class REX_KERNEL_API GuestMemory {
    */
   [[nodiscard]] kernel::MemoryView GetView() const;
 
+  /** Guest physical memory as a range of a file a GPU can import (GetPhysicalMemoryFile). */
+  struct PhysicalMemoryFile {
+    int fd = -1;      ///< A sealed memfd (F_SEAL_SHRINK), owned by guest memory; -1 = none.
+    u64 offset = 0;   ///< File offset of physical address 0.
+    u64 size = 0;     ///< Bytes of physical memory (0x20000000).
+  };
+
+  /**
+   * The guest memory file and its physical range, for a native renderer that wraps the range in
+   * a dma-buf (/dev/udmabuf) and lets the GPU write guest memory directly (resolve readbacks).
+   * fd is -1 when guest memory is not a sealed memfd (other platforms, REX_GUEST_MEMORY_MEMFD=0,
+   * memfd_create failed). The fd stays owned by guest memory and valid until
+   * TitleRuntime::Unload; a dma-buf made from it pins the range's pages, so the SDK never punches
+   * holes in the file.
+   */
+  [[nodiscard]] PhysicalMemoryFile GetPhysicalMemoryFile() const;
+
   /**
    * Translates a host pointer inside guest memory to its guest address.
    *

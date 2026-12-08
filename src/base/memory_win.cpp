@@ -196,6 +196,10 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
   return h;
 }
 
+FileMappingHandle CreateSealedFileMappingHandle(std::string_view, size_t) {
+  return kFileMappingHandleInvalid;  // No dma-buf import on Windows.
+}
+
 std::filesystem::path CreateFileMappingName(std::string_view prefix) {
   std::random_device random;
   return std::format("{}{}_{:08x}{:08x}", prefix, GetCurrentProcessId(), random(), random());

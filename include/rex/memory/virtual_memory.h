@@ -161,6 +161,18 @@ constexpr FileMappingHandle kFileMappingHandleInvalid = -1;
 REX_API FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, size_t length,
                                                   PageAccess access, bool commit);
 
+/**
+ * Creates an unnamed shared memory object sealed against shrinking (Linux: memfd_create with
+ * MFD_ALLOW_SEALING, then F_SEAL_SHRINK), so a range of it can be wrapped in a dma-buf
+ * (/dev/udmabuf) and imported by a GPU. Views map it as they map CreateFileMappingHandle's
+ * objects, and CloseFileMappingHandle closes it.
+ *
+ * @param name A label for /proc (no file is created).
+ * @return Handle to the object, or kFileMappingHandleInvalid on failure and on other platforms
+ *         (callers then use CreateFileMappingHandle).
+ */
+REX_API FileMappingHandle CreateSealedFileMappingHandle(std::string_view name, size_t length);
+
 /** Builds a unique name from the prefix, process ID, underscore and random hex. */
 REX_API std::filesystem::path CreateFileMappingName(std::string_view prefix);
 

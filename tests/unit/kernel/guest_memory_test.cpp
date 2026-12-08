@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -225,3 +226,88 @@ REX_TEST_CASE("GuestMemory allocates physical memory in 64K pages and frees it",
   CHECK(raw->GetTitlePages() == before);
   CHECK_FALSE(memory.GetReadOnlySpan(*address, 4).has_value());
 }
+
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID && __has_include(<linux/udmabuf.h>)
+#include <fcntl.h>
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+// A native renderer lets the GPU write resolve results straight into guest memory: it wraps the
+// physical range of the guest memory file in a dma-buf (/dev/udmabuf) and imports that. Needs a
+// sealed memfd (an shm_open file cannot be sealed, and udmabuf wants F_SEAL_SHRINK) whose
+// physical range the views alias. Fails with REX_GUEST_MEMORY_MEMFD=0 (shm_open, as before).
+REX_TEST_CASE("GuestMemory exposes physical memory as a sealed memfd a udmabuf can wrap",
+              "[kernel][guest_memory]") {
+  KernelFixture fixture;
+  rex::kernel::GuestMemory& memory = fixture.GetRuntime().GetGuestMemory();
+  const rex::kernel::GuestMemory::PhysicalMemoryFile file = memory.GetPhysicalMemoryFile();
+  REQUIRE(file.fd >= 0);
+  CHECK(file.offset == 0x100000000ull);
+  CHECK(file.size == 0x20000000ull);
+  const int seals = fcntl(file.fd, F_GET_SEALS);
+  CHECK(seals >= 0);
+  CHECK((seals & F_SEAL_SHRINK) != 0);
+  CHECK((seals & F_SEAL_WRITE) == 0);  // udmabuf refuses write-sealed files.
+
+  auto address = memory.Allocate(0x10000, 0x10000, rex::kernel::GuestProtect::kReadWrite,
+                                 rex::kernel::GuestHeap::kPhysical);
+  REQUIRE(address.has_value());
+  const u32 physical = *address & 0x1FFFFFFF;
+  // A guest store lands in the file at offset + physical address.
+  REQUIRE(memory.Store<be_u32>(*address + 8, be_u32(0x11223344)).has_value());
+  u8 bytes[4] = {};
+  REQUIRE(pread(file.fd, bytes, 4, static_cast<off_t>(file.offset + physical + 8)) == 4);
+  CHECK(bytes[0] == 0x11);
+  CHECK(bytes[3] == 0x44);
+
+  const int udmabuf = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+  if (udmabuf < 0) {
+    WARN("/dev/udmabuf cannot be opened (errno " << errno
+                                                 << "): the dma-buf part is not checked");
+  } else {
+    udmabuf_create create{};
+    create.memfd = static_cast<u32>(file.fd);
+    create.flags = UDMABUF_FLAGS_CLOEXEC;
+    create.offset = file.offset + physical;
+    create.size = 0x10000;
+    const int dmabuf = ioctl(udmabuf, UDMABUF_CREATE, &create);
+    close(udmabuf);
+    REQUIRE(dmabuf >= 0);
+    // The dma-buf is the same pages: what the guest wrote is there, and a write through it
+    // (the GPU's, in the renderer) is what the guest reads.
+    auto* view = static_cast<u8*>(
+        mmap(nullptr, 0x10000, PROT_READ | PROT_WRITE, MAP_SHARED, dmabuf, 0));
+    REQUIRE(view != MAP_FAILED);
+    CHECK(view[8] == 0x11);
+    CHECK(view[11] == 0x44);
+    view[0x100] = 0xA5;
+    auto loaded = memory.Load<u8>(*address + 0x100);
+    REQUIRE(loaded.has_value());
+    CHECK(*loaded == 0xA5);
+    munmap(view, 0x10000);
+    close(dmabuf);
+  }
+  CHECK(memory.Free(*address).has_value());
+}
+
+REX_TEST_CASE("REX_GUEST_MEMORY_MEMFD=0 keeps the shm_open guest memory file",
+              "[kernel][guest_memory]") {
+  const char* old = std::getenv("REX_GUEST_MEMORY_MEMFD");
+  const std::string saved = old ? old : "";
+  setenv("REX_GUEST_MEMORY_MEMFD", "0", 1);
+  {
+    KernelFixture fixture;
+    CHECK(fixture.GetRuntime().GetGuestMemory().GetPhysicalMemoryFile().fd == -1);
+    auto address = fixture.GetRuntime().GetGuestMemory().Allocate(
+        0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    CHECK(address.has_value());  // Guest memory works as before.
+  }
+  if (old) {
+    setenv("REX_GUEST_MEMORY_MEMFD", saved.c_str(), 1);
+  } else {
+    unsetenv("REX_GUEST_MEMORY_MEMFD");
+  }
+}
+#endif

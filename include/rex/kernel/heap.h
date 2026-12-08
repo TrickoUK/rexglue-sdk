@@ -711,6 +711,19 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
 
   u8* GetPhysicalMembase() const { return physical_membase_; }
 
+  /**
+   * The guest memory file when it is a sealed memfd (Linux, REX_GUEST_MEMORY_MEMFD not 0), else
+   * kFileMappingHandleInvalid. Physical memory is its range [kPhysicalFileOffset,
+   * kPhysicalFileOffset + 0x20000000). A native renderer may wrap that range in a dma-buf
+   * (/dev/udmabuf) for the GPU: the range is then pinned, so never punch holes in the file
+   * (decommit uses MADV_DONTNEED, which keeps shared file pages). Valid until destruction.
+   */
+  [[nodiscard]] rex::memory::FileMappingHandle GetSealedMappingFile() const {
+    return mapping_sealed_ ? mapping_ : rex::memory::kFileMappingHandleInvalid;
+  }
+  /** File offset of guest physical address 0 in the guest memory file (the physical views'). */
+  static constexpr u64 kPhysicalFileOffset = 0x100000000ull;
+
   /** Translates a guest physical address to a host pointer. The contents are big endian. */
   template <typename T = u8*>
   T TranslatePhysical(u32 guest_address) const {
@@ -932,6 +945,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   mutable std::mutex function_tables_mutex_;
 
   rex::memory::FileMappingHandle mapping_ = rex::memory::kFileMappingHandleInvalid;
+  bool mapping_sealed_ = false;  ///< mapping_ is a sealed memfd (GetSealedMappingFile).
   u8* mapping_base_ = nullptr;
   union {
     struct {

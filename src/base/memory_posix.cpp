@@ -390,6 +390,27 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
 #endif
 }
 
+FileMappingHandle CreateSealedFileMappingHandle([[maybe_unused]] std::string_view name,
+                                                [[maybe_unused]] size_t length) {
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+  // memfd_create: an unnamed shmem file like shm_open's, but one that accepts seals. A native
+  // renderer wraps a range of it in a dma-buf (/dev/udmabuf, which wants F_SEAL_SHRINK and no
+  // F_SEAL_WRITE) and lets the GPU write guest memory through it.
+  const std::string label(name.substr(0, 200));
+  const int fd = memfd_create(label.c_str(), MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  if (fd < 0) {
+    return kFileMappingHandleInvalid;
+  }
+  if (ftruncate(fd, static_cast<off_t>(length)) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
+    close(fd);
+    return kFileMappingHandleInvalid;
+  }
+  return fd;
+#else
+  return kFileMappingHandleInvalid;
+#endif
+}
+
 std::filesystem::path CreateFileMappingName(std::string_view prefix) {
   std::random_device random;
   return std::format("{}{}_{:08x}{:08x}", prefix, static_cast<int>(getpid()), random(), random());
