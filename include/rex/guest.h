@@ -34,7 +34,13 @@ class IPhysicalWriteListener {
 
   /**
    * Called once per watched range that overlaps a write, on the writing thread under the write
-   * watch lock. The watch fires once.
+   * watch lock. The watch fires once. A "write" is also a commit, decommit or release of a watched
+   * page in any CPU view (called on the thread doing it, before a commit makes the page writable),
+   * and UnwatchPhysicalWrites; the memory may then hold new bytes, so a copy of it is stale.
+   *
+   * Locks: the write watch lock is held, no heap lock is. The listener may take its own locks,
+   * and another thread may hold those while it queries guest memory; it must not call the write
+   * watch, nor allocate, free or protect memory in a physical view (each takes the watch lock).
    *
    * @param range The written range, in whole pages.
    * @param exact True when only this exact range is unwatched.

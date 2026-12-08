@@ -16,7 +16,9 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <initializer_list>
+#include <memory>
 #include <thread>
 
 #include <rex/kernel/title_runtime.h>
@@ -586,6 +588,121 @@ REX_TEST_CASE("a commit in any view ends the watch of a page watched while not c
     REQUIRE(small->AllocFixed(small_address, 0x1000, 0x1000, kReserveCommit, kReadWrite));
     CheckCommitEndedWatch(context, memory, listener, page.physical());
     small->Release(small_address);
+  }
+}
+
+// A commit calls the listeners of the watched pages it commits before it makes them writable, and
+// with no heap lock held, as a fault, a release or a decommit does: a listener may take its own
+// lock while another thread holds that lock and queries a heap (that deadlocked when the commit
+// called the listeners under the heap lock). The listener checks both: the page is not committed
+// yet in the allocating view, and a query of that heap from another thread does not block.
+REX_TEST_CASE("a commit calls the listeners before the page is writable, with no heap lock held",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  struct Probing final : rex::IPhysicalWriteListener {
+    rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool) override {
+      ++calls;
+      if (heap == nullptr) {
+        return range;
+      }
+      rex::u32 protect = 0;
+      rex::u32 state = 0;
+      committed = heap->QueryProtect(address, &protect, &state) &&
+                  (state & rex::kernel::kMemoryAllocationCommit) != 0;
+      auto queried = std::make_shared<std::promise<void>>();
+      std::future<void> done = queried->get_future();
+      query = std::thread([this, queried] {
+        rex::u32 size = 0;
+        (void)heap->QuerySize(other, &size);
+        queried->set_value();
+      });
+      heap_locked = done.wait_for(1s) != std::future_status::ready;
+      heap = nullptr;  // Once per commit.
+      return range;
+    }
+    /** Arms the probe for the next listener call: `address` in `heap`, querying `other`. */
+    void Arm(rex::kernel::BaseHeap* h, rex::u32 a, rex::u32 o) {
+      heap = h;
+      address = a;
+      other = o;
+      calls = 0;
+      committed = true;
+      heap_locked = true;
+    }
+    /** After the commit returned (the query thread may wait for it). */
+    void Finish() {
+      if (query.joinable()) {
+        query.join();
+      }
+    }
+    rex::kernel::BaseHeap* heap = nullptr;
+    rex::u32 address = 0;
+    rex::u32 other = 0;
+    int calls = 0;
+    bool committed = true;
+    bool heap_locked = true;
+    std::thread query;
+  } listener;
+  rex::ScopeGuard handle = context.AddWriteListener(listener);
+  const auto check = [&] {
+    listener.Finish();
+    CHECK(listener.calls == 1);
+    CHECK_FALSE(listener.committed);
+    CHECK_FALSE(listener.heap_locked);
+  };
+  for (const rex::u32 page_size : {0x1000u, 0x10000u}) {
+    rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, page_size);
+    rex::u32 other = 0;
+    REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &other));
+    for (const int how : {0, 1, 2, 3}) {
+      INFO("guest page size " << page_size << ", "
+                              << (how == 0   ? "Alloc"
+                                  : how == 1 ? "AllocFixed"
+                                  : how == 2 ? "AllocRange"
+                                             : "decommitted, then AllocFixed commits"));
+      rex::u32 address = 0;
+      REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &address));
+      const rex::u32 physical = memory.GetPhysicalAddress(address);
+      if (how == 3) {
+        REQUIRE(heap->Decommit(address, page_size));
+      } else {
+        REQUIRE(heap->Release(address));
+      }
+      REQUIRE(context.WatchPhysicalWritesAllOrNone({physical, 0x1000}, nullptr));
+      listener.Arm(heap, address, other);
+      rex::u32 again = address;
+      if (how == 0) {
+        REQUIRE(heap->Alloc(page_size, page_size, kReserveCommit, kReadWrite, false, &again));
+      } else if (how == 1) {
+        REQUIRE(heap->AllocFixed(address, page_size, page_size, kReserveCommit, kReadWrite));
+      } else if (how == 2) {
+        REQUIRE(heap->AllocRange(address, address + page_size - 1, page_size, page_size,
+                                 kReserveCommit, kReadWrite, false, &again));
+      } else {
+        REQUIRE(heap->AllocFixed(address, page_size, page_size,
+                                 rex::kernel::kMemoryAllocationCommit, kReadWrite));
+      }
+      REQUIRE(again == address);
+      check();
+      heap->Release(address);
+    }
+    heap->Release(other);
+  }
+  {
+    INFO("live in the 64 KB view, committed over through the 4 KB view");
+    ViewPage page(memory, 0x10000);
+    rex::kernel::BaseHeap* small = memory.LookupHeapByType(true, 0x1000);
+    rex::u32 other = 0;
+    REQUIRE(small->Alloc(0x1000, 0x1000, kReserveCommit, kReadWrite, false, &other));
+    const rex::u32 small_address = 0xE0000000u + page.physical() - 0x1000;
+    REQUIRE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+    listener.Arm(small, small_address, other);
+    REQUIRE(small->AllocFixed(small_address, 0x1000, 0x1000, kReserveCommit, kReadWrite));
+    check();
+    small->Release(small_address);
+    small->Release(other);
   }
 }
 

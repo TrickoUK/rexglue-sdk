@@ -1922,9 +1922,11 @@ void PhysicalHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, He
 
 void PhysicalHeap::UnwatchAllocatedLocked(u32 address, u32 size) {
   // Pages watched while free, decommitted or allocated through another view were watched by the
-  // alias rule (a released physical alias stays writable); the commit just gave them this view's
-  // protection, write access included, with the watch flag still set. The listeners hear of it as
-  // of a write (the memory now holds something new) and the pages are unwatched in every view.
+  // alias rule (a released physical alias stays writable); the commit about to pin them gives
+  // them this view's protection, write access included. The listeners hear of it as of a write
+  // (the memory will hold something new) and the pages are unwatched in every view, before the pin
+  // makes them writable, and with the watch lock alone held: listeners may take their own locks
+  // and a thread holding those may ask a heap something, as for a fault, a release or a decommit.
   const u32 physical = GetPhysicalAddress(address);
   for (PhysicalHeap* view : memory_->PhysicalViews()) {
     const u32 offset = view->GetPhysicalAddress(view->heap_base_);
@@ -1949,31 +1951,38 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  // The watch lock first (as everywhere), held throughout: the pages may be watched, and are
+  // unwatched between the parent allocation and the pin, with no heap lock held. No arm can come
+  // in between (it takes the watch lock), and the parent pages are taken.
   std::lock_guard watch_lock(memory_->watch_mutex_);
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   u32 parent_heap_start = GetPhysicalAddress(heap_base_);
   u32 parent_heap_end = GetPhysicalAddress(heap_base_ + (heap_size_ - 1));
   u32 parent_address;
-  if (!parent_heap_->AllocRangeLocked(parent_heap_start, parent_heap_end, size, alignment,
-                                      allocation_type, protect, top_down, &parent_address)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::Alloc unable to alloc physical memory in parent heap");
-    return false;
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    if (!parent_heap_->AllocRangeLocked(parent_heap_start, parent_heap_end, size, alignment,
+                                        allocation_type, protect, top_down, &parent_address)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::Alloc unable to alloc physical memory in parent heap");
+      return false;
+    }
   }
 
   u32 address = heap_base_ + parent_address - parent_heap_start;
-  if (!BaseHeap::AllocFixedLocked(
-          address, size, alignment,
-          allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
-    parent_heap_->ReleaseLocked(parent_address, nullptr);
-    return false;
-  }
   UnwatchAllocatedLocked(address, size);
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    if (!BaseHeap::AllocFixedLocked(
+            address, size, alignment,
+            allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
+      parent_heap_->ReleaseLocked(parent_address, nullptr);
+      return false;
+    }
+  }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
   *out_address = address;
@@ -1987,52 +1996,61 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  // The watch lock first (as everywhere), held throughout: the pages may be watched, and are
+  // unwatched between the parent allocation and the pin, with no heap lock held. No arm can come
+  // in between (it takes the watch lock), and the parent pages are taken.
   std::lock_guard watch_lock(memory_->watch_mutex_);
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   u32 parent_base_address = GetPhysicalAddress(base_address);
-  std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
-  const u32 parent_size =
-      parent_base_address % alignment == 0 ? rex::RoundUpPow2(size, alignment) : size;
-  const u32 parent_first =
-      (parent_base_address - parent_heap_->heap_base_) >> parent_heap_->page_size_shift_;
-  const u32 parent_count = parent_size >> parent_heap_->page_size_shift_;
-  const bool parent_in_range = parent_first + parent_count <= parent_heap_->page_table_.size();
-  const auto parent_pages =
-      parent_in_range ? std::span(parent_heap_->page_table_).subspan(parent_first, parent_count)
-                      : std::span<PageEntry>();
-  const bool parent_was_free =
-      parent_in_range && std::ranges::all_of(parent_pages, [](const PageEntry& page_entry) {
-        return page_entry.state == 0;
-      });
-  if (parent_in_range && !parent_was_free &&
-      std::ranges::any_of(parent_pages,
-                          [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
-    DeferLog(rex::log::Level::kError, "PhysicalHeap::AllocFixed range at {:08X} is partly in use",
-             base_address);
-    return false;
-  }
-  if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, allocation_type,
-                                      protect)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::AllocFixed unable to alloc physical memory in parent heap");
-    return false;
+  bool parent_was_free;
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
+    const u32 parent_size =
+        parent_base_address % alignment == 0 ? rex::RoundUpPow2(size, alignment) : size;
+    const u32 parent_first =
+        (parent_base_address - parent_heap_->heap_base_) >> parent_heap_->page_size_shift_;
+    const u32 parent_count = parent_size >> parent_heap_->page_size_shift_;
+    const bool parent_in_range = parent_first + parent_count <= parent_heap_->page_table_.size();
+    const auto parent_pages =
+        parent_in_range ? std::span(parent_heap_->page_table_).subspan(parent_first, parent_count)
+                        : std::span<PageEntry>();
+    parent_was_free =
+        parent_in_range && std::ranges::all_of(parent_pages, [](const PageEntry& page_entry) {
+          return page_entry.state == 0;
+        });
+    if (parent_in_range && !parent_was_free &&
+        std::ranges::any_of(parent_pages,
+                            [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
+      DeferLog(rex::log::Level::kError, "PhysicalHeap::AllocFixed range at {:08X} is partly in use",
+               base_address);
+      return false;
+    }
+    if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, allocation_type,
+                                        protect)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::AllocFixed unable to alloc physical memory in parent heap");
+      return false;
+    }
   }
 
   u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
-  if (!BaseHeap::AllocFixedLocked(
-          address, size, page_size_,
-          allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::AllocFixed unable to pin physical memory in physical heap");
-    if (parent_was_free) {
-      parent_heap_->ReleaseLocked(parent_base_address, nullptr);
-    }
-    return false;
-  }
   UnwatchAllocatedLocked(address, size);
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    if (!BaseHeap::AllocFixedLocked(
+            address, size, page_size_,
+            allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::AllocFixed unable to pin physical memory in physical heap");
+      if (parent_was_free) {
+        std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
+        parent_heap_->ReleaseLocked(parent_base_address, nullptr);
+      }
+      return false;
+    }
+  }
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
 
@@ -2048,9 +2066,10 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
-  // The watch lock first (as everywhere): the pages may be watched, and are unwatched below.
+  // The watch lock first (as everywhere), held throughout: the pages may be watched, and are
+  // unwatched between the parent allocation and the pin, with no heap lock held. No arm can come
+  // in between (it takes the watch lock), and the parent pages are taken.
   std::lock_guard watch_lock(memory_->watch_mutex_);
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   low_address = std::max(heap_base_, low_address);
@@ -2058,23 +2077,29 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   u32 parent_low_address = GetPhysicalAddress(low_address);
   u32 parent_high_address = GetPhysicalAddress(high_address);
   u32 parent_address;
-  if (!parent_heap_->AllocRangeLocked(parent_low_address, parent_high_address, size, alignment,
-                                      allocation_type, protect, top_down, &parent_address)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::AllocRange unable to alloc physical memory in parent heap");
-    return false;
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    if (!parent_heap_->AllocRangeLocked(parent_low_address, parent_high_address, size, alignment,
+                                        allocation_type, protect, top_down, &parent_address)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::AllocRange unable to alloc physical memory in parent heap");
+      return false;
+    }
   }
 
   u32 address = heap_base_ + parent_address - GetPhysicalAddress(heap_base_);
-  if (!BaseHeap::AllocFixedLocked(
-          address, size, page_size_,
-          allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    DeferLog(rex::log::Level::kError,
-             "PhysicalHeap::AllocRange unable to pin physical memory in physical heap");
-    parent_heap_->ReleaseLocked(parent_address, nullptr);
-    return false;
-  }
   UnwatchAllocatedLocked(address, size);
+  {
+    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    if (!BaseHeap::AllocFixedLocked(
+            address, size, page_size_,
+            allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
+      DeferLog(rex::log::Level::kError,
+               "PhysicalHeap::AllocRange unable to pin physical memory in physical heap");
+      parent_heap_->ReleaseLocked(parent_address, nullptr);
+      return false;
+    }
+  }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
   *out_address = address;

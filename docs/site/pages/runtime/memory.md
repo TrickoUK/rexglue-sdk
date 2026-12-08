@@ -182,7 +182,7 @@ These writes call the listeners:
 - After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, unwatches the same physical pages in the other two views, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
 - `CopyToPhysical` writes the bytes, then calls the listeners once with the host pages that cover the range and `exact` true, and unwatches exactly those pages in every view.
 - Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages with `exact` true and unwatches them in every view.
-- Committing pages in any view, with `Alloc`, `AllocFixed` or `AllocRange` of a physical view, does the same. A page watched while it was free or decommitted, or while only another view had allocated it, gets write access from the commit, so its watch ends there.
+- Committing pages in any view, with `Alloc`, `AllocFixed` or `AllocRange` of a physical view, does the same. A page watched while it was free or decommitted, or while only another view had allocated it, would get write access from the commit, so its watch ends there: the listeners are called before the commit makes the page writable.
 - Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
 
 A watch fires once. After it fires, the page is unwatched in all three views until `WatchPhysicalWrites` covers it again, so a write through another view does not fire again.

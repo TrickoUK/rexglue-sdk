@@ -81,6 +81,8 @@ A `RankedMutex` carries a rank, and a thread may take it only when its rank is a
 
 - Call `AddWriteListener`, `WatchPhysicalWrites`, `WatchPhysicalWritesAllOrNone`, `UnwatchPhysicalWrites`, `LockWriteWatches` or `CopyToPhysical`.
 - Allocate, free or protect memory in a physical view, which takes the lock too.
+
+Listeners run with no heap lock held, whether a fault, a copy, a release, a decommit or a commit calls them. So a listener may take its own lock while another thread holds that lock and queries a heap, such as with `QuerySize`.
 - Destroy a listener guard.
 - Take another `RankedMutex`.
 

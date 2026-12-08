@@ -572,8 +572,9 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /** UnwatchSystemPagesLocked for the host pages of this view that map a physical range. */
   void UnwatchPhysicalLocked(u32 physical_address, u32 length);
   /**
-   * With the watch lock held, after pages of this view were committed: calls the listeners of the
-   * watched pages among them (as for a write) and unwatches them in every CPU view.
+   * With the watch lock held and no heap lock, before pages of this view are pinned (committed):
+   * calls the listeners of the watched pages among them (as for a write) and unwatches them in
+   * every CPU view.
    */
   void UnwatchAllocatedLocked(u32 address, u32 size);
   /**
