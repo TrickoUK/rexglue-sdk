@@ -162,6 +162,8 @@ Physical memory is the 512 MiB of RAM of the console. The runtime maps it at hos
 
 Systems and drivers read and write physical memory through `IPhysicalMemory` from `rex/guest.h`, which takes physical addresses from `0` to `0x1FFFFFFF`. Its calls ignore guest allocation and page protection, because they go through the host mapping at `base + 0x100000000`, which is committed read write for all 512 MiB. See [Driver Context](../devices/driver-context.md#physical-memory) for the calls.
 
+On Linux the views map one file, a memfd sealed against shrinking (`REX_GUEST_MEMORY_MEMFD=0` uses an `shm_open` object instead). `GuestMemory::GetPhysicalMemoryFile` returns it with the file offset of physical address 0, so a native renderer can wrap the physical range in a dma-buf (`/dev/udmabuf`) and let the GPU write guest memory directly. Such a range is pinned, so the SDK never punches holes in the file.
+
 ## Write Watches
 
 A write watch makes the next write to a physical page call the write listeners. `IPhysicalWriteWatch` from `rex/guest.h` sets watches. See [Driver Context](../devices/driver-context.md#write-watches) for its calls and the listener rules.
@@ -184,6 +186,7 @@ These writes call the listeners:
 - Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages with `exact` true and unwatches them in every view.
 - Committing pages in any view, with `Alloc`, `AllocFixed` or `AllocRange` of a physical view, does the same. A page watched while it was free or decommitted, or while only another view had allocated it, would get write access from the commit, so its watch ends there: the listeners are called before the commit makes the page writable.
 - Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
+- Writes by a device through a dma-buf of the guest memory file, such as a GPU writing resolve results, change no CPU page table entry: they call no listener and leave the page watched. A driver that relies on a watch must track such writes itself.
 
 A watch fires once. After it fires, the page is unwatched in all three views until `WatchPhysicalWrites` covers it again, so a write through another view does not fire again.
 
