@@ -11,7 +11,9 @@
 
 #include "rex_test.h"
 
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -70,7 +72,13 @@ struct Title {
     rex::test::ResetTitleSettings();
     std::filesystem::create_directories(folder.path / "game");
   }
-  ~Title() { rex::test::ResetTitleSettings(); }
+  ~Title() {
+    try {
+      rex::test::ResetTitleSettings();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "title settings reset failed, %s\n", error.what());
+    }
+  }
 
   void WriteImage() const { rex::test::WriteTitle(folder.path / "game"); }
 
@@ -235,6 +243,26 @@ REX_TEST_CASE("title.game_writable changes the mount only at the next Load",
   loaded.runtime.Unload();
   REQUIRE(loaded.runtime.Load());
   CHECK_FALSE(CanCreateOnGame(loaded.runtime, game_root, "b.txt"));
+}
+
+REX_TEST_CASE_METHOD(Title, "VFS overlays reach the game mount and change only before Load",
+                     "[kernel][filesystem]") {
+  WriteImage();
+  Start();
+  const auto first = folder.path / "first";
+  const auto second = folder.path / "second";
+  std::filesystem::create_directories(first);
+  std::filesystem::create_directories(second);
+  { std::ofstream(first / "one.txt", std::ios::binary) << "one"; }
+  { std::ofstream(second / "two.txt", std::ios::binary) << "two"; }
+  REQUIRE(rex::kernel::GetTitlePaths().game_vfs_overlay.Set(first));
+  rex::kernel::TitleRuntime title(MakeImage());
+  REQUIRE(title.SetVFSOverlays({{second, nullptr}}));
+  REQUIRE(title.Load());
+  auto& files = *StateOf(title).GetFileSystem();
+  CHECK(files.Open("game:\\one.txt", {}).has_value());
+  CHECK(files.Open("game:\\two.txt", {}).has_value());
+  CHECK_FALSE(title.SetVFSOverlays({}));
 }
 
 REX_TEST_CASE("the settings are registered while the kernel module is connected",
@@ -489,7 +517,10 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
                                  .type = ProviderType::kHostDirectory,
                                  .source = save,
                                  .flags = MountFlags::kWritable,
-                                 .null_paths = {}}));
+                                 .null_paths = {},
+                                 .provider = {},
+                                 .vfs_overlays = {},
+                                 .vfs_write_overlay = {}}));
   REQUIRE(files.Link("save:", "\\Device\\Save"));
   CHECK(files.FindLink("save:\\slot0.bin").value_or("") == "\\Device\\Save");
 

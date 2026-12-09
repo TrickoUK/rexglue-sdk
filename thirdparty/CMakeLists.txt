@@ -202,6 +202,12 @@ target_include_directories(
 # first SDK with MoltenVK 1.4.0, the first MoltenVK that reports 1.4. The SDKs from 1.4.304 to
 # 1.4.313 include MoltenVK 1.2.11, and 1.4.321 includes 1.3.0.
 if (APPLE)
+  find_file(
+    _moltenvk_dylib libMoltenVK.dylib
+    HINTS ENV VULKAN_SDK
+    PATH_SUFFIXES lib REQUIRED
+  )
+  file(REAL_PATH "${_moltenvk_dylib}" Vulkan_MoltenVK_LIBRARY)
   find_package(Vulkan 1.4.328 REQUIRED COMPONENTS MoltenVK GLOBAL)
 endif ()
 
@@ -357,6 +363,12 @@ if (REXGLUE_ENABLE_TRACY)
     PUBLIC TRACY_IMPORTS TRACY_ENABLE TRACY_ON_DEMAND TRACY_DELAYED_INIT TRACY_MANUAL_LIFETIME
            TRACY_FIBERS
   )
+
+  # Tracy's POSIX crash handler installs a SIGSEGV handler that replaces the
+  # runtime's memory write-watch handler. Disable it on non-Windows platforms.
+  if (NOT WIN32)
+    target_compile_definitions(TracyClient PUBLIC TRACY_NO_CRASH_HANDLER)
+  endif ()
 
   target_compile_options(TracyClient PRIVATE -w)
 

@@ -124,7 +124,7 @@ void ShaderInterpreter::Execute() {
         xenos::ucode::ControlFlowLoopStartInstruction cf_loop_start =
             std::bit_cast<xenos::ucode::ControlFlowLoopStartInstruction>(cf_instr);
         REX_ASSERT(state_.loop_stack_depth < 4);
-        if (++state_.loop_stack_depth > 4) {
+        if (state_.loop_stack_depth >= 4) {
           cf_index_next = cf_loop_start.GetAddress();
           continue;
         }
@@ -146,11 +146,6 @@ void ShaderInterpreter::Execute() {
       case xenos::ucode::ControlFlowOpcode::kLoopEnd: {
         REX_ASSERT(state_.loop_stack_depth != 0);
         if (!state_.loop_stack_depth) {
-          continue;
-        }
-        REX_ASSERT(state_.loop_stack_depth <= 4);
-        if (state_.loop_stack_depth > 4) {
-          --state_.loop_stack_depth;
           continue;
         }
         xenos::ucode::ControlFlowLoopEndInstruction cf_loop_end =
@@ -985,8 +980,6 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
     }
 
     u32 packed_components = 0b0000;
-    // Zero-initialized: the cases only set the non-zero offsets (component 0 and, for
-    // k_16_16_16_16, component 2 start at bit 0).
     u32 packed_widths[4] = {}, packed_offsets[4] = {};
     u32 packed_dwords[] = {data[0], data[0]};
     switch (instr.GetDataFormat()) {

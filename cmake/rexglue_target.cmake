@@ -88,7 +88,9 @@ endfunction ()
 # REXGLUE_CODE_MODEL: the x86-64 code model on Linux. The largest binary (Blur, 58 MB) is far below
 # the 2 GB that the small model reaches, and the large model costs every call an indirect call
 # through the GOT plus a movabs, and every global access a GOT load (docs/ZEN3-INVESTIGATION.md).
-# large restores the old model.
+# large restores the old model. Upstream v0.14.0 moved to medium because with the large model clang
+# places functions in .ltext.* sections, and the unwinder of libgcc 16 finds no FDE for them, so a
+# C++ throw through such a frame terminates the process; small has no .ltext sections either.
 function (rexglue_code_model out_var)
   set(model "")
   if (UNIX
@@ -143,9 +145,9 @@ endfunction ()
 # The CPU floor flags of every ReXGlue binary, the only place they are defined. The SDK applies
 # them to its own targets with add_compile_options. Projects that use the SDK get them through
 # rexglue_apply_target_settings, since their presets carry no -march.
-# Large code model on Linux x86_64 for linking with large recompiled executables (35MB+). macOS
+# Code model REXGLUE_CODE_MODEL (default small) on Linux x86_64, see rexglue_code_model. macOS
 # uses the small model because the ld64 linker on macOS 15+ rejects text relocations produced by
-# -mcmodel=large, and macOS maps binaries in the low address space so +/-2GB is sufficient.
+# the large model, and macOS maps binaries in the low address space so +/-2GB is sufficient.
 function (rexglue_cpu_flags out_var)
   set(flags "")
   rexglue_code_model(model)
@@ -179,7 +181,7 @@ endfunction ()
 # rexglue_link_flags(<out_var>)
 # The link flags of every ReXGlue binary, the only place they are defined. The SDK applies them to
 # its own targets with add_link_options, and rexglue_apply_target_settings applies them to the
-# targets of projects. Where the large code model applies, the binaries link with lld, and the
+# targets of projects. On Linux x86_64 (every code model), the binaries link with lld, and the
 # configure step fails when lld is missing. Clang takes the full path of the linker it found, so
 # a versioned install such as ld.lld-20 works without an unversioned ld.lld.
 function (rexglue_link_flags out_var)
