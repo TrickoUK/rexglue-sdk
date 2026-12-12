@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <rex/filesystem/file_stat.h>
+#include <rex/logging/log_category.h>
 #include <rex/types.h>
 #include <rex/math.h>
 
@@ -108,6 +109,9 @@ class GDFXReader {
     std::memcpy(&entry.length, p + 8, sizeof(entry.length));
     entry.attributes = p[12];
     const u8 name_length = p[13];
+    if (ClassifyTableEntry(node_l, node_r, entry.sector, name_length) == TableEntryKind::kPadding) {
+      return Ok();
+    }
     if (!IsInBounds(image_, visit.table + entry_offset + kEntryHeaderSize, name_length)) {
       return Err(Corrupt(std::format("GDFX name of entry {} is outside the image", visit.ordinal)));
     }
@@ -123,6 +127,12 @@ class GDFXReader {
   }
 
   void Emit(Visit visit, std::vector<ContainerNode>& nodes, std::vector<Visit>& stack) const {
+    if (visit.name.empty()) {
+      REXFS_WARN("GDFX folder '{}' holds an entry with no name ({} bytes, attributes {:#x}), "
+                 "left out",
+                 NodePathForLog(nodes, visit.parent), visit.length, visit.attributes);
+      return;
+    }
     ContainerNode node;
     node.info.name = std::move(visit.name);
     node.parent = visit.parent;

@@ -326,3 +326,127 @@ REX_TEST_CASE("Container finds the SVOD data folder without regard to case",
   REQUIRE_FALSE(lower);
   CHECK(mixed.error().message == lower.error().message);
 }
+
+namespace {
+
+/** An XDVDFS directory table entry for the made-up images below; block is relative. */
+struct TableEntry {
+  std::string name;
+  rex::u32 block = 0;
+  rex::u32 length = 0;
+  rex::u8 attributes = 0;
+};
+
+constexpr size_t kTableSector = 0x800;
+constexpr std::string_view kKeepText = "kept\n";
+
+/** Writes entries as one right linked chain into a table sector. */
+void WriteTable(std::vector<rex::u8>& image, size_t at, rex::u32 base,
+                const std::vector<TableEntry>& entries) {
+  size_t offset = 0;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const TableEntry& entry = entries[i];
+    const size_t size = (14 + entry.name.size() + 3) & ~size_t{3};
+    const auto right = i + 1 < entries.size() ? static_cast<rex::u16>((offset + size) / 4) : 0;
+    const rex::u16 left = 0;
+    const rex::u32 block = entry.length ? base + entry.block : 0;
+    rex::u8* p = image.data() + at + offset;
+    std::memcpy(p + 0, &left, 2);
+    std::memcpy(p + 2, &right, 2);
+    std::memcpy(p + 4, &block, 4);
+    std::memcpy(p + 8, &entry.length, 4);
+    p[12] = entry.attributes;
+    p[13] = static_cast<rex::u8>(entry.name.size());
+    std::memcpy(p + 14, entry.name.data(), entry.name.size());
+    offset += size;
+  }
+}
+
+/**
+ * Lays out a made-up XDVDFS volume in five 0x800 byte blocks from origin, numbered from base:
+ * 0 the volume descriptor, 1 the root table, 2 a zero filled table, 3 a 0xFF filled table,
+ * 4 the bytes of keep.txt. The root chain holds keep.txt, an entry with no name (a zero length
+ * file with no attributes that still links on), and the folders empty and padded. With
+ * pad_fill false, block 3 stays zero filled as well, so only nameless entries are left to skip.
+ */
+void WriteEmptyFolderVolume(std::vector<rex::u8>& image, size_t origin, rex::u32 base,
+                            bool pad_fill) {
+  constexpr std::string_view kMagic = "MICROSOFT*XBOX*MEDIA";
+  image.resize(std::max(image.size(), origin + (5 * kTableSector)), 0);
+  auto block = [&](rex::u32 index) { return origin + (index * kTableSector); };
+  std::memcpy(image.data() + block(0), kMagic.data(), kMagic.size());
+  const rex::u32 root = base + 1;
+  const auto root_size = static_cast<rex::u32>(kTableSector);
+  std::memcpy(image.data() + block(0) + 20, &root, 4);
+  std::memcpy(image.data() + block(0) + 24, &root_size, 4);
+  WriteTable(image, block(1), base,
+             {{.name = "keep.txt",
+               .block = 4,
+               .length = static_cast<rex::u32>(kKeepText.size()),
+               .attributes = 0x80},
+              {.name = "", .block = 0, .length = 0, .attributes = 0},
+              {.name = "empty", .block = 2, .length = kTableSector, .attributes = 0x10},
+              {.name = "padded", .block = 3, .length = kTableSector, .attributes = 0x10}});
+  if (pad_fill) {
+    std::fill_n(image.begin() + static_cast<std::ptrdiff_t>(block(3)), kTableSector,
+                rex::u8{0xFF});
+  }
+  std::memcpy(image.data() + block(4), kKeepText.data(), kKeepText.size());
+}
+
+void CheckEmptyFolderVolume(const std::filesystem::path& path, fs::ContainerType type) {
+  auto container = fs::Container::Open(path);
+  REQUIRE(container);
+  CHECK(container->GetType() == type);
+  const fs::ContainerNode& root = container->GetRoot();
+  std::vector<std::string> names;
+  for (const rex::u32 index : root.children) {
+    names.push_back(container->GetNodes()[index].info.name);
+  }
+  CHECK(names == std::vector<std::string>{"keep.txt", "empty", "padded"});
+  for (const char* folder : {"empty", "padded"}) {
+    const fs::ContainerNode* node = container->Find(folder);
+    REQUIRE(node);
+    CHECK(rex::HasFlags(node->info.attributes, fs::FileAttributes::kDirectory));
+    CHECK(node->children.empty());
+  }
+  const fs::ContainerNode* keep = container->Find("keep.txt");
+  REQUIRE(keep);
+  CHECK(ReadNode(*container, *keep) == Bytes(kKeepText));
+
+  const auto out = path.parent_path() / "out";
+  REQUIRE(container->Extract(out));
+  CHECK(rex::platform::ReadHostFile(out / "keep.txt").value() == Bytes(kKeepText));
+  CHECK(std::filesystem::is_empty(out / "empty"));
+  CHECK(std::filesystem::is_empty(out / "padded"));
+  CHECK(std::distance(std::filesystem::directory_iterator(out),
+                      std::filesystem::directory_iterator()) == 3);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Container leaves out nameless and padding entries of GDFX folders",
+              "[base][container]") {
+  for (const bool pad_fill : {false, true}) {
+    TempFolder temp;
+    std::vector<rex::u8> image;
+    WriteEmptyFolderVolume(image, 32 * kTableSector, 32, pad_fill);
+    CheckEmptyFolderVolume(WriteVariant(temp, "empty.iso", image), fs::ContainerType::kGDFX);
+  }
+}
+
+REX_TEST_CASE("Container leaves out nameless and padding entries of SVOD folders",
+              "[base][container]") {
+  // A single file SVOD package: the header, then the volume from 0xD000, data block 0.
+  for (const bool pad_fill : {false, true}) {
+    TempFolder temp;
+    std::vector<rex::u8> image(sizeof(fs::XContentPackageHeader), 0);
+    std::memcpy(image.data(), "CON ", 4);
+    constexpr size_t kMetadata = offsetof(fs::XContentPackageHeader, metadata);
+    image[kMetadata + offsetof(fs::XContentMetadata, data_file_count) + 3] = 1;
+    image[kMetadata + offsetof(fs::XContentMetadata, volume_type) + 3] =
+        static_cast<rex::u8>(fs::XContentVolumeType::kSVOD);
+    WriteEmptyFolderVolume(image, 0xD000, 0, pad_fill);
+    CheckEmptyFolderVolume(WriteVariant(temp, "empty_svod", image), fs::ContainerType::kSVOD);
+  }
+}

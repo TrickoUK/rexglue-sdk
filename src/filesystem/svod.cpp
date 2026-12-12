@@ -177,6 +177,10 @@ class SVODReader {
     const std::span<const u8> file = files_[location->file];
     const u64 address = location->offset + (ordinal_offset % kSVODBlockSize);
     auto entry = ReadAt<DirectoryEntry>(file, address);
+    if (entry && ClassifyTableEntry(entry->node_l, entry->node_r, entry->data_block,
+                                    entry->name_length) == TableEntryKind::kPadding) {
+      return Ok();
+    }
     if (!entry || !IsInBounds(file, address + sizeof(DirectoryEntry), entry->name_length)) {
       return Err(
           Corrupt(std::format("SVOD directory entry at {:#x} is outside the data file", address)));
@@ -201,6 +205,12 @@ class SVODReader {
   [[nodiscard]] Result<void> Emit(Visit visit, std::vector<ContainerNode>& nodes,
                                   std::vector<Visit>& stack) const {
     const DirectoryEntry& entry = visit.entry;
+    if (visit.name.empty()) {
+      REXFS_WARN("SVOD folder '{}' holds an entry with no name ({} bytes, attributes {:#x}), "
+                 "left out",
+                 NodePathForLog(nodes, visit.parent), entry.length, entry.attributes);
+      return Ok();
+    }
     const u64 root_time = nodes.front().info.create_time;
     ContainerNode node;
     node.info.name = std::move(visit.name);

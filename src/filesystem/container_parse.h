@@ -49,6 +49,37 @@ inline rex::Error Corrupt(std::string message) {
 }
 
 /**
+ * What a directory table entry of a GDFX or SVOD folder (XDVDFS layout) holds.
+ *
+ * An entry is 14 header bytes (left and right ordinals, data block, length, attributes, name
+ * length) followed by the name. Two kinds of bytes look like entries without being files:
+ * - kPadding: 0xFF fill, which pads the table sectors. Both ordinals are 0xFFFF and the data
+ *   block is 0xFFFFFFFF, so the bytes name no file and link to nothing.
+ * - kNameless: a name length of 0. No host or guest path can name such an entry. An empty
+ *   folder whose table sector is zero filled reads as one of these at ordinal 0, with no links,
+ *   no data and no attributes. Xenia lists it as a file with an empty name; the parsers leave it
+ *   out of the tree (with a warning) and still follow its links.
+ */
+enum class TableEntryKind : u8 { kEntry, kNameless, kPadding };
+
+inline TableEntryKind ClassifyTableEntry(u16 node_l, u16 node_r, u32 data_block, u8 name_length) {
+  if (node_l == 0xFFFF && node_r == 0xFFFF && data_block == 0xFFFFFFFF) {
+    return TableEntryKind::kPadding;
+  }
+  return name_length == 0 ? TableEntryKind::kNameless : TableEntryKind::kEntry;
+}
+
+/** Joins the names from the root to a node with backslashes, for messages. */
+inline std::string NodePathForLog(const std::vector<ContainerNode>& nodes, u32 index) {
+  std::string path;
+  while (index != 0 && index < nodes.size()) {
+    path = nodes[index].info.name + (path.empty() ? "" : "\\") + path;
+    index = nodes[index].parent;
+  }
+  return path;
+}
+
+/**
  * Parses an STFS package into nodes. nodes holds the root on entry.
  *
  * @param header The package header.
