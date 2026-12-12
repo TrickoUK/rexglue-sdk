@@ -76,7 +76,8 @@ struct InstalledPackage {
 struct FolderInstallEntry {
   enum class Outcome {
     kInstalled,        /**< Installed in place now. */
-    kAlreadyInstalled, /**< Installed before, left as it is. */
+    kAlreadyInstalled, /**< Installed before, left as it is; reason set when it keeps another
+                          license mask. */
     kSkipped,          /**< Not installed, see reason. */
     kFailed,           /**< InstallContent returned an error, see reason. */
   };

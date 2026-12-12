@@ -950,7 +950,8 @@ REX_TEST_CASE("InstallContentFolder takes a package's new license mask after a r
     REQUIRE(manager.CloseContent("dlc"));
     REQUIRE(manager.DeleteContent(0, packages[0].data));
 
-    // An extracted install keeps its mask; the folder install says so.
+    // An extracted install keeps its mask; the folder install says so. Only the manifest gets the
+    // old mask here (the warning reads it); the header file keeps 1.
     REQUIRE(manager.InstallContent(folder / "pack", kAnyTitle));
     SetManifestMasks(fixture.GetRoot(), 0);
     entries = manager.InstallContentFolder(folder, kPackageTitleId);
