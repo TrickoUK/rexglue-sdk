@@ -39,7 +39,9 @@ using namespace rex::kernel;
 
 u32 XamContentGetLicenseMask_entry(MappedU32 mask_ptr, MappedVoid overlapped_ptr) {
   // Bits of the licenses applicable to the title, combined with OR.
-  *mask_ptr = GetXAMSettings().license_mask->Get();
+  const u32 mask = GetXAMSettings().license_mask->Get();
+  *mask_ptr = mask;
+  REXXAM_DEBUG("XamContentGetLicenseMask -> {:08X}", mask);
 
   if (overlapped_ptr) {
     CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr.GetGuestAddress(),
@@ -247,6 +249,9 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     if (disposition_ptr) {
       *disposition_ptr = static_cast<u32>(disposition);
     }
+    REXXAM_DEBUG("XamContentCreate: {} '{}' type {:08X} flags {:X} -> {:08X}, license {:08X}",
+                 root_name, content_data.GetFileName(),
+                 static_cast<u32>(content_data.content_type.Get()), flags, result, content_license);
 
     extended_error = kernel::XHRESULTFromWin32(result);
     length = static_cast<u32>(disposition);
