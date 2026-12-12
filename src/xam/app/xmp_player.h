@@ -135,6 +135,8 @@ class XMPPlayer {
     std::function<void(State)> on_state_changed;
   };
 
+  static constexpr f32 kDefaultVolume = 0.251189f;
+
   explicit XMPPlayer(Config config);
   /** Calls Shutdown. */
   ~XMPPlayer();
@@ -215,7 +217,12 @@ class XMPPlayer {
   PlaybackMode playback_mode_ = PlaybackMode::kInOrder;
   RepeatMode repeat_mode_ = RepeatMode::kPlaylist;
   u32 playback_flags_ = 0;
-  f32 volume_ = 1.0f;
+  /**
+   * The title volume before the title sets one: 0.251189 (-12 dB), the level Xenia Canary reports
+   * for a title that has not set it. Titles that never call XMPSetVolume (some only read it) play
+   * their songs at this level, which keeps full-scale masters in balance with the game's sound.
+   */
+  f32 volume_ = kDefaultVolume;
   /** Changes whenever another song must start, so the worker drops the one it decodes. */
   u64 song_serial_ = 0;
   u32 failures_in_row_ = 0;

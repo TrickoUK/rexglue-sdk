@@ -580,8 +580,9 @@ REX_TEST_CASE("xmp: an empty playlist plays nothing", "[xam][xmp]") {
   CHECK_FALSE(p.player.Previous());
 }
 
-REX_TEST_CASE("xmp: the title volume is kept between 0 and 1", "[xam][xmp]") {
+REX_TEST_CASE("xmp: the title volume starts at -12 dB and is kept between 0 and 1", "[xam][xmp]") {
   StatePlayer p;
+  CHECK(p.player.GetVolume() == XMPPlayer::kDefaultVolume);
   p.player.SetVolume(0.25f);
   CHECK(p.player.GetVolume() == 0.25f);
   p.player.SetVolume(3.0f);
@@ -601,6 +602,7 @@ REX_TEST_CASE("xmp: songs play in order into the front channels and the playlist
   p.files["game:\\two.mp3"] = "tone 1000 2205 22050";   // 0.1 s at 22.05 kHz.
   p.player->AddPlaylist(MakePlaylist(5, {u"game:\\one.wma", u"game:\\two.mp3"}));
   p.player->SetBehavior(XMPPlayer::PlaybackMode::kInOrder, XMPPlayer::RepeatMode::kNoRepeat, 0);
+  p.player->SetVolume(1.0f);
   REQUIRE(p.player->Play(5, 0));
   REQUIRE(p.notes.WaitFor(XMPPlayer::State::kIdle));
   using S = XMPPlayer::State;

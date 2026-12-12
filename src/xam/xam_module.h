@@ -49,8 +49,9 @@ class XMPSettings final : public SettingOwner {
               "changes but no song is decoded or heard",
               kInitOnly);
   REX_SETTING(f64, music_volume, 1.0,
-              "Level of title playlist music as a factor, on top of the title's own music volume",
-              Range{0.0, 2.0});
+              "Level of title playlist music as a factor, on top of the title's own music volume "
+              "(which starts at -12 dB until the title sets it)",
+              Range{0.0, 4.0});
 };
 
 /** Returns the XMP settings, or null when the XAM module is not connected. */
