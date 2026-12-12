@@ -140,17 +140,29 @@ int XEXModule::ApplyPatch(XEXModule* module) {
   const u32 new_image_size = module->GetImageSize();
 
   if (new_image_size > original_image_size) {
-    const u32 size_delta = new_image_size - original_image_size;
-    const u32 addr_new_mem = module->base_address_ + original_image_size;
-    const bool alloc_result = GetAddressSpace()
-                                  ->LookupHeap(addr_new_mem)
-                                  ->AllocFixed(addr_new_mem, size_delta, 4096,
-                                               kMemoryAllocationReserve | kMemoryAllocationCommit |
-                                                   kMemoryAllocationTitle,
-                                               kMemoryProtectRead | kMemoryProtectWrite);
-    if (!alloc_result) {
-      REXSYS_FAIL(6, "Unable to allocate XEX memory at {:08X} with size {:08X}.", addr_new_mem,
-                  size_delta);
+    // The console's loader maps a patched module as one image of the patched size. Grow the
+    // allocation made by Load into one region rather than adding a second region after it: with
+    // two regions, a section page range crossing the old end cannot be protected
+    // (BaseHeap::Protect refuses ranges spanning regions) and Unload releases only the first.
+    // Nothing is in guest memory yet (LoadContinue copies the image in), so the old region can be
+    // released and allocated again at the patched size.
+    const u32 base = module->base_address_;
+    auto* heap = GetAddressSpace()->LookupHeap(base);
+    HeapAllocation region{};
+    if (!heap->QueryRegionInfo(base, &region) || region.allocation_base != base) {
+      REXSYS_FAIL(6, "XEX image at {:08X} has no allocation of its own to grow.", base);
+    }
+    if (new_image_size > region.allocation_size) {
+      const u32 old_size = region.allocation_size;
+      heap->Release(base);
+      const u32 flags =
+          kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle;
+      if (!heap->AllocFixed(base, new_image_size, 4096, flags,
+                            kMemoryProtectRead | kMemoryProtectWrite)) {
+        heap->AllocFixed(base, old_size, 4096, flags, kMemoryProtectRead | kMemoryProtectWrite);
+        REXSYS_FAIL(6, "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes.", base,
+                    old_size, new_image_size);
+      }
     }
   }
 

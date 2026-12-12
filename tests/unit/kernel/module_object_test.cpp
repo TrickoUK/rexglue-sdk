@@ -30,6 +30,7 @@
 #include <rex/kernel/guest_allocator.h>
 
 #include "base/xex_builder.h"
+#include "filesystem/xex_image.h"
 #include "kernel/kernel_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/xboxkrnl/loaded_command_line.h"
@@ -226,6 +227,76 @@ REX_TEST_CASE("The exception directory is read from the cached PE info when the 
   CHECK(module.GetExceptionDirectoryRVA() == kDirectoryRva);
   CHECK(module.GetExceptionDirectorySize() == kDirectorySize);
   CHECK(module.GetExceptionDirectoryAddress() == kExportImageBase + kDirectoryRva);
+}
+
+REX_TEST_CASE("A patch that grows the image maps the patched module as one region",
+              "[kernel][module][xex]") {
+  // Made-up module: the export image in one 64 KB page (the page size of this heap) and a delta
+  // patch whose header delta raises the image to two pages and the code section to cover both, as
+  // a title update that adds code does. The loader maps the patched module as one image: one allocation of the new size,
+  // so the code range crossing the old end can be protected, and unloading frees all of it.
+  constexpr u32 kPage = 0x10000;
+  constexpr u32 kGrownSize = 2 * kPage;
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  rex::test::XEXSpec base_spec;
+  base_spec.load_address = kExportImageBase;
+  base_spec.page_size_4kb = false;
+  base_spec.image = BuildExportImage();
+  const auto base_file = rex::test::BuildXEX(base_spec);
+  auto base_image = rex::filesystem::XEXImage::Parse(base_file);
+  REQUIRE(base_image);
+
+  // Header delta records (old, new, length, compressed) each writing one big-endian word through
+  // a stored LZX stream: the security info's image size and the one page descriptor.
+  const u32 security = (u32{base_file[0x10]} << 24) | (u32{base_file[0x11]} << 16) |
+                       (u32{base_file[0x12]} << 8) | u32{base_file[0x13]};
+  auto descriptor = rex::test::BuildPatchDescriptor(*base_image);
+  descriptor.resize(0x4C);
+  auto write_word = [&](u32 offset, u32 value) {
+    std::vector<u8> word(4, 0);
+    rex::test::PutBE32(word, 0, value);
+    const auto stream = rex::test::LZXStoredStream(word);
+    const size_t at = descriptor.size();
+    descriptor.resize(at + 12, 0);
+    rex::test::PutBE32(descriptor, at, offset);
+    rex::test::PutBE32(descriptor, at + 4, offset);
+    rex::test::PutBE16(descriptor, at + 8, 4);
+    rex::test::PutBE16(descriptor, at + 10, static_cast<u16>(stream.size()));
+    descriptor.insert(descriptor.end(), stream.begin(), stream.end());
+  };
+  write_word(security + 0x4, kGrownSize);
+  write_word(security + 0x184, ((kGrownSize / kPage) << 4) | rex::kernel::kXEXSectionCode);
+  descriptor.resize(descriptor.size() + 12, 0);
+  rex::test::PutBE32(descriptor, 0x0, static_cast<u32>(descriptor.size()));
+
+  rex::test::XEXSpec patch_spec;
+  patch_spec.module_flags = rex::kernel::kXEXModulePatchDelta;
+  patch_spec.compression = rex::kernel::kXEXCompressionDelta;
+  patch_spec.patch_descriptor = descriptor;
+  patch_spec.patch_body = rex::test::BuildPatchBody(0x3000, 0x3800);
+  const auto patch_file = rex::test::BuildXEX(patch_spec);
+
+  auto* dispatcher = StateOf(runtime).GetFunctionDispatcher();
+  rex::kernel::XEXModule module(dispatcher, runtime);
+  REQUIRE(module.Load("grown", "game:\\grown.xex", base_file.data(), base_file.size()));
+  const u32 base_size = module.GetImageSize();
+  REQUIRE(base_size == kPage);
+  rex::kernel::XEXModule patch(dispatcher, runtime);
+  REQUIRE(patch.Load("grown", "game:\\grown.xexp", patch_file.data(), patch_file.size()));
+  REQUIRE(patch.ApplyPatch(&module) == 0);
+  const u32 grown_size = module.GetImageSize();
+  REQUIRE(grown_size == kGrownSize);
+  REQUIRE(module.LoadContinue());
+
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase + base_size, &info));
+  CHECK(info.allocation_base == kExportImageBase);
+  CHECK(info.allocation_size == grown_size);
+  REQUIRE(module.Unload());
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase + base_size, &info));
+  CHECK(info.state == 0);
 }
 
 REX_TEST_CASE("The loaded command line quotes the image name and appends the arguments",
