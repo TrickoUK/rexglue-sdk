@@ -206,15 +206,19 @@ class IContentManager : public NonCopyable {
    * Installs in place every add-on package (marketplace content) of a title found under a
    * folder, its subfolders included, and logs one line per package. A package goes into the
    * content tree under its content ID in hex, as the console names content, whatever its file is
-   * called. Files that are not content packages are skipped quietly; packages of another title or
-   * of another type, and a second file holding a package already seen, are skipped with a reason.
-   * A package installed before is left alone while its manifest names the same file, content ID
-   * and license mask, and installed again when it does not (the file moved or was replaced). An in
-   * place install whose file under the folder is gone, or holds another package now, is removed
-   * (header and manifest only). A folder in the content tree that InstallContent did not make is
-   * never replaced. A package the title deletes comes back at the next call. An SVOD package fails
-   * (only STFS installs in place). The title's license mask (XamContentGetLicenseMask) stays the
-   * kernel.license_mask setting; each package's own mask comes from its header.
+   * called; one installed before under another name (extracted, or in place by the title, a tool
+   * or an older version) counts as installed and keeps that name. Files that are not content
+   * packages are skipped quietly; packages of another title or of another type, and a second file
+   * holding a package already seen, are skipped with a reason. A package installed in place before
+   * is installed again when its manifest names another file, content ID or license mask (the file
+   * moved or was replaced). An in place install that reads a file under the folder is removed
+   * (header and manifest only) when the file is gone or holds something else now, when its package
+   * is installed under another name, or when it is not an add-on. Installs of files elsewhere and
+   * extracted installs are never removed, and a folder in the content tree that InstallContent did
+   * not make is never replaced. A package the title deletes comes back at the next call. An SVOD
+   * package fails (only STFS installs in place). The title's license mask
+   * (XamContentGetLicenseMask) stays the kernel.license_mask setting; each package's own mask
+   * comes from its header.
    *
    * @param folder The folder to scan. Nothing happens when it does not exist.
    * @param title_id The title, 0xFFFFFFFF for the running title.
