@@ -22,6 +22,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include "rex_test.h"
 
 #include <rex/filesystem/file_system_error.h>
@@ -152,7 +154,8 @@ std::string ContentIdName(rex::u8 seed) {
 void WritePackage(const std::filesystem::path& path, rex::u32 title_id,
                   rex::kernel::XContentType content_type, rex::u8 seed,
                   rex::filesystem::XContentVolumeType volume =
-                      rex::filesystem::XContentVolumeType::kSTFS) {
+                      rex::filesystem::XContentVolumeType::kSTFS,
+                  rex::u32 license_mask = 0) {
   std::filesystem::create_directories(path.parent_path());
   std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", path,
                              std::filesystem::copy_options::overwrite_existing);
@@ -166,6 +169,14 @@ void WritePackage(const std::filesystem::path& path, rex::u32 title_id,
   header.metadata.volume_type = volume;
   const std::array<rex::u8, 20> id = MakeContentId(seed);
   std::copy(id.begin(), id.end(), std::begin(header.header.content_id));
+  if (license_mask != 0) {
+    for (auto& license : header.header.licenses) {
+      license.license_flags = 0;
+    }
+    header.header.licenses[0].licensee_id = 0;
+    header.header.licenses[0].license_bits = license_mask;
+    header.header.licenses[0].license_flags = 1;
+  }
   stream.seekp(0);
   stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
   REQUIRE(stream);
@@ -496,6 +507,10 @@ REX_TEST_CASE("InstallContentFolder installs the title's add-ons in place once",
     WritePackage(folder / "nested" / "b_own", kPackageTitleId, kAddOn, 0x20);
     WritePackage(folder / "c_other", kPackageTitleId + 1, kAddOn, 0x30);
     WritePackage(folder / "d_save", kPackageTitleId, rex::kernel::XContentType::kSavedGame, 0x40);
+    // Types the folder does not install, though a list of types to leave out could miss them.
+    WritePackage(folder / "f_theme", kPackageTitleId, rex::kernel::XContentType::kTheme, 0x70);
+    WritePackage(folder / "g_arcade", kPackageTitleId, rex::kernel::XContentType::kArcadeTitle,
+                 0x71);
     WritePackage(folder / "e_taken", kPackageTitleId, kAddOn, 0x50);
     {
       std::ofstream text(folder / "readme.txt");
@@ -517,14 +532,16 @@ REX_TEST_CASE("InstallContentFolder installs the title's add-ons in place once",
     }
 
     const auto first = manager.InstallContentFolder(folder, kPackageTitleId);
-    REQUIRE(first.size() == 5);
+    REQUIRE(first.size() == 7);
     CHECK(first[0].path == folder / "a_own");
     CHECK(first[0].outcome == Outcome::kInstalled);
     CHECK(first[1].outcome == Outcome::kSkipped);  // c_other, another title
     CHECK(first[2].outcome == Outcome::kSkipped);  // d_save, not an add-on
     CHECK(first[3].outcome == Outcome::kSkipped);  // e_taken, the title's folder
-    CHECK(first[4].path == folder / "nested" / "b_own");
-    CHECK(first[4].outcome == Outcome::kInstalled);
+    CHECK(first[4].outcome == Outcome::kSkipped);  // f_theme, not an add-on
+    CHECK(first[5].outcome == Outcome::kSkipped);  // g_arcade, not an add-on
+    CHECK(first[6].path == folder / "nested" / "b_own");
+    CHECK(first[6].outcome == Outcome::kInstalled);
     CHECK(std::filesystem::exists(taken_folder / "kept.bin"));
 
     const auto packages = manager.ListInstalledPackages(kPackageTitleId);
@@ -539,9 +556,9 @@ REX_TEST_CASE("InstallContentFolder installs the title's add-ons in place once",
     REQUIRE(manager.CloseContent("dlc"));
 
     const auto second = manager.InstallContentFolder(folder, kPackageTitleId);
-    REQUIRE(second.size() == 5);
+    REQUIRE(second.size() == 7);
     CHECK(second[0].outcome == Outcome::kAlreadyInstalled);
-    CHECK(second[4].outcome == Outcome::kAlreadyInstalled);
+    CHECK(second[6].outcome == Outcome::kAlreadyInstalled);
     CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 2);
     CHECK(std::filesystem::exists(taken_folder / "kept.bin"));
 
@@ -697,13 +714,23 @@ REX_TEST_CASE("InstallContentFolder reports failures and leaves nothing half ins
     entries = manager.InstallContentFolder(folder, kPackageTitleId);
     CHECK(entries[2].outcome == Outcome::kInstalled);
 
-    // A folder that cannot be read installs nothing.
+    // A folder that cannot be read installs nothing and says why (root reads every folder).
     const std::filesystem::path closed = fixture.GetRoot() / "closed";
     WritePackage(closed / "pack", kPackageTitleId, kAddOn, 0x30);
-    std::filesystem::permissions(closed, std::filesystem::perms::none);
-    const auto unread = manager.InstallContentFolder(closed, kPackageTitleId);
-    std::filesystem::permissions(closed, std::filesystem::perms::owner_all);
-    CHECK(unread.empty());
+    if (geteuid() != 0) {
+      std::filesystem::permissions(closed, std::filesystem::perms::none);
+      rex::log::LogCaptureSink sink;
+      auto sink_guard = REX_LOGGER().AddSink(sink);
+      const auto unread = manager.InstallContentFolder(closed, kPackageTitleId);
+      sink_guard.Reset();
+      std::filesystem::permissions(closed, std::filesystem::perms::owner_all);
+      CHECK(unread.empty());
+      std::vector<rex::log::CapturedMessage> lines;
+      sink.CopySince(0, lines);
+      CHECK(std::ranges::any_of(lines, [](const rex::log::CapturedMessage& line) {
+        return line.text.contains("is not read");
+      }));
+    }
 
     // The running title, when there is none, installs nothing.
     const size_t before = manager.ListInstalledPackages(kPackageTitleId).size();
@@ -711,5 +738,121 @@ REX_TEST_CASE("InstallContentFolder reports failures and leaves nothing half ins
       CHECK(manager.InstallContentFolder(closed).empty());
     }
     CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == before);
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder removes installs whose file now holds something else",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "overwritten";
+    const auto names = [&] {
+      std::vector<std::string> list;
+      for (const auto& package : manager.ListInstalledPackages(kPackageTitleId)) {
+        list.push_back(package.data.GetFileName());
+      }
+      std::ranges::sort(list);
+      return list;
+    };
+    WritePackage(folder / "a", kPackageTitleId, kAddOn, 0x10);
+    WritePackage(folder / "b", kPackageTitleId, kAddOn, 0x20);
+    WritePackage(folder / "c", kPackageTitleId, kAddOn, 0x30);
+    WritePackage(folder / "d", kPackageTitleId, kAddOn, 0x40);
+    WritePackage(folder / "e", kPackageTitleId, kAddOn, 0x50);
+    REQUIRE(manager.InstallContentFolder(folder, kPackageTitleId).size() == 5);
+    REQUIRE(names().size() == 5);
+
+    // b becomes a copy of a, c a title update, d another title's add-on, e not a package.
+    WritePackage(folder / "b", kPackageTitleId, kAddOn, 0x10);
+    WritePackage(folder / "c", kPackageTitleId, rex::kernel::XContentType::kInstaller, 0x30);
+    WritePackage(folder / "d", kPackageTitleId + 1, kAddOn, 0x40);
+    {
+      std::ofstream text(folder / "e", std::ios::trunc);
+      text << "not a package";
+    }
+    const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 4);
+    CHECK(entries[0].outcome == Outcome::kAlreadyInstalled);
+    CHECK(entries[1].outcome == Outcome::kSkipped);
+    CHECK(entries[2].outcome == Outcome::kSkipped);
+    CHECK(entries[3].outcome == Outcome::kSkipped);
+    CHECK(names() == std::vector<std::string>{ContentIdName(0x10)});
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder keeps one install of a package installed under another name",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  constexpr rex::xam::InstallOptions kInPlace{
+      .require_running_title = false, .extract = false, .file_name = {}};
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "renamed";
+    const std::filesystem::path elsewhere = fixture.GetRoot() / "elsewhere";
+    // As an older version of this function left them: two copies of one package under their file
+    // names, and a title update installed in place.
+    WritePackage(folder / "a_first", kPackageTitleId, kAddOn, 0x10);
+    WritePackage(folder / "b_second", kPackageTitleId, kAddOn, 0x10);
+    WritePackage(folder / "c_update", kPackageTitleId, rex::kernel::XContentType::kInstaller,
+                 0x20);
+    REQUIRE(manager.InstallContent(folder / "a_first", kInPlace));
+    REQUIRE(manager.InstallContent(folder / "b_second", kInPlace));
+    REQUIRE(manager.InstallContent(folder / "c_update", kInPlace));
+    // An extracted install of a package that is in the folder too.
+    WritePackage(elsewhere / "extracted", kPackageTitleId, kAddOn, 0x30);
+    REQUIRE(manager.InstallContent(elsewhere / "extracted",
+                                   {.require_running_title = false, .extract = true,
+                                    .file_name = {}}));
+    WritePackage(folder / "d_extracted_too", kPackageTitleId, kAddOn, 0x30);
+    // An in place install of a file outside the folder.
+    WritePackage(elsewhere / "outside", kPackageTitleId, kAddOn, 0x40);
+    REQUIRE(manager.InstallContent(elsewhere / "outside", kInPlace));
+    REQUIRE(manager.ListInstalledPackages(kPackageTitleId).size() == 5);
+
+    for (int pass = 0; pass < 2; ++pass) {
+      const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+      REQUIRE(entries.size() == 4);
+      CHECK(entries[0].outcome == Outcome::kAlreadyInstalled);  // a_first, under its old name
+      CHECK(entries[1].outcome == Outcome::kSkipped);           // b_second, the same package
+      CHECK(entries[2].outcome == Outcome::kSkipped);           // c_update, not an add-on
+      CHECK(entries[3].outcome == Outcome::kAlreadyInstalled);  // d_extracted_too
+      std::map<std::string, bool> installed;
+      for (const auto& package : manager.ListInstalledPackages(kPackageTitleId)) {
+        installed[package.data.GetFileName()] = package.in_place;
+      }
+      CHECK(installed == std::map<std::string, bool>{
+                             {"a_first", true}, {"extracted", false}, {"outside", true}});
+    }
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder installs a package again when its license mask changes",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "licensed";
+    WritePackage(folder / "pack", kPackageTitleId, kAddOn, 0x10,
+                 rex::filesystem::XContentVolumeType::kSTFS, 0x1);
+    REQUIRE(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
+            Outcome::kInstalled);
+    REQUIRE(manager.ListInstalledPackages(kPackageTitleId)[0].info.license_mask == 0x1);
+    WritePackage(folder / "pack", kPackageTitleId, kAddOn, 0x10,
+                 rex::filesystem::XContentVolumeType::kSTFS, 0x6);
+    const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].outcome == Outcome::kInstalled);
+    const auto packages = manager.ListInstalledPackages(kPackageTitleId);
+    REQUIRE(packages.size() == 1);
+    CHECK(packages[0].info.license_mask == 0x6);
+    CHECK(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
+          Outcome::kAlreadyInstalled);
   });
 }

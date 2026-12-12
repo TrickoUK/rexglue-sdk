@@ -75,9 +75,13 @@ struct Fixture {
   rex::ModuleGroup group;
 };
 
-// Lists the driver's devices until an id outside known appears, and returns it. A pad of the host
-// (a real one, or another program's uinput pad) is listed too, so a test finds its virtual pad as
-// the device that was not there before it attached it.
+// The name the tests give their virtual pads, one no host pad has.
+constexpr const char* kVirtualPadName = "rex sdl3 test virtual pad";
+
+// Lists the driver's devices until one outside known with the virtual pad's name appears, and
+// returns it. A pad of the host (a real one, or another program's uinput pad) is listed too, even
+// one plugged in after known was taken, so a test finds its virtual pad as the device that was not
+// there before it attached it and carries its name.
 rex::hid::PadDeviceID FindNewPad(TrackingContext& context, rex::hid::IInputDriver& driver,
                                  const std::vector<rex::hid::PadDeviceID>& known) {
   std::vector<rex::hid::PadDevice> devices;
@@ -85,7 +89,7 @@ rex::hid::PadDeviceID FindNewPad(TrackingContext& context, rex::hid::IInputDrive
     context.RunPosted();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
-      if (std::ranges::find(known, device.id) == known.end()) {
+      if (std::ranges::find(known, device.id) == known.end() && device.name == kVirtualPadName) {
         return device.id;
       }
     }
@@ -157,7 +161,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
   desc.button_mask = 0x7FFF;
   desc.axis_mask = 0x3F;
-  desc.name = "virtual pad";
+  desc.name = kVirtualPadName;
   const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
@@ -196,7 +200,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
   desc.button_mask = 0x7FFF;
   desc.axis_mask = 0x3F;
-  desc.name = "virtual pad";
+  desc.name = kVirtualPadName;
   const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
