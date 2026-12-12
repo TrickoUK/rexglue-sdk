@@ -742,8 +742,12 @@ REX_TEST_CASE("xmp: shutdown stops playback, closes the stream and plays nothing
   TonePlayer p;
   p.files["long"] = "tone 1000 4800000 48000";
   p.player->AddPlaylist(MakePlaylist(5, {u"long"}));
+  {
+    std::lock_guard lock(p.output->mutex);
+    p.output->hold = true;  // The worker fills the queue and waits.
+  }
   REQUIRE(p.player->Play(5, 0));
-  REQUIRE(WaitUntil([&] { return !p.Frames().empty(); }));
+  REQUIRE(WaitUntil([&] { return p.Frames().size() == 8; }));
   p.player->Shutdown();
   CHECK(p.player->GetState() == XMPPlayer::State::kIdle);
   {

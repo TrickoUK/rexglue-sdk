@@ -175,8 +175,8 @@ class XMPApp : public rex::xam::XAMApplet {
 
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
-  /** Stops playback and the player's worker for good, as the title stops. */
-  void StopTitleAudio() { player_->Shutdown(); }
+  /** Stops playback for good as the title stops; the worker ends on its own (joined at destruction). */
+  void StopTitleAudio() { player_->RequestStop(); }
 
   /** The player, for tests. */
   XMPPlayer& GetPlayer() { return *player_; }

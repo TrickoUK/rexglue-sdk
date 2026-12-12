@@ -79,25 +79,25 @@ XMPPlayer::~XMPPlayer() {
   Shutdown();
 }
 
-void XMPPlayer::Shutdown() {
+void XMPPlayer::RequestStop() {
   {
     std::lock_guard lock(mutex_);
-    if (quit_) {
-      return;
-    }
     quit_ = true;
+    // The title is stopping: no notification is sent for this.
+    active_.reset();
+    index_ = 0;
+    ++song_serial_;
+    state_ = State::kIdle;
+    pending_notifications_.clear();
   }
   wake_.notify_all();
-  if (worker_.joinable()) {
+}
+
+void XMPPlayer::Shutdown() {
+  RequestStop();
+  if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) {
     worker_.join();
   }
-  // The title is stopping: no notification is sent for this.
-  std::lock_guard lock(mutex_);
-  active_.reset();
-  index_ = 0;
-  ++song_serial_;
-  state_ = State::kIdle;
-  pending_notifications_.clear();
 }
 
 void XMPPlayer::AddPlaylist(std::unique_ptr<XMPPlaylist> playlist) {
@@ -398,6 +398,7 @@ void XMPPlayer::WorkerMain() {
 
   std::unique_ptr<IMusicOutput> output;
   bool output_made = false;
+  bool warned_no_output = false;
   bool output_open = false;
   bool paced_by_clock = false;
   auto clock_next = std::chrono::steady_clock::now();
@@ -531,8 +532,9 @@ void XMPPlayer::WorkerMain() {
       if (config_.make_output) {
         output = config_.make_output();
       }
-      if (!output) {
+      if (!output && !warned_no_output) {
         REXXAM_WARN("XMP: no audio output, songs play in silence");
+        warned_no_output = true;
       }
     }
     if (!output_open && !paced_by_clock) {
@@ -553,8 +555,11 @@ void XMPPlayer::WorkerMain() {
         if (opened) {
           output_open = true;
         } else {
-          REXXAM_WARN("XMP: the music stream did not open ({}), songs play in silence",
-                      opened.error().message);
+          if (!warned_no_output) {
+            REXXAM_WARN("XMP: the music stream did not open ({}), songs play in silence",
+                        opened.error().message);
+            warned_no_output = true;
+          }
           output.reset();
           paced_by_clock = true;
           clock_next = std::chrono::steady_clock::now();

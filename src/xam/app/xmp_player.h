@@ -140,9 +140,11 @@ class XMPPlayer {
   ~XMPPlayer();
 
   /**
-   * Stops playback, closes the music stream and ends the worker. Later calls keep the playlist state
-   * but play nothing.
+   * Stops playback and tells the worker to close the music stream and end, without waiting for it.
+   * Later calls keep the playlist state but play nothing.
    */
+  void RequestStop();
+  /** RequestStop, then waits for the worker to end. */
   void Shutdown();
   XMPPlayer(const XMPPlayer&) = delete;
   XMPPlayer& operator=(const XMPPlayer&) = delete;
