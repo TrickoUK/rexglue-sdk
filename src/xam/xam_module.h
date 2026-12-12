@@ -33,7 +33,7 @@ namespace rex::xam {
 struct XAMSettings {
   Setting<bool>* headless = nullptr;    /**< System dialogs return immediately without showing. */
   Setting<u32>* user_country = nullptr; /**< Console country code. */
-  Setting<u32>* license_mask = nullptr; /**< Content license mask. */
+  Setting<u32>* license_mask = nullptr; /**< The title's own license mask. */
   Setting<u32>* content_license_mask = nullptr; /**< License bits granted to every add-on. */
 };
 

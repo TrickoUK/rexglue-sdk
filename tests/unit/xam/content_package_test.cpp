@@ -1067,6 +1067,24 @@ REX_TEST_CASE("An add-on open is licensed by default; kernel.content_license_mas
     REQUIRE(manager.CloseContent("dlc1"));
     REQUIRE(manager.CloseContent("dlc2"));
 
+    // kernel.license_mask is the title's own mask only: the title gets exactly its bits whatever
+    // the add-on forcing is, and add-on opens never get them.
+    const rex::ScopeGuard reset_title_mask(
+        [] { (void)REX_SETTINGS().Reset("kernel.license_mask"); });
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.license_mask", "8"));
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "0"));
+    CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0x1));
+    CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0x0));
+    REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
+    CHECK(c.Load32(title_mask) == 0x8);
+    REQUIRE(manager.CloseContent("dlc1"));
+    REQUIRE(manager.CloseContent("dlc2"));
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask",
+                                   "4294967295"));
+    REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
+    CHECK(c.Load32(title_mask) == 0x8);
+    (void)REX_SETTINGS().Reset("kernel.license_mask");
+
     // Content that is not an add-on is not licensed: a saved game opens with mask 0.
     rex::kernel::XCONTENT_AGGREGATE_DATA save{};
     save.device_id = 1;
