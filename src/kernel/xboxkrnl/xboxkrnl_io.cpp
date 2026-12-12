@@ -248,10 +248,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
         "path='{}' -> {:#x}",
         target_path, result);
   } else {
-    REXKRNL_TRACE(
-        "NtCreateFile -> "
-        "{:#x} handle={:#x}",
-        result, handle);
+    REXKRNL_TRACE("NtCreateFile path='{}' -> {:#x} handle={:#x}", target_path, result, handle);
   }
   return result;
 }

@@ -37,6 +37,11 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
   REX_SETTING(std::filesystem::path, update_root, "",
               "Title update files as a folder, package or disc image, empty for none",
               kLockedInGame);
+  REX_SETTING(std::filesystem::path, content_install_dir, "",
+              "Folder of add-on packages (marketplace content) installed in place for the title at "
+              "launch, its subfolders included. A package deleted in game comes back at the next "
+              "launch. Title updates go through update_root. Empty installs nothing",
+              kLockedInGame);
   REX_SETTING(std::filesystem::path, metadata_root, "",
               "Achievement icons and other title metadata. When empty, the runtime searches near "
               "title.game_root",

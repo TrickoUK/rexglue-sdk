@@ -119,6 +119,8 @@ class ContentManager final : public rex::xam::IContentManager {
       const std::filesystem::path& package_path) const override;
   [[nodiscard]] Result<kernel::XCONTENT_AGGREGATE_DATA> InstallContent(
       const std::filesystem::path& package_path, const InstallOptions& options = {}) override;
+  std::vector<FolderInstallEntry> InstallContentFolder(
+      const std::filesystem::path& folder, u32 title_id = kernel::kRunningTitleID) override;
   [[nodiscard]] Result<void> SetContentEnabled(const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                bool enabled, std::optional<u64> xuid) override;
   [[nodiscard]] std::vector<InstalledPackage> ListInstalledPackages(
