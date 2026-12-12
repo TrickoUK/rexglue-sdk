@@ -203,10 +203,11 @@ class IContentManager : public NonCopyable {
   /**
    * Installs in place every content package of a title found under a folder, its subfolders
    * included, that is not installed yet, and logs one line per package. Files that are not content
-   * packages are skipped quietly. A package of another title and a saved game (an in place package
-   * is read only) are skipped, and an SVOD package fails (only STFS installs in place). A package
-   * whose folder in the content tree exists but was not made by InstallContent is skipped, so
-   * nothing the title wrote is replaced.
+   * packages are skipped quietly. A package of another title, a saved game (an in place package is
+   * read only), a title update or installer (type 000B0000, not applied from the content tree) and
+   * a second file with the name of a package already seen are skipped, and an SVOD package fails
+   * (only STFS installs in place). A package whose folder in the content tree exists but was not
+   * made by InstallContent is skipped, so nothing the title wrote is replaced.
    *
    * @param folder The folder to scan. Nothing happens when it does not exist.
    * @param title_id The title, 0xFFFFFFFF for the running title.

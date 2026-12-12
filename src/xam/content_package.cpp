@@ -12,6 +12,7 @@
 #include <charconv>
 #include <chrono>
 #include <format>
+#include <map>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -369,6 +370,8 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
   std::ranges::sort(files);
 
   const std::vector<InstalledPackage> installed = ListInstalledPackages(title_id);
+  // The packages of this pass by content type and name, so a second file of the same name is named.
+  std::map<std::pair<u32, std::string>, std::filesystem::path> seen;
   for (const std::filesystem::path& file : files) {
     auto inspected = InspectPackage(file);
     if (!inspected) {
@@ -386,10 +389,17 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
     data.xuid = 0;
     data.SetFileName(file_name);
 
+    const auto key = std::pair{static_cast<u32>(entry.info.content_type), file_name};
+    const auto first = seen.find(key);
     if (entry.info.title_id != title_id) {
       entry.reason = std::format("content for title {:08X}", entry.info.title_id);
     } else if (entry.info.content_type == kernel::XContentType::kSavedGame) {
       entry.reason = "a saved game, which cannot be written in place";
+    } else if (entry.info.content_type == kernel::XContentType::kInstaller) {
+      entry.reason = "a title update or installer, which is not applied from the content tree";
+    } else if (first != seen.end()) {
+      entry.reason = std::format("a package of the same name is in '{}'",
+                                 rex::string::PathToUTF8(first->second.lexically_relative(folder)));
     } else if (std::ranges::any_of(installed, [&](const InstalledPackage& package) {
                  return package.data.content_type == data.content_type &&
                         package.data.GetFileName() == file_name;
@@ -406,12 +416,16 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
       entry.outcome = Outcome::kInstalled;
     }
 
+    if (entry.info.title_id == title_id && first == seen.end()) {
+      seen.emplace(key, file);
+    }
     const auto english = entry.info.display_names.find(kernel::XLanguage::kEnglish);
     const std::string display_name =
         english != entry.info.display_names.end() ? rex::string::ToUTF8(english->second) : "";
-    const std::string line = std::format("content package '{}' type {:08X} title {:08X} \"{}\"",
-                                         file_name, static_cast<u32>(entry.info.content_type),
-                                         entry.info.title_id, display_name);
+    const std::string line = std::format(
+        "content package '{}' type {:08X} title {:08X} \"{}\"",
+        rex::string::PathToUTF8(file.lexically_relative(folder)),
+        static_cast<u32>(entry.info.content_type), entry.info.title_id, display_name);
     switch (entry.outcome) {
       case Outcome::kInstalled:
         REXSYS_INFO("{} installed in place, license mask {:08X}", line, entry.info.license_mask);

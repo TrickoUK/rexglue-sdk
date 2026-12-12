@@ -509,3 +509,46 @@ REX_TEST_CASE("InstallContentFolder installs the title's packages in place once"
     CHECK(manager.InstallContentFolder(fixture.GetRoot() / "missing", kPackageTitleId).empty());
   });
 }
+
+REX_TEST_CASE("InstallContentFolder walks a tree with odd names and skips duplicates and updates",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "tree";
+    const std::filesystem::path odd = folder / std::filesystem::path(u8"Pack \u2013 one") / "inner";
+    const std::filesystem::path other = folder / std::filesystem::path(u8"Pack \u2013 two");
+    std::filesystem::create_directories(odd);
+    std::filesystem::create_directories(other);
+    const auto add = [&](const std::filesystem::path& path, rex::kernel::XContentType type) {
+      std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", path);
+      SetPackageTitle(path, kPackageTitleId, type);
+    };
+    constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+    add(odd / "SAMENAME", kAddOn);
+    add(other / "SAMENAME", kAddOn);
+    add(other / "UPDATE", rex::kernel::XContentType::kInstaller);
+    {
+      std::ofstream junk(folder / ".DS_Store", std::ios::binary);
+      junk << "not a package";
+    }
+
+    const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[0].path == odd / "SAMENAME");
+    CHECK(entries[0].outcome == Outcome::kInstalled);
+    CHECK(entries[1].path == other / "SAMENAME");
+    CHECK(entries[1].outcome == Outcome::kSkipped);
+    CHECK(entries[1].reason.contains("same name"));
+    CHECK(entries[2].path == other / "UPDATE");
+    CHECK(entries[2].outcome == Outcome::kSkipped);
+    const auto packages = manager.ListInstalledPackages(kPackageTitleId);
+    REQUIRE(packages.size() == 1);
+    CHECK(packages[0].in_place);
+    CHECK(packages[0].data.content_type == kAddOn);
+    REQUIRE(manager.OpenContent("dlc", 0, packages[0].data));
+    CHECK(c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt"));
+    REQUIRE(manager.CloseContent("dlc"));
+  });
+}
