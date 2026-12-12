@@ -37,6 +37,8 @@ set(REXXAM_SOURCES
     app/xgi_app.cpp
     app/xlivebase_app.cpp
     app/xmp_app.cpp
+    app/xmp_decoder.cpp
+    app/xmp_player.cpp
 )
 
 list(TRANSFORM REXXAM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
@@ -68,6 +70,11 @@ foreach (xam_target rexxam-objects rexxam)
     PUBLIC rexbase rexppc simde
     PRIVATE tomlplusplus
   )
+
+  if (REXGLUE_XMP_DECODER)
+    target_link_libraries(${xam_target} PRIVATE libavformat libavcodec libavutil)
+    target_compile_definitions(${xam_target} PRIVATE REXGLUE_XMP_DECODER=1)
+  endif ()
 
   if (REXGLUE_ENABLE_TRACY)
     target_link_libraries(

@@ -383,6 +383,9 @@ void kernel::TitleState::TerminateTitle() {
   if (apu_) {
     apu_->Silence();
   }
+  if (xam_) {
+    xam_->StopTitleAudio();
+  }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   const bool notification_overran = RunTitleTerminateNotifications(timeout);
   StopGuestThreads(timeout, notification_overran);
@@ -442,6 +445,9 @@ void kernel::TitleState::StopGuestThreads(std::chrono::milliseconds timeout,
 void kernel::TitleState::StopThreads() {
   if (apu_) {
     apu_->Silence();
+  }
+  if (xam_) {
+    xam_->StopTitleAudio();
   }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   StopGuestThreads(timeout);

@@ -1,5 +1,9 @@
 set(CMAKE_FOLDER "tests/unit")
 
+if (REXGLUE_XMP_DECODER)
+  add_subdirectory(xam/ffmpeg_encoders)
+endif ()
+
 add_executable(
   unit_tests
   test_memory.cpp
@@ -228,6 +232,7 @@ add_executable(
   kernel/call_test.cpp
   xam/language_test.cpp
   xam/xam_info_test.cpp
+  xam/xmp_player_test.cpp
   kernel/thread_wait_test.cpp
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp
@@ -358,6 +363,10 @@ target_link_libraries(
           SDL3::Headers
           rex-vulkan-headers
 )
+if (REXGLUE_XMP_DECODER)
+  target_link_libraries(unit_tests PRIVATE rex_test_ffmpeg_encoders libavformat)
+  target_compile_definitions(unit_tests PRIVATE REXGLUE_XMP_DECODER=1)
+endif ()
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
                      REX_BUILDING_UI REX_BUILDING_APU

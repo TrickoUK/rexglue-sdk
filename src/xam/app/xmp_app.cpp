@@ -10,6 +10,13 @@
  */
 
 #include "xam/app/xam_apps.h"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/file_system.h>
 #include <rex/logging/log_category.h>
 #include "xam/categories.h"
 #include <rex/kernel/object/kernel_thread.h>
@@ -19,6 +26,7 @@
 #include <rex/xam/title_lifecycle.h>
 #include <rex/kernel/object/notification_broadcaster.h>
 #include "xam/stub_log.h"
+#include "xam/xam_module.h"
 #include "xam/xam_state.h"
 
 namespace rex {
@@ -43,36 +51,100 @@ struct XMP_SONG_IN {
 };
 REX_STATIC_ASSERT_SIZE(XMP_SONG_IN, 36);
 
+constexpr size_t kSongInfoTextLength = 40;
+
+// XMP_SONGINFO as Xenia Canary lays it out: 40 character strings.
 struct XMP_SONG_INFO {
   be_u32 handle;
   u8 unknown[572];
-  be_u16 name[20];
-  be_u16 artist[20];
-  be_u16 album[20];
-  be_u16 album_artist[20];
-  be_u16 genre[20];
+  be_u16 name[kSongInfoTextLength];
+  be_u16 artist[kSongInfoTextLength];
+  be_u16 album[kSongInfoTextLength];
+  be_u16 album_artist[kSongInfoTextLength];
+  be_u16 genre[kSongInfoTextLength];
   be_u32 track_number;
   be_u32 duration_ms;
   be_u32 format;
+  be_u32 unknown_end;
 };
-REX_STATIC_ASSERT_SIZE(XMP_SONG_INFO, 788);
+REX_STATIC_ASSERT_SIZE(XMP_SONG_INFO, 0x3E0);
 static_assert(offsetof(XMP_SONG_INFO, name) == 4 + 572);
-static_assert(offsetof(XMP_SONG_INFO, track_number) == 4 + 572 + 200);
+static_assert(offsetof(XMP_SONG_INFO, track_number) == 4 + 572 + 400);
+
+/** Writes a string into a fixed song info field, cut to fit with its terminator. */
+void StoreSongText(be_u16 (&field)[kSongInfoTextLength], const std::u16string& text) {
+  const size_t count = std::min(text.size(), kSongInfoTextLength - 1);
+  for (size_t i = 0; i < kSongInfoTextLength; ++i) {
+    field[i] = i < count ? static_cast<u16>(text[i]) : u16{0};
+  }
+}
 
 }  // namespace
 
-XMPApp::XMPApp(const XAMKernelInterfaces& title)
-    : rex::xam::XAMApplet(title, 0xFA),
-      state_(State::kIdle),
-      playback_client_(PlaybackClient::kTitle),
-      playback_mode_(PlaybackMode::kUnknown),
-      repeat_mode_(RepeatMode::kUnknown),
-      unknown_flags_(0),
-      volume_(1.0f),
-      active_playlist_(nullptr),
-      active_song_index_(0),
-      next_playlist_handle_(1),
-      next_song_handle_(1) {}
+XMPPlayer::Config XMPApp::MakeDefaultConfig(const XAMKernelInterfaces& title) {
+  XMPPlayer::Config config;
+  const XMPSettings* settings = GetXMPSettings();
+  config.decode = settings ? settings->music.Get() : true;
+  filesystem::IFileSystem* file_system = &title.file_system;
+  config.loader = [file_system](std::string_view path) -> Result<std::vector<u8>> {
+    filesystem::OpenOptions options;
+    options.require_file = true;
+    auto opened = file_system->Open(path, options);
+    if (!opened) {
+      return Err<std::vector<u8>>(opened.error());
+    }
+    const u64 size = opened->file->GetInfo().size;
+    constexpr u64 kMaxSongBytes = 256ull * 1024 * 1024;
+    if (size > kMaxSongBytes) {
+      return Err<std::vector<u8>>(ErrorCategory::kIO, std::format("the file is {} bytes", size));
+    }
+    std::vector<u8> data(static_cast<size_t>(size));
+    size_t done = 0;
+    while (done < data.size()) {
+      auto read = opened->file->Read(std::span<u8>(data).subspan(done), done);
+      if (!read) {
+        return Err<std::vector<u8>>(read.error());
+      }
+      if (*read == 0) {
+        break;
+      }
+      done += *read;
+    }
+    data.resize(done);
+    return data;
+  };
+  config.make_output = [] { return CreateAudioSystemMusicOutput(); };
+  config.user_gain = [] {
+    const XMPSettings* settings = GetXMPSettings();
+    return settings ? static_cast<f32>(settings->music_volume.Get()) : 1.0f;
+  };
+  return config;
+}
+
+XMPApp::XMPApp(const XAMKernelInterfaces& title) : XMPApp(title, MakeDefaultConfig(title)) {}
+
+XMPApp::XMPApp(const XAMKernelInterfaces& title, XMPPlayer::Config config)
+    : rex::xam::XAMApplet(title, 0xFA) {
+  if (!config.decode) {
+    REXXAM_INFO("XMP: title playlist music is off (xmp.music=false)");
+  }
+  config.on_state_changed = [this](XMPPlayer::State state) {
+    BroadcastNotification(kMsgStateChanged, static_cast<u32>(state));
+  };
+  player_ = std::make_unique<XMPPlayer>(std::move(config));
+}
+
+XMPApp::~XMPApp() {
+  // Stops the worker before the title's state goes away.
+  player_.reset();
+}
+
+void XMPApp::BroadcastNotification(u32 id, u32 data) {
+  // The worker thread reports song changes too, so the state is looked up rather than required.
+  if (XAMState* xam = FindCurrentXAM()) {
+    xam->GetTitle().notifier.BroadcastNotification(id, data);
+  }
+}
 
 kernel::X_HRESULT XMPApp::XMPGetStatus(u32 state_ptr) {
   if (!CurrentTitle().threads.GetCallingThread()->IsMainThread()) {
@@ -81,7 +153,7 @@ kernel::X_HRESULT XMPApp::XMPGetStatus(u32 state_ptr) {
   }
 
   REXXAM_TRACE("XMPGetStatus({:08X})", state_ptr);
-  *membase_.TranslateVirtual<be_u32*>(state_ptr) = static_cast<u32>(state_);
+  *membase_.TranslateVirtual<be_u32*>(state_ptr) = static_cast<u32>(player_->GetState());
   return kernel::X_E_SUCCESS;
 }
 
@@ -95,15 +167,24 @@ kernel::X_HRESULT XMPApp::XMPCreateTitlePlaylist(u32 songs_ptr, u32 song_count,
       songs_ptr, song_count, playlist_name_ptr, rex::string::ToUTF8(playlist_name), flags,
       out_song_handles, out_playlist_handle);
   auto playlist = std::make_unique<Playlist>();
-  playlist->handle = ++next_playlist_handle_;
+  {
+    std::lock_guard lock(mutex_);
+    playlist->handle = ++next_playlist_handle_;
+  }
   playlist->name = playlist_name;
   playlist->flags = flags;
   if (songs_ptr) {
     for (u32 i = 0; i < song_count; ++i) {
-      auto song = std::make_unique<Song>();
-      song->handle = ++next_song_handle_;
+      auto song = std::make_shared<Song>();
+      {
+        std::lock_guard lock(mutex_);
+        song->handle = ++next_song_handle_;
+      }
       const auto& in = membase_.TranslateVirtual<const XMP_SONG_IN*>(songs_ptr)[i];
       auto read_string = [this](u32 address) {
+        if (!address) {
+          return std::u16string();
+        }
         return memory::load_and_swap<std::u16string>(membase_.TranslateVirtual(address));
       };
       song->file_path = read_string(in.file_path);
@@ -115,6 +196,9 @@ kernel::X_HRESULT XMPApp::XMPCreateTitlePlaylist(u32 songs_ptr, u32 song_count,
       song->track_number = in.track_number;
       song->duration_ms = in.duration_ms;
       song->format = static_cast<Song::Format>(u32{in.format});
+      REXXAM_DEBUG("XMP: playlist {:08X} song {} {:08X} '{}' format {}", playlist->handle, i,
+                   song->handle, rex::string::ToUTF8(song->file_path),
+                   static_cast<u32>(song->format));
       if (out_song_handles) {
         *membase_.TranslateVirtual<be_u32*>(out_song_handles + (i * 4)) = song->handle;
       }
@@ -124,114 +208,61 @@ kernel::X_HRESULT XMPApp::XMPCreateTitlePlaylist(u32 songs_ptr, u32 song_count,
   if (out_playlist_handle) {
     *membase_.TranslateVirtual<be_u32*>(out_playlist_handle) = playlist->handle;
   }
-
-  const u32 handle = playlist->handle;
-  std::lock_guard lock(mutex_);
-  playlists_.emplace(handle, std::move(playlist));
+  REXXAM_INFO("XMP: title playlist {:08X} '{}' created with {} songs", playlist->handle,
+              rex::string::ToUTF8(playlist_name), playlist->songs.size());
+  player_->AddPlaylist(std::move(playlist));
   return kernel::X_E_SUCCESS;
 }
 
 kernel::X_HRESULT XMPApp::XMPDeleteTitlePlaylist(u32 playlist_handle) {
   REXXAM_DEBUG("XMPDeleteTitlePlaylist({:08X})", playlist_handle);
-  std::unique_ptr<Playlist> playlist;
-  {
-    std::lock_guard lock(mutex_);
-    auto it = playlists_.find(playlist_handle);
-    if (it != playlists_.end()) {
-      playlist = std::move(it->second);
-      playlists_.erase(it);
-    }
-  }
-  if (!playlist) {
+  if (!player_->RemovePlaylist(playlist_handle)) {
     REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
-  }
-  if (playlist.get() == active_playlist_) {
-    XMPStop(0);
   }
   return kernel::X_E_SUCCESS;
 }
 
 kernel::X_HRESULT XMPApp::XMPPlayTitlePlaylist(u32 playlist_handle, u32 song_handle) {
   REXXAM_DEBUG("XMPPlayTitlePlaylist({:08X}, {:08X})", playlist_handle, song_handle);
-  Playlist* playlist = nullptr;
-  {
-    std::lock_guard lock(mutex_);
-    auto it = playlists_.find(playlist_handle);
-    if (it != playlists_.end()) {
-      playlist = it->second.get();
-    }
-  }
-  if (!playlist) {
+  if (!player_->HasPlaylist(playlist_handle)) {
     REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
   }
-
-  if (playback_client_ == PlaybackClient::kSystem) {
-    REXXAM_WARN("XMPPlayTitlePlaylist: System playback is enabled!");
+  if (controller_ != PlaybackController::kTitle) {
+    REXXAM_WARN("XMPPlayTitlePlaylist: the playback controller is {}, not the title",
+                static_cast<u32>(controller_.load()));
     return kernel::X_E_SUCCESS;
   }
-
-  REX_XAM_STUB("Playlist playback");
-  active_playlist_ = playlist;
-  active_song_index_ = 0;
-  state_ = State::kPlaying;
-  OnStateChanged();
-  CurrentTitle().notifier.BroadcastNotification(kMsgPlaybackBehaviorChanged, 1);
+  player_->Play(playlist_handle, song_handle);
+  BroadcastNotification(kMsgPlaybackBehaviorChanged, 1);
   return kernel::X_E_SUCCESS;
 }
 
 kernel::X_HRESULT XMPApp::XMPContinue() {
   REXXAM_DEBUG("XMPContinue()");
-  if (state_ == State::kPaused) {
-    state_ = State::kPlaying;
-  }
-  OnStateChanged();
+  player_->Continue();
   return kernel::X_E_SUCCESS;
 }
 
-kernel::X_HRESULT XMPApp::XMPStop(u32 unk) {
-  REX_ASSERT(unk == 0);
-  REXXAM_DEBUG("XMPStop({:08X})", unk);
-  active_playlist_ = nullptr;
-  active_song_index_ = 0;
-  state_ = State::kIdle;
-  OnStateChanged();
+kernel::X_HRESULT XMPApp::XMPStop(u32 no_wait) {
+  REXXAM_DEBUG("XMPStop({:08X})", no_wait);
+  player_->Stop();
   return kernel::X_E_SUCCESS;
 }
 
 kernel::X_HRESULT XMPApp::XMPPause() {
   REXXAM_DEBUG("XMPPause()");
-  if (state_ == State::kPlaying) {
-    state_ = State::kPaused;
-  }
-  OnStateChanged();
+  player_->Pause();
   return kernel::X_E_SUCCESS;
 }
 
 kernel::X_HRESULT XMPApp::XMPNext() {
   REXXAM_DEBUG("XMPNext()");
-  if (!active_playlist_ || active_playlist_->songs.empty()) {
-    return kernel::X_E_NOTFOUND;
-  }
-  state_ = State::kPlaying;
-  active_song_index_ = (active_song_index_ + 1) % active_playlist_->songs.size();
-  OnStateChanged();
-  return kernel::X_E_SUCCESS;
+  return player_->Next() ? kernel::X_E_SUCCESS : kernel::X_E_NOTFOUND;
 }
 
 kernel::X_HRESULT XMPApp::XMPPrevious() {
   REXXAM_DEBUG("XMPPrevious()");
-  if (!active_playlist_ || active_playlist_->songs.empty()) {
-    return kernel::X_E_NOTFOUND;
-  }
-  state_ = State::kPlaying;
-  active_song_index_ =
-      active_song_index_ ? active_song_index_ - 1 : active_playlist_->songs.size() - 1;
-  OnStateChanged();
-  return kernel::X_E_SUCCESS;
-}
-
-void XMPApp::OnStateChanged() {
-  CurrentTitle().notifier.BroadcastNotification(kMsgStateChanged, static_cast<u32>(state_));
+  return player_->Previous() ? kernel::X_E_SUCCESS : kernel::X_E_NOTFOUND;
 }
 
 kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) {
@@ -262,7 +293,6 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
       REX_STATIC_ASSERT_SIZE(decltype(*args), 8);
 
-      REX_ASSERT(args->xmp_client == 0x00000002);
       return XMPStop(args->unk);
     }
     case 0x00070005: {
@@ -294,10 +324,10 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       REXXAM_DEBUG("XMPSetPlaybackBehavior({:08X}, {:08X}, {:08X})",
                    static_cast<u32>(args->playback_mode), static_cast<u32>(args->repeat_mode),
                    static_cast<u32>(args->flags));
-      playback_mode_ = static_cast<PlaybackMode>(static_cast<u32>(args->playback_mode));
-      repeat_mode_ = static_cast<RepeatMode>(static_cast<u32>(args->repeat_mode));
-      unknown_flags_ = args->flags;
-      CurrentTitle().notifier.BroadcastNotification(kMsgPlaybackBehaviorChanged, 0);
+      player_->SetBehavior(static_cast<PlaybackMode>(static_cast<u32>(args->playback_mode)),
+                           static_cast<RepeatMode>(static_cast<u32>(args->repeat_mode)),
+                           args->flags);
+      BroadcastNotification(kMsgPlaybackBehaviorChanged, 0);
       return kernel::X_E_SUCCESS;
     }
     case 0x00070009: {
@@ -321,7 +351,7 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
 
       REX_ASSERT(args->xmp_client == 0x00000002);
       REXXAM_DEBUG("XMPGetVolume({:08X})", static_cast<u32>(args->volume_ptr));
-      *membase_.TranslateVirtual<be_f32*>(args->volume_ptr) = volume_;
+      *membase_.TranslateVirtual<be_f32*>(args->volume_ptr) = player_->GetVolume();
       return kernel::X_E_SUCCESS;
     }
     case 0x0007000C: {
@@ -334,7 +364,7 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
 
       REX_ASSERT(args->xmp_client == 0x00000002);
       REXXAM_DEBUG("XMPSetVolume({:g})", static_cast<f32>(args->value));
-      volume_ = args->value;
+      player_->SetVolume(args->value);
       return kernel::X_E_SUCCESS;
     }
     case 0x0007000D: {
@@ -380,18 +410,19 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       auto* info = membase_.TranslateVirtual<XMP_SONG_INFO*>(args->info_ptr);
       REX_ASSERT(args->xmp_client == 0x00000002);
       REX_ASSERT(args->unk_ptr == 0);
-      REXXAM_ERROR("XMPGetInfo?({:08X}, {:08X})", static_cast<u32>(args->unk_ptr),
+      REXXAM_DEBUG("XMPGetCurrentSong({:08X}, {:08X})", static_cast<u32>(args->unk_ptr),
                    static_cast<u32>(args->info_ptr));
-      if (!active_playlist_ || active_playlist_->songs.empty()) {
+      auto song = player_->GetCurrentSong();
+      if (!song) {
         return kernel::X_E_FAIL;
       }
-      auto& song = active_playlist_->songs[active_song_index_];
+      std::memset(info, 0, sizeof(XMP_SONG_INFO));
       info->handle = song->handle;
-      memory::store_and_swap<std::u16string>(info->name, song->name);
-      memory::store_and_swap<std::u16string>(info->artist, song->artist);
-      memory::store_and_swap<std::u16string>(info->album, song->album);
-      memory::store_and_swap<std::u16string>(info->album_artist, song->album_artist);
-      memory::store_and_swap<std::u16string>(info->genre, song->genre);
+      StoreSongText(info->name, song->name);
+      StoreSongText(info->artist, song->artist);
+      StoreSongText(info->album, song->album);
+      StoreSongText(info->album_artist, song->album_artist);
+      StoreSongText(info->genre, song->genre);
       info->track_number = song->track_number;
       info->duration_ms = song->duration_ms;
       info->format = static_cast<u32>(song->format);
@@ -414,18 +445,23 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       struct {
         be_u32 xmp_client;
         be_u32 controller;
-        be_u32 playback_client;
+        be_u32 locked;
       }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
       REX_STATIC_ASSERT_SIZE(decltype(*args), 12);
 
-      REX_ASSERT((args->xmp_client == 0x00000002 && args->controller == 0x00000000) ||
-                 (args->xmp_client == 0x00000000 && args->controller == 0x00000001));
-      REXXAM_DEBUG("XMPSetPlaybackController({:08X}, {:08X})", static_cast<u32>(args->controller),
-                   static_cast<u32>(args->playback_client));
-
-      playback_client_ = static_cast<PlaybackClient>(static_cast<u32>(args->playback_client));
-      CurrentTitle().notifier.BroadcastNotification(kMsgPlaybackControllerChanged,
-                                                    !args->playback_client);
+      // The fields are the client, the controller asked for and a lock word. A title (client 2)
+      // takes control with controller 0 (XMPOverrideBackgroundMusic) or gives it back with 4
+      // (XMPRestoreBackgroundMusic); no system music plays here, so control stays with the title.
+      // The lock word is only reported back.
+      const auto requested = static_cast<PlaybackController>(static_cast<u32>(args->controller));
+      REXXAM_DEBUG("XMPSetPlaybackController({:08X}, {:08X}, {:08X})",
+                   static_cast<u32>(args->xmp_client), static_cast<u32>(args->controller),
+                   static_cast<u32>(args->locked));
+      controller_ =
+          requested == PlaybackController::kRestore ? PlaybackController::kTitle : requested;
+      controller_locked_ = args->locked != 0;
+      BroadcastNotification(kMsgPlaybackControllerChanged,
+                            controller_ == PlaybackController::kTitle ? 1 : 0);
       return kernel::X_E_SUCCESS;
     }
     case 0x0007001B: {
@@ -441,8 +477,9 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       REXXAM_DEBUG("XMPGetPlaybackController({:08X}, {:08X}, {:08X})",
                    static_cast<u32>(args->xmp_client), static_cast<u32>(args->controller_ptr),
                    static_cast<u32>(args->locked_ptr));
-      *membase_.TranslateVirtual<be_u32*>(args->controller_ptr) = 0;
-      *membase_.TranslateVirtual<be_u32*>(args->locked_ptr) = 0;
+      *membase_.TranslateVirtual<be_u32*>(args->controller_ptr) =
+          static_cast<u32>(controller_.load());
+      *membase_.TranslateVirtual<be_u32*>(args->locked_ptr) = controller_locked_ ? 1 : 0;
       return kernel::X_E_SUCCESS;
     }
     case 0x00070029: {
@@ -461,13 +498,13 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
                    static_cast<u32>(args->repeat_mode_ptr), static_cast<u32>(args->unk3_ptr));
       if (args->playback_mode_ptr) {
         *membase_.TranslateVirtual<be_u32*>(args->playback_mode_ptr) =
-            static_cast<u32>(playback_mode_);
+            static_cast<u32>(player_->GetPlaybackMode());
       }
       if (args->repeat_mode_ptr) {
-        *membase_.TranslateVirtual<be_u32*>(args->repeat_mode_ptr) = static_cast<u32>(repeat_mode_);
+        *membase_.TranslateVirtual<be_u32*>(args->repeat_mode_ptr) = static_cast<u32>(player_->GetRepeatMode());
       }
       if (args->unk3_ptr) {
-        *membase_.TranslateVirtual<be_u32*>(args->unk3_ptr) = unknown_flags_;
+        *membase_.TranslateVirtual<be_u32*>(args->unk3_ptr) = player_->GetPlaybackFlags();
       }
       return kernel::X_E_SUCCESS;
     }

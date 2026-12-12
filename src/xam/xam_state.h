@@ -41,6 +41,10 @@ class IUISystem;
 }  // namespace rex::ui
 
 namespace rex::xam {
+namespace apps {
+class XMPApp;
+}  // namespace apps
+
 
 /** The launch request state that the XAM loader exports keep. */
 struct XAMLoaderState {
@@ -96,6 +100,8 @@ class XAMState : public rex::NonCopyable {
 
   /** Destroys the app manager, which stops the registered apps. */
   void ReleaseApps();
+  /** Stops XMP playlist music for good; the title is stopping. */
+  void StopTitleAudio();
 
   /**
    * Allocates a block from the XAM heap, which XamAlloc hands out for the system heap flag.
@@ -198,6 +204,7 @@ class XAMState : public rex::NonCopyable {
  private:
   XAMTitle title_;
   std::unique_ptr<rex::xam::AppManager> app_manager_;
+  apps::XMPApp* xmp_app_ = nullptr; /**< Owned by app_manager_. */
   std::unique_ptr<rex::xam::UserProfile> user_profile_;
   std::unique_ptr<ContentManager> content_manager_;
   std::unique_ptr<AchievementManager> achievement_manager_;

@@ -689,6 +689,84 @@ if (WIN32)
   target_link_libraries(libavcodec PRIVATE bcrypt)
 endif ()
 
+# libavformat - only the ASF and MP3 demuxers, for the XMP music player (title playlist songs are
+# WMA in ASF or MP3 files). The demuxer, muxer and protocol lists are the checked in
+# libavformat/*_list.c files of the FFmpeg tree, which name the ASF and MP3 demuxers and the file
+# protocol unconditionally, so it is built only where the platform's FFmpeg config enables those and
+# the WMA v2 and MP3 decoders. Elsewhere REXGLUE_XMP_DECODER is off and title music stays silent.
+if (WIN32)
+  set(_ffmpeg_os windows)
+elseif (APPLE)
+  set(_ffmpeg_os macos)
+elseif (ANDROID)
+  set(_ffmpeg_os android)
+else ()
+  set(_ffmpeg_os linux)
+endif ()
+if (IS_ARM64)
+  set(_ffmpeg_arch aarch64)
+else ()
+  set(_ffmpeg_arch x86_64)
+endif ()
+file(
+  STRINGS "${FFMPEG_DIR}/config_${_ffmpeg_os}_${_ffmpeg_arch}.h" _ffmpeg_song_config
+  REGEX "^#define CONFIG_(ASF_DEMUXER|MP3_DEMUXER|FILE_PROTOCOL|WMAV2_DECODER|MP3FLOAT_DECODER) 1$"
+)
+list(LENGTH _ffmpeg_song_config _ffmpeg_song_count)
+if (_ffmpeg_song_count EQUAL 5)
+  set(REXGLUE_XMP_DECODER ON CACHE INTERNAL "libavformat with the ASF and MP3 demuxers is built")
+else ()
+  set(REXGLUE_XMP_DECODER OFF CACHE INTERNAL "libavformat with the ASF and MP3 demuxers is built")
+  message(STATUS "FFmpeg config_${_ffmpeg_os}_${_ffmpeg_arch}.h lacks the ASF/MP3 demuxers or "
+                 "decoders: XMP title music is not decoded on this platform")
+endif ()
+if (REXGLUE_XMP_DECODER)
+add_library(
+  libavformat STATIC
+  ${FFMPEG_DIR}/libavformat/allformats.c
+  ${FFMPEG_DIR}/libavformat/avio.c
+  ${FFMPEG_DIR}/libavformat/aviobuf.c
+  ${FFMPEG_DIR}/libavformat/dump.c
+  ${FFMPEG_DIR}/libavformat/format.c
+  ${FFMPEG_DIR}/libavformat/id3v1.c
+  ${FFMPEG_DIR}/libavformat/id3v2.c
+  ${FFMPEG_DIR}/libavformat/metadata.c
+  ${FFMPEG_DIR}/libavformat/mux.c
+  ${FFMPEG_DIR}/libavformat/options.c
+  ${FFMPEG_DIR}/libavformat/os_support.c
+  ${FFMPEG_DIR}/libavformat/protocols.c
+  ${FFMPEG_DIR}/libavformat/riff.c
+  ${FFMPEG_DIR}/libavformat/sdp.c
+  ${FFMPEG_DIR}/libavformat/url.c
+  ${FFMPEG_DIR}/libavformat/utils.c
+  ${FFMPEG_DIR}/libavformat/riffdec.c
+  ${FFMPEG_DIR}/libavformat/asfdec_f.c
+  ${FFMPEG_DIR}/libavformat/asf.c
+  ${FFMPEG_DIR}/libavformat/asfcrypt.c
+  ${FFMPEG_DIR}/libavformat/avlanguage.c
+  ${FFMPEG_DIR}/libavformat/mp3dec.c
+  ${FFMPEG_DIR}/libavformat/replaygain.c
+  ${FFMPEG_DIR}/libavformat/file.c
+)
+if (WIN32)
+  target_sources(libavformat PRIVATE ${FFMPEG_DIR}/libavformat/file_open.c)
+endif ()
+target_include_directories(
+  libavformat
+  PUBLIC $<BUILD_INTERFACE:${FFMPEG_DIR}> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  PRIVATE ${FFMPEG_ATOMICS_INCLUDE}
+)
+target_compile_definitions(libavformat PRIVATE ${FFMPEG_COMMON_DEFINES})
+target_compile_options(libavformat PRIVATE -w) # Suppress warnings in third-party code
+target_link_libraries(libavformat PUBLIC libavcodec libavutil)
+if (WIN32)
+  target_link_libraries(libavformat PRIVATE bcrypt ws2_32)
+endif ()
+set_target_properties(
+  libavformat PROPERTIES C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON FOLDER "thirdparty/FFmpeg"
+)
+endif ()
+
 # Hidden visibility is required on aarch64. The NEON .S files use ADRP/ADD
 # PC-relative addressing (movrel) for symbols like ff_cos_*, which the linker
 # only accepts against locally bound symbols when emitting a shared object.

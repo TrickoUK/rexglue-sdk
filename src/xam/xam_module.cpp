@@ -11,6 +11,7 @@
 
 #include "xam/xam_module.h"
 
+#include <atomic>
 #include <format>
 
 #include <rex/logging/logger.h>
@@ -28,6 +29,7 @@ using namespace rex::kernel;
 namespace {
 
 XAMSettings g_settings;
+std::atomic<const XMPSettings*> g_xmp_settings{nullptr};
 
 template <typename T>
 Result<Setting<T>*> FindSetting(ISettingsRegistry& settings, std::string_view name) {
@@ -49,6 +51,10 @@ const XAMSettings& GetXAMSettings() {
   return g_settings;
 }
 
+const XMPSettings* GetXMPSettings() {
+  return g_xmp_settings.load(std::memory_order_acquire);
+}
+
 std::string_view XAMModule::GetName() const {
   return "rexxam";
 }
@@ -61,10 +67,18 @@ std::span<const InterfaceType> XAMModule::GetRequiredInterfaces() const {
 Result<void> XAMModule::Connect(IInterfaceFactory& factory) {
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
-  return logger_->AddCategories(log::kXAMLog);
+  REX_TRY_VOID(logger_->AddCategories(log::kXAMLog));
+  if (auto registered = settings_->Register(xmp_settings_); !registered) {
+    logger_->RemoveCategories(log::kXAMLog);
+    return registered;
+  }
+  g_xmp_settings.store(&xmp_settings_, std::memory_order_release);
+  return Ok();
 }
 
 void XAMModule::Disconnect() {
+  g_xmp_settings.store(nullptr, std::memory_order_release);
+  settings_->Unregister(xmp_settings_);
   logger_->RemoveCategories(log::kXAMLog);
   logger_ = nullptr;
   settings_ = nullptr;

@@ -30,6 +30,7 @@ class XAMTitleLifecycle final : public IXAMTitleLifecycle, public IXAMTitleServi
   void SetTitleLanguage(rex::kernel::XLanguage language) override;
   void DetachSystems() override;
   void ShutdownSockets() override;
+  void StopTitleAudio() override;
   void DestroyApps() override;
   void DetachTitle() override;
   [[nodiscard]] IContentManager& GetContentManager() override;

@@ -40,6 +40,25 @@ struct XAMSettings {
 /** Returns the settings the XAM exports read. */
 const XAMSettings& GetXAMSettings();
 
+/** The settings of the XMP music player, which plays title playlists. */
+class XMPSettings final : public SettingOwner {
+ public:
+  XMPSettings() : SettingOwner("xmp") {}
+
+  REX_SETTING(bool, music, true,
+              "Play the songs of title playlists (XMP). When false the playlist state still "
+              "changes but no song is decoded or heard",
+              kInitOnly);
+  REX_SETTING(f64, music_volume, 1.0,
+              "Level of title playlist music as a factor, on top of the title's own music volume "
+              "(which starts at -12 dB until the title sets it). Loud songs can clip above about "
+              "1 / title volume",
+              Range{0.0, 4.0});
+};
+
+/** Returns the XMP settings, or null when the XAM module is not connected. */
+const XMPSettings* GetXMPSettings();
+
 /** The XAM module. It serves the title events, the title managers and the language detection. */
 class XAMModule final : public IModule {
  public:
@@ -60,6 +79,7 @@ class XAMModule final : public IModule {
   XAMExports exports_;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
+  XMPSettings xmp_settings_;
 };
 
 }  // namespace rex::xam
