@@ -28,6 +28,8 @@
 #include <rex/xam/app_manager.h>
 #include <rex/platform/lock_order.h>
 
+#include "xam/app/xmp_player.h"
+
 namespace rex {
 namespace xam {
 
@@ -76,60 +78,31 @@ class XLiveBaseApp : public rex::xam::XAMApplet {
 /** XMP app 0xFA, which serves the music player state and title playlists. */
 class XMPApp : public rex::xam::XAMApplet {
  public:
-  /** Playback state reported to the title. */
-  enum class State : u8 {
-    kIdle = 0,
-    kPlaying = 1,
-    kPaused = 2,
-  };
-  /** Which side controls playback. */
+  using State = XMPPlayer::State;
+  using PlaybackMode = XMPPlayer::PlaybackMode;
+  using RepeatMode = XMPPlayer::RepeatMode;
+  using Song = XMPSong;
+  using Playlist = XMPPlaylist;
+  /** Which side controls playback, as XMPSetPlaybackController names it. */
   // NOLINTNEXTLINE(performance-enum-size): holds the title u32 unchanged
-  enum class PlaybackClient : u32 {
-    kSystem = 0, /**< The system music player. */
-    kTitle = 1,
-  };
-  /** Playback order set by the guest through XMPSetPlaybackBehavior. */
-  // NOLINTNEXTLINE(performance-enum-size): the title reads this u32 back
-  enum class PlaybackMode : u32 {
-    kUnknown = 0, /**< Value 0, XMP_PLAYBACKMODE_INORDER in the XDK. */
-  };
-  /** Repeat mode set by the guest through XMPSetPlaybackBehavior. */
-  // NOLINTNEXTLINE(performance-enum-size): the title reads this u32 back
-  enum class RepeatMode : u32 {
-    kUnknown = 0, /**< Value 0, XMP_REPEATMODE_PLAYLIST in the XDK. */
-  };
-  /** A song added to a title playlist. */
-  struct Song {
-    /** Audio container format. */
-    // NOLINTNEXTLINE(performance-enum-size): the title reads this u32 back
-    enum class Format : u32 {
-      kWma = 0, /**< Windows Media Audio. */
-      kMp3 = 1,
-    };
-
-    u32 handle;
-    std::u16string file_path;
-    std::u16string name;
-    std::u16string artist;
-    std::u16string album;
-    std::u16string album_artist;
-    std::u16string genre;
-    u32 track_number;
-    u32 duration_ms;
-    Format format;
-  };
-  /** A playlist created by the guest. */
-  struct Playlist {
-    u32 handle;
-    std::u16string name;
-    u32 flags;                                /**< Flags passed at creation. */
-    std::vector<std::unique_ptr<Song>> songs; /**< Songs in play order. */
+  enum class PlaybackController : u32 {
+    kTitle = 0,   /**< The title plays its own playlists. */
+    kUser = 1,    /**< The user's music from the system player. */
+    kDash = 2,    /**< The dashboard. */
+    kMCE = 3,     /**< Media Center. */
+    kRestore = 4, /**< A request only: give control back, which here is to the title. */
   };
 
   /**
    * @param title The kernel interfaces of the title the app serves.
    */
   explicit XMPApp(const XAMKernelInterfaces& title);
+  /**
+   * @param title The kernel interfaces of the title the app serves.
+   * @param config How the player loads, decodes and outputs songs.
+   */
+  XMPApp(const XAMKernelInterfaces& title, XMPPlayer::Config config);
+  ~XMPApp() override;
 
   /**
    * Writes the playback state.
@@ -161,9 +134,9 @@ class XMPApp : public rex::xam::XAMApplet {
    */
   kernel::X_HRESULT XMPDeleteTitlePlaylist(u32 playlist_handle);
   /**
-   * Starts playing a playlist from its first song.
+   * Starts playing a playlist.
    *
-   * @param song_handle Handle of the song to start with, unused.
+   * @param song_handle Handle of the song to start with, 0 for the first.
    * @return X_E_SUCCESS, or X_E_NOTFOUND when the handle is unknown.
    */
   kernel::X_HRESULT XMPPlayTitlePlaylist(u32 playlist_handle, u32 song_handle);
@@ -176,10 +149,10 @@ class XMPApp : public rex::xam::XAMApplet {
   /**
    * Stops playback and clears the active playlist.
    *
-   * @param reserved Must be 0.
+   * @param no_wait The title does not wait for the stop, the same here.
    * @return X_E_SUCCESS.
    */
-  kernel::X_HRESULT XMPStop(u32 reserved);
+  kernel::X_HRESULT XMPStop(u32 no_wait);
   /**
    * Pauses playback when a song is playing.
    *
@@ -201,26 +174,26 @@ class XMPApp : public rex::xam::XAMApplet {
 
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
+  /** The player, for tests. */
+  XMPPlayer& GetPlayer() { return *player_; }
+
+  /** The player settings from the xmp settings, a loader on the title's file system and the audio output. */
+  static XMPPlayer::Config MakeDefaultConfig(const XAMKernelInterfaces& title);
+
  private:
   static const u32 kMsgStateChanged = 0x0A000001;
   static const u32 kMsgPlaybackBehaviorChanged = 0x0A000002;
   static const u32 kMsgPlaybackControllerChanged = 0x0A000003;
 
-  void OnStateChanged();
+  void BroadcastNotification(u32 id, u32 data);
 
-  State state_;
-  PlaybackClient playback_client_;
-  PlaybackMode playback_mode_;
-  RepeatMode repeat_mode_;
-  u32 unknown_flags_;
-  f32 volume_;
-  Playlist* active_playlist_;
-  size_t active_song_index_;
+  PlaybackController controller_ = PlaybackController::kTitle;
+  bool controller_locked_ = false;
 
+  std::unique_ptr<XMPPlayer> player_;
   rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};
-  std::unordered_map<u32, std::unique_ptr<Playlist>> playlists_;
-  u32 next_playlist_handle_;
-  u32 next_song_handle_;
+  u32 next_playlist_handle_ = 1;
+  u32 next_song_handle_ = 1;
 };
 
 }  // namespace apps

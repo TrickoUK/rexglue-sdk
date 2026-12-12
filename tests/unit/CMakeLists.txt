@@ -1,5 +1,7 @@
 set(CMAKE_FOLDER "tests/unit")
 
+add_subdirectory(xam/ffmpeg_encoders)
+
 add_executable(
   unit_tests
   test_memory.cpp
@@ -228,6 +230,7 @@ add_executable(
   kernel/call_test.cpp
   xam/language_test.cpp
   xam/xam_info_test.cpp
+  xam/xmp_player_test.cpp
   kernel/thread_wait_test.cpp
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp
@@ -349,6 +352,8 @@ target_link_libraries(
           simde
           disasm
           tlsf
+          rex_test_ffmpeg_encoders
+          libavformat
           libavcodec
           libavutil
           SDL3::SDL3
