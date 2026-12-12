@@ -97,7 +97,7 @@ class NamelessEntries {
   /** Logs one warning when any entry was left out. */
   void Report() const {
     if (count_) {
-      REXFS_WARN("{} container: {} entries with no name left out, the first in folder '{}' (a "
+      REXFS_WARN("{} container: entries with no name left out: {}, the first in folder '{}' (a "
                  "zero filled folder table reads as one)",
                  format_, count_, first_);
     }
