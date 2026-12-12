@@ -22,7 +22,6 @@
 #include <vector>
 
 #include <rex/filesystem/file_stat.h>
-#include <rex/logging/log_category.h>
 #include <rex/types.h>
 #include <rex/math.h>
 
@@ -84,6 +83,7 @@ class GDFXReader {
       }
       REX_TRY_VOID(Expand(visit, stack));
     }
+    nameless_.Report();
     return Ok();
   }
 
@@ -109,7 +109,7 @@ class GDFXReader {
     std::memcpy(&entry.length, p + 8, sizeof(entry.length));
     entry.attributes = p[12];
     const u8 name_length = p[13];
-    if (ClassifyTableEntry(node_l, node_r, entry.sector, name_length) == TableEntryKind::kPadding) {
+    if (IsPaddingEntry(node_l, node_r, entry.sector)) {
       return Ok();
     }
     if (!IsInBounds(image_, visit.table + entry_offset + kEntryHeaderSize, name_length)) {
@@ -126,11 +126,9 @@ class GDFXReader {
     return Ok();
   }
 
-  void Emit(Visit visit, std::vector<ContainerNode>& nodes, std::vector<Visit>& stack) const {
+  void Emit(Visit visit, std::vector<ContainerNode>& nodes, std::vector<Visit>& stack) {
     if (visit.name.empty()) {
-      REXFS_WARN("GDFX folder '{}' holds an entry with no name ({} bytes, attributes {:#x}), "
-                 "left out",
-                 NodePathForLog(nodes, visit.parent), visit.length, visit.attributes);
+      nameless_.Note(nodes, visit.parent, visit.length, visit.attributes);
       return;
     }
     ContainerNode node;
@@ -160,6 +158,7 @@ class GDFXReader {
   std::span<const u8> image_;
   u64 game_offset_ = 0;
   std::set<std::pair<u64, u32>> visited_;
+  NamelessEntries nameless_{"GDFX"};
 };
 
 }  // namespace

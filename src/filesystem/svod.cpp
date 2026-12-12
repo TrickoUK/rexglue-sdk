@@ -150,6 +150,7 @@ class SVODReader {
       }
       REX_TRY_VOID(Expand(visit, stack));
     }
+    nameless_.Report();
     return Ok();
   }
 
@@ -177,8 +178,7 @@ class SVODReader {
     const std::span<const u8> file = files_[location->file];
     const u64 address = location->offset + (ordinal_offset % kSVODBlockSize);
     auto entry = ReadAt<DirectoryEntry>(file, address);
-    if (entry && ClassifyTableEntry(entry->node_l, entry->node_r, entry->data_block,
-                                    entry->name_length) == TableEntryKind::kPadding) {
+    if (entry && IsPaddingEntry(entry->node_l, entry->node_r, entry->data_block)) {
       return Ok();
     }
     if (!entry || !IsInBounds(file, address + sizeof(DirectoryEntry), entry->name_length)) {
@@ -203,12 +203,10 @@ class SVODReader {
   }
 
   [[nodiscard]] Result<void> Emit(Visit visit, std::vector<ContainerNode>& nodes,
-                                  std::vector<Visit>& stack) const {
+                                  std::vector<Visit>& stack) {
     const DirectoryEntry& entry = visit.entry;
     if (visit.name.empty()) {
-      REXFS_WARN("SVOD folder '{}' holds an entry with no name ({} bytes, attributes {:#x}), "
-                 "left out",
-                 NodePathForLog(nodes, visit.parent), entry.length, entry.attributes);
+      nameless_.Note(nodes, visit.parent, entry.length, entry.attributes);
       return Ok();
     }
     const u64 root_time = nodes.front().info.create_time;
@@ -260,6 +258,7 @@ class SVODReader {
   Layout layout_ = Layout::kUnknown;
   u64 base_offset_ = 0;
   std::set<std::pair<u32, u32>> visited_;
+  NamelessEntries nameless_{"SVOD"};
 };
 
 }  // namespace
