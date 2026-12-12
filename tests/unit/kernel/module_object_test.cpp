@@ -10,13 +10,16 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <rex/logging/logger.h>
 #include <rex/ppc/call.h>
 #include <rex/filesystem/xex.h>
 #include <rex/kernel/types/xex.h>
@@ -30,6 +33,7 @@
 #include <rex/kernel/guest_allocator.h>
 
 #include "base/xex_builder.h"
+#include "filesystem/xex_image.h"
 #include "kernel/kernel_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/xboxkrnl/loaded_command_line.h"
@@ -226,6 +230,239 @@ REX_TEST_CASE("The exception directory is read from the cached PE info when the 
   CHECK(module.GetExceptionDirectoryRVA() == kDirectoryRva);
   CHECK(module.GetExceptionDirectorySize() == kDirectorySize);
   CHECK(module.GetExceptionDirectoryAddress() == kExportImageBase + kDirectoryRva);
+}
+
+namespace {
+
+// Made-up module: the export image in one 64 KB page (the page size of this heap) and a delta patch
+// whose header delta raises the image to two pages and the code section to cover both, as a title
+// update that adds code does.
+constexpr u32 kGrowPage = 0x10000;
+constexpr u32 kGrownSize = 2 * kGrowPage;
+
+struct GrowingPatch {
+  std::vector<u8> base_file;
+  std::vector<u8> patch_file;
+};
+
+GrowingPatch BuildGrowingPatch() {
+  GrowingPatch out;
+  rex::test::XEXSpec base_spec;
+  base_spec.load_address = kExportImageBase;
+  base_spec.page_size_4kb = false;
+  base_spec.image = BuildExportImage();
+  out.base_file = rex::test::BuildXEX(base_spec);
+  auto base_image = rex::filesystem::XEXImage::Parse(out.base_file);
+  REQUIRE(base_image);
+
+  // Header delta records (old, new, length, compressed) each writing one big-endian word through
+  // a stored LZX stream: the security info's image size and the one page descriptor.
+  const auto& file = out.base_file;
+  const u32 security =
+      (u32{file[0x10]} << 24) | (u32{file[0x11]} << 16) | (u32{file[0x12]} << 8) | u32{file[0x13]};
+  auto descriptor = rex::test::BuildPatchDescriptor(*base_image);
+  descriptor.resize(0x4C);
+  auto write_word = [&](u32 offset, u32 value) {
+    std::vector<u8> word(4, 0);
+    rex::test::PutBE32(word, 0, value);
+    const auto stream = rex::test::LZXStoredStream(word);
+    const size_t at = descriptor.size();
+    descriptor.resize(at + 12, 0);
+    rex::test::PutBE32(descriptor, at, offset);
+    rex::test::PutBE32(descriptor, at + 4, offset);
+    rex::test::PutBE16(descriptor, at + 8, 4);
+    rex::test::PutBE16(descriptor, at + 10, static_cast<u16>(stream.size()));
+    descriptor.insert(descriptor.end(), stream.begin(), stream.end());
+  };
+  write_word(security + 0x4, kGrownSize);
+  write_word(security + 0x184, ((kGrownSize / kGrowPage) << 4) | rex::kernel::kXEXSectionCode);
+  descriptor.resize(descriptor.size() + 12, 0);
+  rex::test::PutBE32(descriptor, 0x0, static_cast<u32>(descriptor.size()));
+
+  rex::test::XEXSpec patch_spec;
+  patch_spec.module_flags = rex::kernel::kXEXModulePatchDelta;
+  patch_spec.compression = rex::kernel::kXEXCompressionDelta;
+  patch_spec.patch_descriptor = descriptor;
+  patch_spec.patch_body = rex::test::BuildPatchBody(0x3000, 0x3800);
+  out.patch_file = rex::test::BuildXEX(patch_spec);
+  return out;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A patch that grows the image maps the patched module as one region",
+              "[kernel][module][xex]") {
+  // The loader maps the patched module as one image: one allocation of the new size, so the code
+  // range crossing the old end is protected, and unloading frees all of it.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  const auto files = BuildGrowingPatch();
+  std::vector<rex::log::CapturedMessage> entries;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+
+  auto* dispatcher = StateOf(runtime).GetFunctionDispatcher();
+  rex::kernel::XEXModule module(dispatcher, runtime);
+  REQUIRE(module.Load("grown", "game:\\grown.xex", files.base_file.data(), files.base_file.size()));
+  const u32 base_size = module.GetImageSize();
+  REQUIRE(base_size == kGrowPage);
+  rex::kernel::XEXModule patch(dispatcher, runtime);
+  REQUIRE(
+      patch.Load("grown", "game:\\grown.xexp", files.patch_file.data(), files.patch_file.size()));
+  REQUIRE(patch.ApplyPatch(&module) == 0);
+  const u32 grown_size = module.GetImageSize();
+  REQUIRE(grown_size == kGrownSize);
+  REQUIRE(module.LoadContinue());
+
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase + base_size, &info));
+  CHECK(info.allocation_base == kExportImageBase);
+  CHECK(info.allocation_size == grown_size);
+  // Code pages past the old end are read only (writable_code_segments is off by default).
+  CHECK(info.protect == rex::kernel::kMemoryProtectRead);
+  sink_guard.Reset();
+  sink.CopySince(0, entries);
+  CHECK_FALSE(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+    return entry.text.find("could not protect") != std::string::npos ||
+           entry.text.find("spanning regions") != std::string::npos;
+  }));
+
+  REQUIRE(module.Unload());
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase + base_size, &info));
+  CHECK(info.state == 0);
+}
+
+REX_TEST_CASE("A patch that cannot grow the image leaves the module's allocation as it was",
+              "[kernel][module][xex]") {
+  // Something else holds the page after the image, so the patched image cannot be mapped: the
+  // patch fails without releasing the image or touching the neighbour.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  const auto files = BuildGrowingPatch();
+  auto* dispatcher = StateOf(runtime).GetFunctionDispatcher();
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  rex::kernel::XEXModule module(dispatcher, runtime);
+  REQUIRE(module.Load("grown", "game:\\grown.xex", files.base_file.data(), files.base_file.size()));
+  const u32 tail = kExportImageBase + kGrowPage;
+  REQUIRE(heap->AllocFixed(tail, kGrowPage, kGrowPage,
+                           rex::kernel::kMemoryAllocationReserve |
+                               rex::kernel::kMemoryAllocationCommit,
+                           rex::kernel::kMemoryProtectRead));
+
+  std::vector<rex::log::CapturedMessage> entries;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  rex::kernel::XEXModule patch(dispatcher, runtime);
+  REQUIRE(
+      patch.Load("grown", "game:\\grown.xexp", files.patch_file.data(), files.patch_file.size()));
+  CHECK(patch.ApplyPatch(&module) == 6);
+  sink_guard.Reset();
+  sink.CopySince(0, entries);
+  CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+    return entry.text.find("Unable to grow XEX memory") != std::string::npos &&
+           entry.text.find("is in use") != std::string::npos;
+  }));
+
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.allocation_base == kExportImageBase);
+  CHECK(info.allocation_size == kGrowPage);
+  CHECK(info.state != 0);
+  REQUIRE(heap->QueryRegionInfo(tail, &info));
+  CHECK(info.allocation_base == tail);
+  CHECK(info.allocation_size == kGrowPage);
+  CHECK(info.protect == rex::kernel::kMemoryProtectRead);
+
+  REQUIRE(module.Unload());
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.state == 0);
+  REQUIRE(heap->QueryRegionInfo(tail, &info));
+  CHECK(info.state != 0);
+  heap->Release(tail);
+}
+
+REX_TEST_CASE("A section protect that fails is reported with its range and type",
+              "[kernel][module][xex]") {
+  // Made-up module whose page descriptor claims one more page than the image the file holds, so
+  // the code range runs past the allocation and cannot be protected.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.page_size_4kb = false;
+  spec.image = BuildExportImage();
+  auto file = rex::test::BuildXEX(spec);
+  const u32 security =
+      (u32{file[0x10]} << 24) | (u32{file[0x11]} << 16) | (u32{file[0x12]} << 8) | u32{file[0x13]};
+  rex::test::PutBE32(file, security + 0x184, (2u << 4) | rex::kernel::kXEXSectionCode);
+
+  std::vector<rex::log::CapturedMessage> entries;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
+  REQUIRE(module.Load("short", "game:\\short.xex", file.data(), file.size()));
+  REQUIRE(module.LoadContinue());
+  sink_guard.Reset();
+  sink.CopySince(0, entries);
+  const std::string expected = std::format("XEX short: could not protect section pages {:08X}-{:08X} (type {})",
+                                           kExportImageBase, kExportImageBase + 2 * kGrowPage,
+                                           static_cast<u32>(rex::kernel::kXEXSectionCode));
+  CHECK(std::ranges::any_of(entries, [&](const rex::log::CapturedMessage& entry) {
+    return entry.text.find(expected) != std::string::npos;
+  }));
+  REQUIRE(module.Unload());
+}
+
+REX_TEST_CASE("Unloading a module whose load found its range in use leaves the range alone",
+              "[kernel][module][xex]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  REQUIRE(heap->AllocFixed(kExportImageBase, kGrowPage, kGrowPage,
+                           rex::kernel::kMemoryAllocationReserve |
+                               rex::kernel::kMemoryAllocationCommit,
+                           rex::kernel::kMemoryProtectRead));
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.image = BuildExportImage();
+  const auto file = rex::test::BuildXEX(spec);
+  rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
+  REQUIRE_FALSE(module.Load("taken", "game:\\taken.xex", file.data(), file.size()));
+  REQUIRE(module.Unload());
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.state != 0);
+  CHECK(info.allocation_base == kExportImageBase);
+  heap->Release(kExportImageBase);
+}
+
+REX_TEST_CASE("A module load that fails after allocating its image frees the range",
+              "[kernel][module][xex]") {
+  // Made-up compressed module with a damaged block: Load allocates the image, then the decode
+  // fails. The failed load must not leave the range allocated.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.compression = rex::kernel::kXEXCompressionNormal;
+  spec.image = BuildExportImage();
+  auto file = rex::test::BuildXEX(spec);
+  file[file.size() - 100] ^= 0xFF;
+
+  const rex::kernel::X_HANDLE handle = rex::kernel::CreateModule(runtime, ModuleType::kUser);
+  REQUIRE(handle != 0);
+  {
+    auto module = runtime.GetObjectTable().Get<ModuleObject>(handle);
+    REQUIRE(module);
+    CHECK(module->LoadFromMemory(runtime, file.data(), file.size()) ==
+          rex::kernel::X_STATUS_UNSUCCESSFUL);
+  }
+  rex::kernel::CloseOwned(runtime.GetObjectTable(), handle);
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.state == 0);
 }
 
 REX_TEST_CASE("The loaded command line quotes the image name and appends the arguments",

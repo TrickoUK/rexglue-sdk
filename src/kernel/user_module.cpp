@@ -181,6 +181,8 @@ X_STATUS ModuleObject::LoadFromMemory(TitleRuntime& owning_runtime, const void* 
   if (user.module_format == ModuleFormat::kXEX) {
     auto xex_module = std::make_unique<kernel::XEXModule>(dispatcher, owning_runtime);
     if (!xex_module->Load(name, path, addr, length)) {
+      // Free the image range if Load allocated it before failing (a failed decode).
+      xex_module->Unload();
       return X_STATUS_UNSUCCESSFUL;
     }
 

@@ -291,6 +291,8 @@ class REX_KERNEL_API XEXModule : public GuestModule {
   std::vector<ImportLibrary> import_libs_;
 
   bool loaded_ = false;
+  /** True while base_address_ holds the image allocation this module made (Unload releases it). */
+  bool owns_image_region_ = false;
   bool finished_load_ = false;
 
   u32 base_address_ = 0;
