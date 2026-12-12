@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -379,6 +380,89 @@ REX_TEST_CASE("A patch that cannot grow the image leaves the module's allocation
   REQUIRE(heap->QueryRegionInfo(tail, &info));
   CHECK(info.state != 0);
   heap->Release(tail);
+}
+
+REX_TEST_CASE("A section protect that fails is reported with its range and type",
+              "[kernel][module][xex]") {
+  // Made-up module whose page descriptor claims one more page than the image the file holds, so
+  // the code range runs past the allocation and cannot be protected.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.page_size_4kb = false;
+  spec.image = BuildExportImage();
+  auto file = rex::test::BuildXEX(spec);
+  const u32 security =
+      (u32{file[0x10]} << 24) | (u32{file[0x11]} << 16) | (u32{file[0x12]} << 8) | u32{file[0x13]};
+  rex::test::PutBE32(file, security + 0x184, (2u << 4) | rex::kernel::kXEXSectionCode);
+
+  std::vector<rex::log::CapturedMessage> entries;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
+  REQUIRE(module.Load("short", "game:\\short.xex", file.data(), file.size()));
+  REQUIRE(module.LoadContinue());
+  sink_guard.Reset();
+  sink.CopySince(0, entries);
+  const std::string expected = std::format("XEX short: could not protect section pages {:08X}-{:08X} (type {})",
+                                           kExportImageBase, kExportImageBase + 2 * kGrowPage,
+                                           static_cast<u32>(rex::kernel::kXEXSectionCode));
+  CHECK(std::ranges::any_of(entries, [&](const rex::log::CapturedMessage& entry) {
+    return entry.text.find(expected) != std::string::npos;
+  }));
+  REQUIRE(module.Unload());
+}
+
+REX_TEST_CASE("Unloading a module whose load found its range in use leaves the range alone",
+              "[kernel][module][xex]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  REQUIRE(heap->AllocFixed(kExportImageBase, kGrowPage, kGrowPage,
+                           rex::kernel::kMemoryAllocationReserve |
+                               rex::kernel::kMemoryAllocationCommit,
+                           rex::kernel::kMemoryProtectRead));
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.image = BuildExportImage();
+  const auto file = rex::test::BuildXEX(spec);
+  rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
+  REQUIRE_FALSE(module.Load("taken", "game:\\taken.xex", file.data(), file.size()));
+  REQUIRE(module.Unload());
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.state != 0);
+  CHECK(info.allocation_base == kExportImageBase);
+  heap->Release(kExportImageBase);
+}
+
+REX_TEST_CASE("A module load that fails after allocating its image frees the range",
+              "[kernel][module][xex]") {
+  // Made-up compressed module with a damaged block: Load allocates the image, then the decode
+  // fails. The failed load must not leave the range allocated.
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.compression = rex::kernel::kXEXCompressionNormal;
+  spec.image = BuildExportImage();
+  auto file = rex::test::BuildXEX(spec);
+  file[file.size() - 100] ^= 0xFF;
+
+  const rex::kernel::X_HANDLE handle = rex::kernel::CreateModule(runtime, ModuleType::kUser);
+  REQUIRE(handle != 0);
+  {
+    auto module = runtime.GetObjectTable().Get<ModuleObject>(handle);
+    REQUIRE(module);
+    CHECK(module->LoadFromMemory(runtime, file.data(), file.size()) ==
+          rex::kernel::X_STATUS_UNSUCCESSFUL);
+  }
+  rex::kernel::CloseOwned(runtime.GetObjectTable(), handle);
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.state == 0);
 }
 
 REX_TEST_CASE("The loaded command line quotes the image name and appends the arguments",

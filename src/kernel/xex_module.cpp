@@ -163,24 +163,29 @@ int XEXModule::ApplyPatch(XEXModule* module) {
       if (!heap->QueryRegionInfo(tail, &after) || after.state != 0 ||
           after.region_size < grown_size - old_size) {
         REXSYS_FAIL(6,
-                    "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes: "
-                    "{:08X}-{:08X} is in use.",
-                    base, old_size, new_image_size, tail, base + grown_size);
+                    "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes (image "
+                    "{:08X}): {:08X}-{:08X} is in use.",
+                    base, old_size, grown_size, new_image_size, tail, base + grown_size);
       }
       heap->Release(base);
       const u32 flags =
           kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle;
       if (!heap->AllocFixed(base, grown_size, 4096, flags,
                             kMemoryProtectRead | kMemoryProtectWrite)) {
-        if (!heap->AllocFixed(base, old_size, 4096, flags,
-                              kMemoryProtectRead | kMemoryProtectWrite)) {
+        // Restore only into pages that are still free, so the restore cannot take over a range
+        // something else allocated meanwhile.
+        HeapAllocation freed{};
+        const bool restorable = heap->QueryRegionInfo(base, &freed) && freed.state == 0 &&
+                                freed.region_size >= old_size;
+        if (!restorable || !heap->AllocFixed(base, old_size, 4096, flags,
+                                             kMemoryProtectRead | kMemoryProtectWrite)) {
           module->owns_image_region_ = false;
           REXSYS_ERROR("XEX memory at {:08X} ({:08X} bytes) could not be restored after a failed "
                        "grow; the module no longer holds it.",
                        base, old_size);
         }
         REXSYS_FAIL(6, "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes.", base,
-                    old_size, new_image_size);
+                    old_size, grown_size);
       }
     }
   }
