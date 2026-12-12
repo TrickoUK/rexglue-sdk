@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <rex/filesystem/stfs.h>
 #include <rex/filesystem/xdbf.h>
 #include <rex/kernel/types/content.h>
 #include <rex/platform/file.h>
@@ -55,6 +56,20 @@ std::filesystem::path ResolveChain(std::filesystem::path path, const Names&... n
 
 /** Writes each text as a Warn line, called after the lock that guarded the work is released. */
 void LogWarnings(const std::vector<std::string>& warnings);
+
+/** The license mask of a package: the OR of the license bits of every entry, whatever its flags. */
+u32 PackageLicenseMask(const filesystem::XContentHeader& header);
+
+/**
+ * The license mask a title gets when it opens content: the package's own mask, ORed with the
+ * kernel.content_license_mask setting (forced) for add-ons (marketplace content). Other content
+ * types are not licensed and keep their mask.
+ */
+constexpr u32 GrantedContentLicense(u32 package_mask, kernel::XContentType content_type,
+                                    u32 forced) {
+  return content_type == kernel::XContentType::kMarketplaceContent ? package_mask | forced
+                                                                   : package_mask;
+}
 
 }  // namespace detail
 

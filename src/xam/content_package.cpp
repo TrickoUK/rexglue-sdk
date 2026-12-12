@@ -77,6 +77,22 @@ struct PackageManifest {
   std::optional<std::filesystem::path> source;
 };
 
+}  // namespace
+
+u32 detail::PackageLicenseMask(const filesystem::XContentHeader& header) {
+  // Every entry's bits count, whatever its flags: packages ship entries with bits and flags 0 that
+  // are meant to license their content (Xenia Canary and xenia-edge OR the bits of all 16 entries).
+  // An unused entry (licensee type 0) has no bits. The licensee is not matched against a profile or
+  // console: no console identity is modelled, so every entry is taken as the player's, as in Xenia.
+  u32 mask = 0;
+  for (const auto& license : header.licenses) {
+    mask |= license.license_bits;
+  }
+  return mask;
+}
+
+namespace {
+
 PackageInfo BuildPackageInfo(const filesystem::XContentPackageHeader& header) {
   const filesystem::XContentMetadata& metadata = header.metadata;
   PackageInfo info;
@@ -96,11 +112,7 @@ PackageInfo BuildPackageInfo(const filesystem::XContentPackageHeader& header) {
   info.publisher = metadata.GetPublisher();
   std::copy(std::begin(header.header.content_id), std::end(header.header.content_id),
             info.content_id.begin());
-  for (const auto& license : header.header.licenses) {
-    if (license.license_flags) {
-      info.license_mask |= license.license_bits;
-    }
-  }
+  info.license_mask = detail::PackageLicenseMask(header.header);
   const u32 thumbnail_size =
       std::min<u32>(metadata.thumbnail_size, static_cast<u32>(sizeof(metadata.thumbnail)));
   info.thumbnail.assign(metadata.thumbnail, metadata.thumbnail + thumbnail_size);
@@ -564,9 +576,10 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
         const std::filesystem::path was = source_of(*present);
         if (was != item.source) {
           change = std::format("its file was '{}'", rex::string::PathToUTF8(was));
-        } else if (present->info.content_id != entry.info.content_id ||
-                   present->info.license_mask != entry.info.license_mask) {
+        } else if (present->info.content_id != entry.info.content_id) {
           change = "its file changed";
+        } else if (present->info.license_mask != entry.info.license_mask) {
+          change = std::format("its license mask was {:08X}", present->info.license_mask);
         }
       }
       if (present != installed.end() && change.empty()) {

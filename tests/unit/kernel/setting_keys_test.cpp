@@ -78,6 +78,7 @@ constexpr Expected kSettings[] = {
     {"kernel.user_language", "1"},
     {"kernel.user_country", "103"},
     {"kernel.license_mask", "0"},
+    {"kernel.content_license_mask", "0"},
     {"kernel.command_line", ""},
     {"log.level", "info"},
     {"log.flush_level", "warn"},

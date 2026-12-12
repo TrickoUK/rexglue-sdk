@@ -87,6 +87,11 @@ Result<void> XAMModule::Init() {
     return Err(license_mask.error());
   }
   found.license_mask = *license_mask;
+  auto content_license_mask = FindSetting<u32>(*settings_, "kernel.content_license_mask");
+  if (!content_license_mask) {
+    return Err(content_license_mask.error());
+  }
+  found.content_license_mask = *content_license_mask;
   g_settings = found;
   return {};
 }

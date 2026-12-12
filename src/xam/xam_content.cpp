@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include <cstring>
+#include <format>
 #include <vector>
 
 #include <rex/kernel/types/content.h>
@@ -27,6 +28,7 @@
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/status.h>
 #include <rex/types.h>
+#include "xam/content_manager.h"
 #include "xam/enumerator_object.h"
 #include "xam/stub_log.h"
 #include "xam/xam_module.h"
@@ -38,8 +40,10 @@ namespace xam {
 using namespace rex::kernel;
 
 u32 XamContentGetLicenseMask_entry(MappedU32 mask_ptr, MappedVoid overlapped_ptr) {
-  // Bits of the licenses applicable to the title, combined with OR.
-  const u32 mask = GetXAMSettings().license_mask->Get();
+  // Bits of the licenses applicable to the title, combined with OR. The bits granted to every
+  // add-on (kernel.content_license_mask) count too, as Xenia's license_mask does for both.
+  const u32 mask =
+      GetXAMSettings().license_mask->Get() | GetXAMSettings().content_license_mask->Get();
   *mask_ptr = mask;
   REXXAM_DEBUG("XamContentGetLicenseMask -> {:08X}", mask);
 
@@ -217,6 +221,7 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     }
 
     u32 content_license = 0;
+    u32 package_license = 0;
     if (disposition == DispositionState::kCreate) {
       result = kernel::ToXResult(content_manager->CreateContent(root_name, xuid, content_data));
       if (result == kernel::X_ERROR_SUCCESS) {
@@ -237,7 +242,10 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     } else if (disposition == DispositionState::kOpen) {
       auto opened = content_manager->OpenContent(root_name, xuid, content_data);
       if (opened) {
-        content_license = *opened;
+        package_license = *opened;
+        content_license =
+            detail::GrantedContentLicense(*opened, content_data.content_type.Get(),
+                                          GetXAMSettings().content_license_mask->Get());
       }
       result = kernel::ToXResult(opened);
     }
@@ -249,9 +257,13 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     if (disposition_ptr) {
       *disposition_ptr = static_cast<u32>(disposition);
     }
-    REXXAM_DEBUG("XamContentCreate: {} '{}' type {:08X} flags {:X} -> {:08X}, license {:08X}",
-                 root_name, content_data.GetFileName(),
-                 static_cast<u32>(content_data.content_type.Get()), flags, result, content_license);
+    REXXAM_DEBUG(
+        "XamContentCreate: {} '{}' type {:08X} flags {:X} -> {:08X}, license {:08X}{}", root_name,
+        content_data.GetFileName(), static_cast<u32>(content_data.content_type.Get()), flags,
+        result, content_license,
+        content_license != package_license
+            ? std::format(" (package {:08X}, kernel.content_license_mask)", package_license)
+            : "");
 
     extended_error = kernel::XHRESULTFromWin32(result);
     length = static_cast<u32>(disposition);

@@ -50,7 +50,7 @@ struct PackageInfo {
   std::u16string description;                                /**< The English description. */
   std::u16string publisher;
   std::array<u8, 20> content_id{}; /**< The SHA1 of the metadata that names the package. */
-  u32 license_mask = 0;            /**< The OR of the license bits that carry flags. */
+  u32 license_mask = 0;            /**< The OR of the license bits of every license entry. */
   std::vector<u8> thumbnail;       /**< A PNG, empty when the package has none. */
 };
 
@@ -221,7 +221,8 @@ class IContentManager : public NonCopyable {
    * folder in the content tree that InstallContent did not make is never replaced. A package the
    * title deletes comes back at the next call. An SVOD package fails (only STFS installs in
    * place). The title's license mask (XamContentGetLicenseMask) stays the kernel.license_mask
-   * setting; each package's own mask comes from its header.
+   * setting; each package's own mask comes from its header (the OR of every license entry's bits).
+   * kernel.content_license_mask, when set, is ORed into both when the title asks for them.
    *
    * @param folder The folder to scan. Nothing happens when it does not exist.
    * @param title_id The title, 0xFFFFFFFF for the running title.

@@ -236,7 +236,7 @@ REX_STATIC_ASSERT_SIZE(SVODDeviceDescriptor, 0x24);
 struct XContentLicense {
   be_u64 licensee_id; /**< Profile or console the license binds to. */
   be_u32 license_bits;
-  be_u32 license_flags; /**< License flags, 0 for an unused entry. */
+  be_u32 license_flags; /**< Meaning unknown; 0 on entries that grant bits too. */
 };
 REX_STATIC_ASSERT_SIZE(XContentLicense, 0x10);
 

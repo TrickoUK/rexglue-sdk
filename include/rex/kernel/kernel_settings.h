@@ -25,6 +25,10 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
+  REX_SETTING(u32, content_license_mask, 0,
+              "License bits granted to every add-on: ORed into the mask an add-on open returns and "
+              "into XamContentGetLicenseMask. 0 = off",
+              kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",

@@ -17,6 +17,8 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <optional>
+#include <span>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -37,6 +39,7 @@
 #include <rex/string/text.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
+#include <rex/settings_registry.h>
 
 #include "fixture_dir.h"
 #include "kernel/kernel_fixture.h"
@@ -176,6 +179,37 @@ void WritePackage(const std::filesystem::path& path, rex::u32 title_id,
     header.header.licenses[0].licensee_id = 0;
     header.header.licenses[0].license_bits = license_mask;
     header.header.licenses[0].license_flags = 1;
+  }
+  stream.seekp(0);
+  stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+  REQUIRE(stream);
+}
+
+// One made-up license table entry: licensee, bits, flags.
+struct LicenseEntry {
+  rex::u64 licensee = 0;
+  rex::u32 bits = 0;
+  rex::u32 flags = 0;
+};
+
+// Replaces the license table of a package file with these entries (the rest unused).
+void WriteLicenses(const std::filesystem::path& path, std::initializer_list<LicenseEntry> entries) {
+  std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+  REQUIRE(stream.is_open());
+  rex::filesystem::XContentPackageHeader header;
+  stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+  REQUIRE(stream);
+  for (auto& license : header.header.licenses) {
+    license.licensee_id = 0;
+    license.license_bits = 0;
+    license.license_flags = 0;
+  }
+  size_t i = 0;
+  for (const LicenseEntry& entry : entries) {
+    header.header.licenses[i].licensee_id = entry.licensee;
+    header.header.licenses[i].license_bits = entry.bits;
+    header.header.licenses[i].license_flags = entry.flags;
+    ++i;
   }
   stream.seekp(0);
   stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
@@ -863,6 +897,115 @@ REX_TEST_CASE("InstallContentFolder installs a package again when its license ma
     CHECK(packages[0].info.license_mask == 0x6);
     CHECK(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
           Outcome::kAlreadyInstalled);
+  });
+}
+
+REX_TEST_CASE("A package's license mask is the OR of every entry's bits, whatever its flags",
+              "[xam][content][license]") {
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  constexpr rex::u64 kAnyone = 0xFFFFFFFFFFFFFFFFull;    // Unrestricted licensee.
+  constexpr rex::u64 kProfile = 0x0009000000000001ull;   // A made-up profile licensee.
+  struct Case {
+    const char* name;
+    std::initializer_list<LicenseEntry> entries;
+    rex::u32 mask;
+  };
+  const Case cases[] = {
+      {"no entries", {}, 0x0},
+      {"bits, flags 0", {{kAnyone, 0x1, 0x0}}, 0x1},
+      {"bits, flags 1", {{kAnyone, 0x1, 0x1}}, 0x1},
+      {"no bits, flags 0", {{kAnyone, 0x0, 0x0}}, 0x0},
+      {"no bits, flags 1", {{kAnyone, 0x0, 0x1}}, 0x0},
+      {"bits of several entries", {{kAnyone, 0x2, 0x1}, {kProfile, 0x4, 0x0}}, 0x6},
+      {"bits, flags 1, then the same bits with flags 0", {{kAnyone, 0x1, 0x1}, {kAnyone, 0x1, 0x0}},
+       0x1},
+  };
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path path = fixture.GetRoot() / "made_up" / "pack";
+    for (const Case& test : cases) {
+      INFO(test.name);
+      WritePackage(path, kPackageTitleId, kAddOn, 0x51);
+      WriteLicenses(path, test.entries);
+      const auto info = manager.InspectPackage(path);
+      REQUIRE(info);
+      CHECK(info->license_mask == test.mask);
+    }
+  });
+}
+
+namespace {
+
+// Opens content through XamContentCreateInternal (OPEN_EXISTING unless told otherwise) and returns
+// the license mask it gave back, or nullopt when the call failed. The content stays open under root.
+std::optional<rex::u32> OpenThroughXam(Caller& c, const rex::kernel::XCONTENT_AGGREGATE_DATA& data,
+                                       std::string_view root, rex::u32 flags = 3) {
+  const rex::u32 guest_data = rex::test::CopyToGuest(
+      c, std::span<const rex::u8>(reinterpret_cast<const rex::u8*>(&data), sizeof(data)));
+  const rex::u32 disposition = c.Alloc(4);
+  const rex::u32 license = c.Alloc(4);
+  c.Store32(license, 0xDEADBEEF);
+  if (c.XAM("XamContentCreateInternal",
+            {c.AllocString(root), guest_data, flags, disposition, license, 0, 0, 0}) != 0) {
+    return std::nullopt;
+  }
+  return c.Load32(license);
+}
+
+}  // namespace
+
+REX_TEST_CASE("An add-on open returns its license mask, ORed with kernel.content_license_mask",
+              "[xam][content][license]") {
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  constexpr rex::u64 kAnyone = 0xFFFFFFFFFFFFFFFFull;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    // Two made-up add-ons: one licensed by an entry with flags 0, one with no license bits.
+    const std::filesystem::path folder = fixture.GetRoot() / "made_up";
+    WritePackage(folder / "licensed", kPackageTitleId, kAddOn, 0x61);
+    WriteLicenses(folder / "licensed", {{kAnyone, 0x1, 0x0}});
+    WritePackage(folder / "unlicensed", kPackageTitleId, kAddOn, 0x62);
+    WriteLicenses(folder / "unlicensed", {{kAnyone, 0x0, 0x0}});
+    auto licensed = manager.InstallContent(folder / "licensed", kAnyTitleInPlace);
+    auto unlicensed = manager.InstallContent(folder / "unlicensed", kAnyTitleInPlace);
+    REQUIRE(licensed);
+    REQUIRE(unlicensed);
+
+    auto& setting = *REX_SETTINGS().Find("kernel.content_license_mask").value();
+    // Off by default: each add-on gets its package's own mask.
+    CHECK(setting.GetText() == "0");
+    CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0x1));
+    CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0x0));
+    const rex::u32 title_mask = c.Alloc(4);
+    REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
+    CHECK(c.Load32(title_mask) == 0x0);
+    REQUIRE(manager.CloseContent("dlc1"));
+    REQUIRE(manager.CloseContent("dlc2"));
+
+    // A title default (the title layer) grants its bits to every add-on open and to the title.
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "6"));
+    CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0x7));
+    CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0x6));
+    REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
+    CHECK(c.Load32(title_mask) == 0x6);
+    REQUIRE(manager.CloseContent("dlc1"));
+    REQUIRE(manager.CloseContent("dlc2"));
+
+    // Content that is not an add-on is not licensed: a saved game opens with mask 0.
+    rex::kernel::XCONTENT_AGGREGATE_DATA save{};
+    save.device_id = 1;
+    save.content_type = rex::kernel::XContentType::kSavedGame;
+    save.SetFileName("made_up_save");
+    save.xuid = rex::xam::CurrentXAM().GetUserProfile().GetXUID();
+    save.title_id = kPackageTitleId;
+    REQUIRE(OpenThroughXam(c, save, "save", 1) == std::optional<rex::u32>(0x0));  // CREATE_NEW
+    REQUIRE(manager.CloseContent("save"));
+    CHECK(OpenThroughXam(c, save, "save") == std::optional<rex::u32>(0x0));
+    REQUIRE(manager.CloseContent("save"));
+
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "0"));
   });
 }
 
