@@ -56,7 +56,9 @@ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
   user_profile_->SetContentManager(*content_manager_,
                                    [this] { return content_manager_->GetTitleID(); });
   achievement_manager_ = std::make_unique<AchievementManager>();
-  app_manager_->RegisterApp(std::make_unique<apps::XMPApp>(title_));
+  auto xmp = std::make_unique<apps::XMPApp>(title_);
+  xmp_app_ = xmp.get();
+  app_manager_->RegisterApp(std::move(xmp));
   app_manager_->RegisterApp(std::make_unique<apps::XGIApp>(title_, *achievement_manager_));
   app_manager_->RegisterApp(std::make_unique<apps::XLiveBaseApp>(title_));
   app_manager_->RegisterApp(std::make_unique<apps::XAMApp>(title_, *content_manager_));
@@ -82,7 +84,14 @@ std::unique_ptr<rex::filesystem::IXDBFTitleData> XAMState::OpenTitleXDBF() const
 }
 
 void XAMState::ReleaseApps() {
+  xmp_app_ = nullptr;
   app_manager_.reset();
+}
+
+void XAMState::StopTitleAudio() {
+  if (xmp_app_) {
+    xmp_app_->StopTitleAudio();
+  }
 }
 
 u32 XAMState::AllocHeap(u32 size) {

@@ -12,6 +12,7 @@
 #include "xam/app/xam_apps.h"
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 
 #include <rex/filesystem/file.h>
@@ -228,7 +229,7 @@ kernel::X_HRESULT XMPApp::XMPPlayTitlePlaylist(u32 playlist_handle, u32 song_han
   }
   if (controller_ != PlaybackController::kTitle) {
     REXXAM_WARN("XMPPlayTitlePlaylist: the playback controller is {}, not the title",
-                static_cast<u32>(controller_));
+                static_cast<u32>(controller_.load()));
     return kernel::X_E_SUCCESS;
   }
   player_->Play(playlist_handle, song_handle);
@@ -415,6 +416,7 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       if (!song) {
         return kernel::X_E_FAIL;
       }
+      std::memset(info, 0, sizeof(XMP_SONG_INFO));
       info->handle = song->handle;
       StoreSongText(info->name, song->name);
       StoreSongText(info->artist, song->artist);
@@ -475,7 +477,8 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       REXXAM_DEBUG("XMPGetPlaybackController({:08X}, {:08X}, {:08X})",
                    static_cast<u32>(args->xmp_client), static_cast<u32>(args->controller_ptr),
                    static_cast<u32>(args->locked_ptr));
-      *membase_.TranslateVirtual<be_u32*>(args->controller_ptr) = static_cast<u32>(controller_);
+      *membase_.TranslateVirtual<be_u32*>(args->controller_ptr) =
+          static_cast<u32>(controller_.load());
       *membase_.TranslateVirtual<be_u32*>(args->locked_ptr) = controller_locked_ ? 1 : 0;
       return kernel::X_E_SUCCESS;
     }

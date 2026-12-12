@@ -32,6 +32,7 @@
 #include "xam/app/xmp_decoder.h"
 #include "xam/app/xmp_player.h"
 
+#if REXGLUE_XMP_DECODER
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -41,6 +42,7 @@ extern "C" {
 const AVCodec* rex_test_wmav2_encoder(void);
 const AVOutputFormat* rex_test_asf_muxer(void);
 }
+#endif
 
 using rex::f32;
 using rex::f64;
@@ -59,6 +61,7 @@ namespace {
 
 constexpr u32 kFrame = rex::apu::kAudioChannelSamples;
 
+#if REXGLUE_XMP_DECODER
 /** Writes muxer output into a vector, with seeking, so the ASF header gets its final sizes. */
 struct MemoryWriter {
   std::vector<u8> data;
@@ -197,6 +200,8 @@ std::vector<f32> DecodeAll(SongDecoder& decoder) {
   }
   return out;
 }
+
+#endif  // REXGLUE_XMP_DECODER
 
 /** The frequency of a signal from its upward zero crossings. */
 f64 MeasureFrequency(const std::vector<f32>& stereo, size_t channel, u32 rate, size_t skip) {
@@ -409,6 +414,7 @@ bool WaitUntil(const std::function<bool()>& done,
 
 // --- Decoding --------------------------------------------------------------------------------
 
+#if REXGLUE_XMP_DECODER
 REX_TEST_CASE("xmp: a WMA song decodes to its tone at its own rate", "[xam][xmp]") {
   const auto file = MakeWmaTone(44100, 1.0, 441.0, 0.5f);
   REQUIRE(file.size() > 1000);
@@ -427,7 +433,7 @@ REX_TEST_CASE("xmp: a WMA song decodes to its tone at its own rate", "[xam][xmp]
   CHECK(Peak(pcm, 0, 4096) == Catch::Approx(0.5).epsilon(0.1));
 }
 
-REX_TEST_CASE("xmp: an MP3 song decodes, also when its name says WMA", "[xam][xmp]") {
+REX_TEST_CASE("xmp: an MP3 song decodes, found by probing the data", "[xam][xmp]") {
   auto opened = SongDecoder::Open(MakeSilentMp3(40));
   REQUIRE(opened.has_value());
   SongDecoder& decoder = **opened;
@@ -449,6 +455,8 @@ REX_TEST_CASE("xmp: a file that is not a song does not open", "[xam][xmp]") {
   }
   CHECK_FALSE(SongDecoder::Open(noise).has_value());
 }
+
+#endif  // REXGLUE_XMP_DECODER
 
 REX_TEST_CASE("xmp: the resampler turns 44.1 kHz into 48 kHz at the same pitch", "[xam][xmp]") {
   constexpr u32 kIn = 44100;
@@ -717,4 +725,35 @@ REX_TEST_CASE("xmp: with decoding off, play only changes the state", "[xam][xmp]
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   CHECK(player.GetState() == XMPPlayer::State::kPlaying);
   CHECK(loads == 0);
+}
+
+REX_TEST_CASE("xmp: a repeating playlist of songs that give no sound stops", "[xam][xmp]") {
+  TonePlayer p;
+  p.files["empty"] = "tone 500 0 48000";
+  p.player->AddPlaylist(MakePlaylist(5, {u"empty", u"empty"}));
+  p.player->SetBehavior(XMPPlayer::PlaybackMode::kInOrder, XMPPlayer::RepeatMode::kPlaylist, 0);
+  REQUIRE(p.player->Play(5, 0));
+  REQUIRE(p.notes.WaitFor(XMPPlayer::State::kIdle));
+  CHECK(p.player->GetStats().songs_failed == 2);
+}
+
+REX_TEST_CASE("xmp: shutdown stops playback, closes the stream and plays nothing after",
+              "[xam][xmp]") {
+  TonePlayer p;
+  p.files["long"] = "tone 1000 4800000 48000";
+  p.player->AddPlaylist(MakePlaylist(5, {u"long"}));
+  REQUIRE(p.player->Play(5, 0));
+  REQUIRE(WaitUntil([&] { return !p.Frames().empty(); }));
+  p.player->Shutdown();
+  CHECK(p.player->GetState() == XMPPlayer::State::kIdle);
+  {
+    std::lock_guard lock(p.output->mutex);
+    CHECK(p.output->opens == 1);
+    CHECK(p.output->closes == 1);
+  }
+  const size_t frames = p.Frames().size();
+  REQUIRE(p.player->Play(5, 0));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(p.Frames().size() == frames);
+  CHECK(p.player->GetStats().songs_started == 1);
 }

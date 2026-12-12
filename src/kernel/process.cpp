@@ -443,6 +443,9 @@ void kernel::TitleState::StopThreads() {
   if (apu_) {
     apu_->Silence();
   }
+  if (xam_) {
+    xam_->StopTitleAudio();
+  }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   StopGuestThreads(timeout);
   if (HasAbandonedThreads()) {

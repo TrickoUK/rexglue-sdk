@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -174,6 +175,9 @@ class XMPApp : public rex::xam::XAMApplet {
 
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
+  /** Stops playback and the player's worker for good, as the title stops. */
+  void StopTitleAudio() { player_->Shutdown(); }
+
   /** The player, for tests. */
   XMPPlayer& GetPlayer() { return *player_; }
 
@@ -187,8 +191,8 @@ class XMPApp : public rex::xam::XAMApplet {
 
   void BroadcastNotification(u32 id, u32 data);
 
-  PlaybackController controller_ = PlaybackController::kTitle;
-  bool controller_locked_ = false;
+  std::atomic<PlaybackController> controller_{PlaybackController::kTitle};
+  std::atomic<bool> controller_locked_{false};
 
   std::unique_ptr<XMPPlayer> player_;
   rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};

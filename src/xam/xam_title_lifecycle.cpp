@@ -42,6 +42,12 @@ void XAMTitleLifecycle::ShutdownSockets() {
   }
 }
 
+void XAMTitleLifecycle::StopTitleAudio() {
+  if (state_) {
+    state_->StopTitleAudio();
+  }
+}
+
 void XAMTitleLifecycle::DestroyApps() {
   if (state_) {
     state_->ReleaseApps();

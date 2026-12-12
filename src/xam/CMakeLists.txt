@@ -68,8 +68,13 @@ foreach (xam_target rexxam-objects rexxam)
   target_link_libraries(
     ${xam_target}
     PUBLIC rexbase rexppc simde
-    PRIVATE tomlplusplus libavformat libavcodec libavutil
+    PRIVATE tomlplusplus
   )
+
+  if (REXGLUE_XMP_DECODER)
+    target_link_libraries(${xam_target} PRIVATE libavformat libavcodec libavutil)
+    target_compile_definitions(${xam_target} PRIVATE REXGLUE_XMP_DECODER=1)
+  endif ()
 
   if (REXGLUE_ENABLE_TRACY)
     target_link_libraries(

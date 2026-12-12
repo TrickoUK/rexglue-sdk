@@ -1,6 +1,8 @@
 set(CMAKE_FOLDER "tests/unit")
 
-add_subdirectory(xam/ffmpeg_encoders)
+if (REXGLUE_XMP_DECODER)
+  add_subdirectory(xam/ffmpeg_encoders)
+endif ()
 
 add_executable(
   unit_tests
@@ -352,8 +354,6 @@ target_link_libraries(
           simde
           disasm
           tlsf
-          rex_test_ffmpeg_encoders
-          libavformat
           libavcodec
           libavutil
           SDL3::SDL3
@@ -363,6 +363,10 @@ target_link_libraries(
           SDL3::Headers
           rex-vulkan-headers
 )
+if (REXGLUE_XMP_DECODER)
+  target_link_libraries(unit_tests PRIVATE rex_test_ffmpeg_encoders libavformat)
+  target_compile_definitions(unit_tests PRIVATE REXGLUE_XMP_DECODER=1)
+endif ()
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
                      REX_BUILDING_UI REX_BUILDING_APU

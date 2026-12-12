@@ -59,7 +59,7 @@ struct XAMKernelInterfaces {
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 3)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 4)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**
@@ -87,6 +87,12 @@ REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 3)
 
   /** Shuts down every socket of the title so blocked threads return. */
   virtual void ShutdownSockets() = 0;
+
+  /**
+   * Silences the audio XAM plays for the title (XMP playlist music) when the title stops, before its
+   * threads are stopped. Also when some of them never stop and the apps are never destroyed.
+   */
+  virtual void StopTitleAudio() = 0;
 
   /** Stops and destroys the XAM apps before the title threads stop. */
   virtual void DestroyApps() = 0;

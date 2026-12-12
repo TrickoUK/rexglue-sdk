@@ -6,6 +6,7 @@
 #include <format>
 #include <mutex>
 
+#if REXGLUE_XMP_DECODER
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -14,8 +15,11 @@ extern "C" {
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 }
+#endif
 
 namespace rex::xam::apps {
+
+#if REXGLUE_XMP_DECODER
 
 namespace {
 
@@ -123,7 +127,8 @@ struct SongDecoder::State {
 
   /** Converts the frame held in `frame` to stereo and appends it. */
   void AppendFrame(std::vector<f32>& stereo) const {
-    const int channels = std::max(1, codec->channels);
+    // The frame's own count: a stream may change its channel count between frames.
+    const int channels = std::max(1, frame->channels);
     const int count = frame->nb_samples;
     const size_t base = stereo.size();
     stereo.resize(base + static_cast<size_t>(count) * 2);
@@ -274,6 +279,38 @@ bool SongDecoder::DecodeMore(std::vector<f32>& stereo) {
   s.finished = true;
   return stereo.size() > before;
 }
+
+#else  // REXGLUE_XMP_DECODER
+
+struct SongDecoder::State {};
+
+SongDecoder::SongDecoder(std::unique_ptr<State> state) : state_(std::move(state)) {}
+
+SongDecoder::~SongDecoder() = default;
+
+Result<std::unique_ptr<SongDecoder>> SongDecoder::Open(std::vector<u8>) {
+  return Err<std::unique_ptr<SongDecoder>>(
+      ErrorCategory::kIO, "this build has no WMA or MP3 decoder (REXGLUE_XMP_DECODER is off)");
+}
+
+u32 SongDecoder::GetSampleRate() const {
+  return 0;
+}
+
+u32 SongDecoder::GetSourceChannels() const {
+  return 0;
+}
+
+const std::string& SongDecoder::GetDescription() const {
+  static const std::string kNone;
+  return kNone;
+}
+
+bool SongDecoder::DecodeMore(std::vector<f32>&) {
+  return false;
+}
+
+#endif  // REXGLUE_XMP_DECODER
 
 StereoResampler::StereoResampler(u32 source_rate)
     : source_rate_(source_rate ? source_rate : kOutputRate),

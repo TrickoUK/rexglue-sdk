@@ -136,7 +136,14 @@ class XMPPlayer {
   };
 
   explicit XMPPlayer(Config config);
+  /** Calls Shutdown. */
   ~XMPPlayer();
+
+  /**
+   * Stops playback, closes the music stream and ends the worker. Later calls keep the playlist state
+   * but play nothing.
+   */
+  void Shutdown();
   XMPPlayer(const XMPPlayer&) = delete;
   XMPPlayer& operator=(const XMPPlayer&) = delete;
 

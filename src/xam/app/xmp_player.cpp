@@ -76,14 +76,28 @@ std::unique_ptr<IMusicOutput> CreateAudioSystemMusicOutput() {
 XMPPlayer::XMPPlayer(Config config) : config_(std::move(config)) {}
 
 XMPPlayer::~XMPPlayer() {
+  Shutdown();
+}
+
+void XMPPlayer::Shutdown() {
   {
     std::lock_guard lock(mutex_);
+    if (quit_) {
+      return;
+    }
     quit_ = true;
   }
   wake_.notify_all();
   if (worker_.joinable()) {
     worker_.join();
   }
+  // The title is stopping: no notification is sent for this.
+  std::lock_guard lock(mutex_);
+  active_.reset();
+  index_ = 0;
+  ++song_serial_;
+  state_ = State::kIdle;
+  pending_notifications_.clear();
 }
 
 void XMPPlayer::AddPlaylist(std::unique_ptr<XMPPlaylist> playlist) {
@@ -332,7 +346,7 @@ size_t XMPPlayer::PickShuffledLocked(size_t avoid) {
 }
 
 void XMPPlayer::StartWorkerLocked() {
-  if (!worker_.joinable()) {
+  if (!worker_.joinable() && !quit_) {
     worker_ = std::thread([this] { WorkerMain(); });
   }
 }
@@ -394,6 +408,7 @@ void XMPPlayer::WorkerMain() {
   std::vector<f32> ready;  // 48 kHz stereo waiting to be queued.
   size_t ready_pos = 0;
   bool song_done = false;  // The decoder reached the end; `ready` holds the rest.
+  bool song_had_samples = false;
   u64 loaded_serial = 0;
   f32 applied_gain = 0.0f;
   bool gain_set = false;
@@ -452,6 +467,7 @@ void XMPPlayer::WorkerMain() {
         ready.clear();
         ready_pos = 0;
         song_done = false;
+        song_had_samples = false;
         song_frames = 0;
         song_peak = 0.0;
         song_square_sum = 0.0;
@@ -460,6 +476,11 @@ void XMPPlayer::WorkerMain() {
     }
 
     if (to_load) {
+      if (paced_by_clock && !output_open) {
+        // The stream did not open for the last song; try again for this one.
+        paced_by_clock = false;
+        output_made = false;
+      }
       const std::string path = string::ToUTF8(to_load->file_path);
       song_label = std::format("song {}/{} '{}'", load_index + 1, load_count, path);
       {
@@ -547,8 +568,12 @@ void XMPPlayer::WorkerMain() {
     // Fill one frame of 48 kHz stereo.
     while (!song_done && ready.size() - ready_pos < size_t{kFrameSamples} * 2) {
       decoded.clear();
-      if (!decoder->DecodeMore(decoded)) {
+      const bool more = decoder->DecodeMore(decoded);
+      song_had_samples = song_had_samples || !decoded.empty();
+      if (!more) {
         song_done = true;
+        // Three silent frames push the resampler's last input frames out.
+        decoded.insert(decoded.end(), 6, 0.0f);
       }
       if (ready_pos > 0 && ready_pos >= ready.size() / 2) {
         ready.erase(ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(ready_pos));
@@ -560,7 +585,8 @@ void XMPPlayer::WorkerMain() {
     if (available == 0 && song_done) {
       log_song_level("finished");
       decoder.reset();
-      SongEnded(loaded_serial, false);
+      // A song that gave no sound counts as failed, so a playlist of only such songs stops.
+      SongEnded(loaded_serial, !song_had_samples);
       continue;
     }
 
@@ -596,10 +622,12 @@ void XMPPlayer::WorkerMain() {
         if (credits_ > 0) {
           --credits_;
         }
-        ++stats_.frames_submitted;
       }
       if (auto submitted = output->Submit(frame); !submitted) {
         REXXAM_DEBUG("XMP: a music frame was dropped: {}", submitted.error().message);
+      } else {
+        std::lock_guard lock(mutex_);
+        ++stats_.frames_submitted;
       }
     } else {
       {
