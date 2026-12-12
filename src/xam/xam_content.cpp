@@ -40,10 +40,10 @@ namespace xam {
 using namespace rex::kernel;
 
 u32 XamContentGetLicenseMask_entry(MappedU32 mask_ptr, MappedVoid overlapped_ptr) {
-  // Bits of the licenses applicable to the title, combined with OR. The bits granted to every
-  // add-on (kernel.content_license_mask) count too, as Xenia's license_mask does for both.
-  const u32 mask =
-      GetXAMSettings().license_mask->Get() | GetXAMSettings().content_license_mask->Get();
+  // Bits of the licenses applicable to the title itself: kernel.license_mask only. The bits
+  // forced on add-ons (kernel.content_license_mask) are not granted to the title, so a title that
+  // reads this mask (XBLA trial/full checks) behaves as before whatever the add-on forcing is.
+  const u32 mask = GetXAMSettings().license_mask->Get();
   *mask_ptr = mask;
   REXXAM_DEBUG("XamContentGetLicenseMask -> {:08X}", mask);
 

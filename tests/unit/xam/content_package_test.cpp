@@ -1036,12 +1036,13 @@ REX_TEST_CASE("An add-on open is licensed by default; kernel.content_license_mas
 
     auto& setting = *REX_SETTINGS().Find("kernel.content_license_mask").value();
     const rex::u32 title_mask = c.Alloc(4);
-    // By default every add-on is licensed (all bits), and the title gets every bit too.
+    // By default every add-on is licensed (all bits); the title's own mask stays
+    // kernel.license_mask (0).
     CHECK(setting.GetLayer() == rex::SettingLayer::kDefault);
     CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0xFFFFFFFF));
     CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0xFFFFFFFF));
     REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
-    CHECK(c.Load32(title_mask) == 0xFFFFFFFF);
+    CHECK(c.Load32(title_mask) == 0x0);
     REQUIRE(manager.CloseContent("dlc1"));
     REQUIRE(manager.CloseContent("dlc2"));
 
@@ -1057,12 +1058,12 @@ REX_TEST_CASE("An add-on open is licensed by default; kernel.content_license_mas
     REQUIRE(manager.CloseContent("dlc1"));
     REQUIRE(manager.CloseContent("dlc2"));
 
-    // A title default (the title layer) grants only its bits.
+    // A title default (the title layer) grants only its bits, to add-ons only.
     REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "6"));
     CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0x7));
     CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0x6));
     REQUIRE(c.XAM("XamContentGetLicenseMask", {title_mask, 0}) == 0);
-    CHECK(c.Load32(title_mask) == 0x6);
+    CHECK(c.Load32(title_mask) == 0x0);
     REQUIRE(manager.CloseContent("dlc1"));
     REQUIRE(manager.CloseContent("dlc2"));
 
