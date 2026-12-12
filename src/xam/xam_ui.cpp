@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -288,11 +289,18 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
 
   kernel::X_RESULT result;
   if (GetXAMSettings().headless->Get() || !HasWindow()) {
-    auto run = [default_text, buffer, buffer_length, buffer_size]() -> kernel::X_RESULT {
-      if (!default_text) {
+    // The default text is copied now: with an overlapped call this runs later on the dispatch
+    // thread, and the caller's buffer may hold something else by then.
+    std::optional<std::u16string> default_copy;
+    if (default_text) {
+      default_copy.emplace(default_text.GetValue());
+    }
+    auto run = [default_copy = std::move(default_copy), buffer, buffer_length,
+                buffer_size]() -> kernel::X_RESULT {
+      if (!default_copy) {
         std::memset(buffer, 0, buffer_size);
       } else {
-        rex::string::CopyTruncating(buffer, default_text.GetValue(), buffer_length);
+        rex::string::CopyTruncating(buffer, *default_copy, buffer_length);
       }
       return kernel::X_ERROR_SUCCESS;
     };

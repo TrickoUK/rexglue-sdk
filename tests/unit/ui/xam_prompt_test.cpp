@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -208,6 +209,32 @@ REX_TEST_CASE("XamShowKeyboardUI without a ui copies the default text", "[ui][xa
     const rex::u32 overlapped = caller.Alloc(0x1C);
     caller.XAM("XamShowKeyboardUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"Default"), 0, 0,
                                      buffer, 16, overlapped});
+    CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
+    CHECK(ReadWide(fixture.GetRuntime(), buffer) == u"Default");
+  });
+}
+
+REX_TEST_CASE("XamShowKeyboardUI without a ui copies the default text named at the call",
+              "[ui][xam]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+    const rex::u32 buffer = caller.Alloc(32);
+    const rex::u32 overlapped = caller.Alloc(0x1C);
+    const rex::u32 text = PutWide(caller, fixture.GetRuntime(), u"Default");
+    // Hold the dispatch thread, so the copy runs after the caller has reused its buffer.
+    auto go = std::make_shared<std::atomic<bool>>(false);
+    const rex::u32 blocker = caller.Alloc(0x1C);
+    StateOf(fixture.GetRuntime())
+        .GetOverlappedDispatcher()
+        .CompleteDeferred(blocker, [go] {
+          while (!go->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_SUCCESS};
+        });
+    caller.XAM("XamShowKeyboardUI", {0, 0, text, 0, 0, buffer, 16, overlapped});
+    caller.GetBase()[text + 1] = 'X';  // The caller's buffer now holds other text.
+    *go = true;
     CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
     CHECK(ReadWide(fixture.GetRuntime(), buffer) == u"Default");
   });

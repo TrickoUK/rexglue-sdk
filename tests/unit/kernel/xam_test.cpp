@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <thread>
 
 #include <rex/kernel/types/content.h>
@@ -258,11 +259,11 @@ REX_TEST_CASE("XAM: an overlapped content create mounts the root named at the ca
     const u32 root = c.AllocString("dlct");
     const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
     // Hold the dispatch thread, so the create runs after the caller has reused its buffer.
-    std::atomic<bool> go{false};
+    auto go = std::make_shared<std::atomic<bool>>(false);
     auto& dispatcher = StateOf(c.GetRuntime()).GetOverlappedDispatcher();
     const u32 blocker = c.Alloc(sizeof(XOVERLAPPED));
-    dispatcher.CompleteDeferred(blocker, [&go] {
-      while (!go.load()) {
+    dispatcher.CompleteDeferred(blocker, [go] {
+      while (!go->load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_SUCCESS};
@@ -270,7 +271,7 @@ REX_TEST_CASE("XAM: an overlapped content create mounts the root named at the ca
     CHECK(c.XAM("XamContentCreateInternal", {root, data_ptr, kCreateAlways, 0, 0, 0, 0, overlapped}) ==
           rex::kernel::X_ERROR_IO_PENDING);
     std::memcpy(c.GetBase() + root, "zzzz", 4);  // The caller's buffer now holds something else.
-    go = true;
+    *go = true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
                rex::kernel::X_ERROR_IO_PENDING &&
@@ -339,7 +340,6 @@ REX_TEST_CASE("XAM: the volume device type of a content root is the type of its 
 
 namespace xekeys_tests {
 
-using rex::kernel::XOVERLAPPED;
 using rex::test::Caller;
 using rex::test::KernelFixture;
 
