@@ -152,14 +152,33 @@ int XEXModule::ApplyPatch(XEXModule* module) {
     if (!heap->QueryRegionInfo(base, &region) || region.allocation_base != base) {
       REXSYS_FAIL(6, "XEX image at {:08X} has no allocation of its own to grow.", base);
     }
-    if (new_image_size > region.allocation_size) {
+    const u32 page_size = heap->GetPageSize();
+    const u32 grown_size = rex::RoundUp(new_image_size, page_size);
+    if (grown_size > region.allocation_size) {
+      // The pages after the image must be free for the growth; otherwise fail before touching
+      // the image allocation.
       const u32 old_size = region.allocation_size;
+      const u32 tail = base + old_size;
+      HeapAllocation after{};
+      if (!heap->QueryRegionInfo(tail, &after) || after.state != 0 ||
+          after.region_size < grown_size - old_size) {
+        REXSYS_FAIL(6,
+                    "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes: "
+                    "{:08X}-{:08X} is in use.",
+                    base, old_size, new_image_size, tail, base + grown_size);
+      }
       heap->Release(base);
       const u32 flags =
           kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle;
-      if (!heap->AllocFixed(base, new_image_size, 4096, flags,
+      if (!heap->AllocFixed(base, grown_size, 4096, flags,
                             kMemoryProtectRead | kMemoryProtectWrite)) {
-        heap->AllocFixed(base, old_size, 4096, flags, kMemoryProtectRead | kMemoryProtectWrite);
+        if (!heap->AllocFixed(base, old_size, 4096, flags,
+                              kMemoryProtectRead | kMemoryProtectWrite)) {
+          module->owns_image_region_ = false;
+          REXSYS_ERROR("XEX memory at {:08X} ({:08X} bytes) could not be restored after a failed "
+                       "grow; the module no longer holds it.",
+                       base, old_size);
+        }
         REXSYS_FAIL(6, "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes.", base,
                     old_size, new_image_size);
       }
@@ -245,6 +264,7 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
     REXSYS_FAIL(false, "Unable to allocate XEX memory at {:08X} with size {:08X}.", base_address_,
                 alloc_size);
   }
+  owns_image_region_ = true;
   pending_image_.assign(alloc_size, 0);
   std::span<u8> buffer(pending_image_);
   if (auto decoded = image_->Decode(file, buffer); !decoded) {
@@ -293,17 +313,21 @@ bool XEXModule::LoadContinue() {
   for (const auto& range : image_->GetSecurity().pages) {
     const u32 address = base_address_ + page * page_size;
     const u32 size = range.page_count * page_size;
+    u32 protect = 0;
     switch (range.type) {
       case kXEXSectionCode:
       case kXEXSectionReadOnlyData:
-        heap->Protect(address, size,
-                      GetRuntimeSettings().writable_code_segments.Get()
-                          ? kMemoryProtectRead | kMemoryProtectWrite
-                          : kMemoryProtectRead);
+        protect = GetRuntimeSettings().writable_code_segments.Get()
+                      ? kMemoryProtectRead | kMemoryProtectWrite
+                      : kMemoryProtectRead;
         break;
       case kXEXSectionData:
-        heap->Protect(address, size, kMemoryProtectRead | kMemoryProtectWrite);
+        protect = kMemoryProtectRead | kMemoryProtectWrite;
         break;
+    }
+    if (protect && !heap->Protect(address, size, protect)) {
+      REXSYS_WARN("XEX {}: could not protect section pages {:08X}-{:08X} (type {}) as {:X}", name_,
+                  address, address + size, static_cast<u32>(range.type), protect);
     }
     page += range.page_count;
   }
@@ -317,9 +341,10 @@ bool XEXModule::Unload() {
     return true;
   }
   loaded_ = false;
-  if (!image_->IsPatch()) {
+  if (owns_image_region_) {
     REX_ASSERT(base_address_ != 0);
     GetAddressSpace()->LookupHeap(base_address_)->Release(base_address_);
+    owns_image_region_ = false;
   }
   image_.reset();
   std::vector<u8>().swap(pending_image_);
