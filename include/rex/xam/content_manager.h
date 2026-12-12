@@ -220,9 +220,11 @@ class IContentManager : public NonCopyable {
    * its file's name). Installs of files elsewhere and extracted installs are never removed, and a
    * folder in the content tree that InstallContent did not make is never replaced. A package the
    * title deletes comes back at the next call. An SVOD package fails (only STFS installs in
-   * place). The title's license mask (XamContentGetLicenseMask) stays the kernel.license_mask
-   * setting; each package's own mask comes from its header (the OR of every license entry's bits).
-   * kernel.content_license_mask, when set, is ORed into both when the title asks for them.
+   * place). The title's license mask (XamContentGetLicenseMask) is the kernel.license_mask setting
+   * ORed with kernel.content_license_mask; each package's own mask comes from its header (the OR of
+   * every license entry's bits), ORed with kernel.content_license_mask when the title opens it. An
+   * extracted install, or one reading another file, keeps the mask it was made with (warned when
+   * the folder's file has another).
    *
    * @param folder The folder to scan. Nothing happens when it does not exist.
    * @param title_id The title, 0xFFFFFFFF for the running title.

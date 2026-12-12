@@ -17,9 +17,9 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <span>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,10 +36,11 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
 #include <rex/platform/lock_order.h>
+#include <rex/settings_registry.h>
 #include <rex/string/text.h>
+#include <rex/utility.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
-#include <rex/settings_registry.h>
 
 #include "fixture_dir.h"
 #include "kernel/kernel_fixture.h"
@@ -174,6 +175,8 @@ void WritePackage(const std::filesystem::path& path, rex::u32 title_id,
   std::copy(id.begin(), id.end(), std::begin(header.header.content_id));
   if (license_mask != 0) {
     for (auto& license : header.header.licenses) {
+      license.licensee_id = 0;
+      license.license_bits = 0;
       license.license_flags = 0;
     }
     header.header.licenses[0].licensee_id = 0;
@@ -900,6 +903,63 @@ REX_TEST_CASE("InstallContentFolder installs a package again when its license ma
   });
 }
 
+// Sets license_mask in every package manifest under root, as an older rule would have written it.
+void SetManifestMasks(const std::filesystem::path& root, rex::u32 mask) {
+  for (const auto& file : std::filesystem::recursive_directory_iterator(root)) {
+    const std::string name = file.path().filename().string();
+    if (!file.is_regular_file() || !name.ends_with(".package.toml")) {
+      continue;
+    }
+    std::ifstream in(file.path());
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const size_t at = text.find("license_mask = ");
+    REQUIRE(at != std::string::npos);
+    const size_t end = text.find('\n', at);
+    text.replace(at, end - at, std::format("license_mask = {}", mask));
+    std::ofstream(file.path(), std::ios::trunc) << text;
+  }
+}
+
+REX_TEST_CASE("InstallContentFolder takes a package's new license mask after a rule change",
+              "[xam][content][license]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  constexpr rex::u64 kAnyone = 0xFFFFFFFFFFFFFFFFull;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    // An in place install made when this pack's flags 0 entry did not count: installed again.
+    const std::filesystem::path folder = fixture.GetRoot() / "made_up";
+    WritePackage(folder / "pack", kPackageTitleId, kAddOn, 0x71);
+    WriteLicenses(folder / "pack", {{kAnyone, 0x1, 0x0}});
+    REQUIRE(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
+            Outcome::kInstalled);
+    SetManifestMasks(fixture.GetRoot(), 0);
+    REQUIRE(manager.ListInstalledPackages(kPackageTitleId)[0].info.license_mask == 0x0);
+    auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].outcome == Outcome::kInstalled);
+    CHECK(entries[0].reason == "its license mask was 00000000");
+    auto packages = manager.ListInstalledPackages(kPackageTitleId);
+    REQUIRE(packages.size() == 1);
+    CHECK(packages[0].info.license_mask == 0x1);
+    const auto opened = manager.OpenContent("dlc", 0, packages[0].data);
+    REQUIRE(opened);
+    CHECK(*opened == 0x1);
+    REQUIRE(manager.CloseContent("dlc"));
+    REQUIRE(manager.DeleteContent(0, packages[0].data));
+
+    // An extracted install keeps its mask; the folder install says so.
+    REQUIRE(manager.InstallContent(folder / "pack", kAnyTitle));
+    SetManifestMasks(fixture.GetRoot(), 0);
+    entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].outcome == Outcome::kAlreadyInstalled);
+    CHECK(entries[0].reason.find("keeps license mask 00000000") != std::string::npos);
+  });
+}
+
 REX_TEST_CASE("A package's license mask is the OR of every entry's bits, whatever its flags",
               "[xam][content][license]") {
   constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
@@ -985,6 +1045,8 @@ REX_TEST_CASE("An add-on open returns its license mask, ORed with kernel.content
     REQUIRE(manager.CloseContent("dlc2"));
 
     // A title default (the title layer) grants its bits to every add-on open and to the title.
+    const rex::ScopeGuard reset_setting(
+        [] { (void)REX_SETTINGS().Reset("kernel.content_license_mask"); });
     REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "6"));
     CHECK(OpenThroughXam(c, *licensed, "dlc1") == std::optional<rex::u32>(0x7));
     CHECK(OpenThroughXam(c, *unlicensed, "dlc2") == std::optional<rex::u32>(0x6));
@@ -1004,8 +1066,6 @@ REX_TEST_CASE("An add-on open returns its license mask, ORed with kernel.content
     REQUIRE(manager.CloseContent("save"));
     CHECK(OpenThroughXam(c, save, "save") == std::optional<rex::u32>(0x0));
     REQUIRE(manager.CloseContent("save"));
-
-    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "kernel.content_license_mask", "0"));
   });
 }
 

@@ -584,6 +584,13 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
       }
       if (present != installed.end() && change.empty()) {
         entry.outcome = Outcome::kAlreadyInstalled;
+        if (present->info.license_mask != entry.info.license_mask) {
+          // An extracted install, or one reading another file, keeps the mask it was made with.
+          entry.reason = std::format(
+              "but its install keeps license mask {:08X} and this file's is {:08X}; delete the "
+              "install to take this file's mask",
+              present->info.license_mask, entry.info.license_mask);
+        }
       } else if (std::error_code exists_ec;
                  present == installed.end() &&
                  std::filesystem::exists(ResolvePackagePath(0, data), exists_ec)) {
@@ -625,7 +632,11 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
                     entry.info.license_mask);
         break;
       case Outcome::kAlreadyInstalled:
-        REXSYS_INFO("{} already installed", line);
+        if (entry.reason.empty()) {
+          REXSYS_INFO("{} already installed", line);
+        } else {
+          REXSYS_WARN("{} already installed, {}", line, entry.reason);
+        }
         break;
       case Outcome::kSkipped:
         REXSYS_INFO("{} skipped, {}", line, entry.reason);
