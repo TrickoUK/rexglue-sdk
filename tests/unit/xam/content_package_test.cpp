@@ -127,6 +127,20 @@ class HoldingSink final : public rex::log::ILogSink {
   bool released_ = false;
 };
 
+void SetPackageTitle(const std::filesystem::path& package, rex::u32 title_id,
+                     rex::kernel::XContentType content_type) {
+  std::fstream stream(package, std::ios::in | std::ios::out | std::ios::binary);
+  REQUIRE(stream.is_open());
+  rex::filesystem::XContentPackageHeader header;
+  stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+  REQUIRE(stream);
+  header.metadata.execution_info.title_id = title_id;
+  header.metadata.content_type = content_type;
+  stream.seekp(0);
+  stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+  REQUIRE(stream);
+}
+
 bool IsListed(rex::xam::IContentManager& manager,
               const rex::kernel::XCONTENT_AGGREGATE_DATA& data) {
   for (const auto& listed : manager.ListContent(1, 0, data.content_type, data.title_id)) {
@@ -427,5 +441,71 @@ REX_TEST_CASE("A call that reads the content folders waits for an install in pro
     sink_guard.Reset();
     CHECK(installed);
     CHECK(listed == 1);
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder installs the title's packages in place once",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "packages";
+    std::filesystem::create_directories(folder / "nested");
+    const auto add = [&](const std::filesystem::path& name, rex::u32 title_id,
+                         rex::kernel::XContentType type) {
+      const std::filesystem::path path = folder / name;
+      std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", path);
+      SetPackageTitle(path, title_id, type);
+      return path;
+    };
+    constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+    const auto own = add("a_own", kPackageTitleId, kAddOn);
+    const auto nested = add("nested/b_own", kPackageTitleId, kAddOn);
+    add("c_other", kPackageTitleId + 1, kAddOn);
+    add("d_save", kPackageTitleId, rex::kernel::XContentType::kSavedGame);
+    add("e_taken", kPackageTitleId, kAddOn);
+    {
+      std::ofstream text(folder / "readme.txt");
+      text << "not a package";
+    }
+
+    // A package folder the title made itself, with the name of a package in the folder.
+    rex::kernel::XCONTENT_AGGREGATE_DATA taken{};
+    taken.title_id = kPackageTitleId;
+    taken.content_type = kAddOn;
+    taken.SetFileName("e_taken");
+    REQUIRE(manager.CreateContent("taken", 0, taken));
+    REQUIRE(manager.CloseContent("taken"));
+
+    const auto first = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(first.size() == 5);
+    CHECK(first[0].path == own);
+    CHECK(first[0].outcome == Outcome::kInstalled);
+    CHECK(first[0].info.content_type == kAddOn);
+    CHECK(first[1].outcome == Outcome::kSkipped);  // c_other
+    CHECK(first[2].outcome == Outcome::kSkipped);  // d_save
+    CHECK(first[3].outcome == Outcome::kSkipped);  // e_taken
+    CHECK(first[4].path == nested);
+    CHECK(first[4].outcome == Outcome::kInstalled);
+
+    auto packages = manager.ListInstalledPackages(kPackageTitleId);
+    REQUIRE(packages.size() == 2);
+    CHECK(packages[0].in_place);
+    CHECK(packages[1].in_place);
+    CHECK_FALSE(HasFileNamed(fixture.GetRoot(), "a.txt"));
+    CHECK(manager.ListInstalledPackages(kPackageTitleId + 1).empty());
+    CHECK(manager.HasContent(0, taken));
+    REQUIRE(manager.OpenContent("dlc", 0, packages[0].data));
+    CHECK(c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt"));
+    REQUIRE(manager.CloseContent("dlc"));
+
+    const auto second = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(second.size() == 5);
+    CHECK(second[0].outcome == Outcome::kAlreadyInstalled);
+    CHECK(second[4].outcome == Outcome::kAlreadyInstalled);
+    CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 2);
+
+    CHECK(manager.InstallContentFolder(fixture.GetRoot() / "missing", kPackageTitleId).empty());
   });
 }

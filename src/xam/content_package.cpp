@@ -333,6 +333,104 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
   return content_data;
 }
 
+std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
+    const std::filesystem::path& folder, u32 title_id) {
+  using Outcome = FolderInstallEntry::Outcome;
+  std::vector<FolderInstallEntry> result;
+  if (title_id == kernel::kRunningTitleID) {
+    const std::optional<u32> running = FindRunningTitleID();
+    if (!running) {
+      REXSYS_WARN("content folder '{}' is not installed, no title is running",
+                  rex::string::PathToUTF8(folder));
+      return result;
+    }
+    title_id = *running;
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(folder, ec)) {
+    REXSYS_WARN("content folder '{}' is not a folder", rex::string::PathToUTF8(folder));
+    return result;
+  }
+
+  std::vector<std::filesystem::path> files;
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(
+           folder, std::filesystem::directory_options::skip_permission_denied, ec);
+       !ec && it != end; it.increment(ec)) {
+    std::error_code file_ec;
+    if (it->is_regular_file(file_ec)) {
+      files.push_back(it->path());
+    }
+  }
+  if (ec) {
+    REXSYS_WARN("content folder listing of '{}' stopped, {}", rex::string::PathToUTF8(folder),
+                ec.message());
+  }
+  std::ranges::sort(files);
+
+  const std::vector<InstalledPackage> installed = ListInstalledPackages(title_id);
+  for (const std::filesystem::path& file : files) {
+    auto inspected = InspectPackage(file);
+    if (!inspected) {
+      REXSYS_DEBUG("content folder file '{}' is not a content package, {}",
+                   rex::string::PathToUTF8(file), inspected.error().GetDescription());
+      continue;
+    }
+    FolderInstallEntry entry;
+    entry.path = file;
+    entry.info = std::move(*inspected);
+    const std::string file_name = rex::string::PathToUTF8(file.filename());
+    kernel::XCONTENT_AGGREGATE_DATA data;
+    data.content_type = entry.info.content_type;
+    data.title_id = entry.info.title_id;
+    data.xuid = 0;
+    data.SetFileName(file_name);
+
+    if (entry.info.title_id != title_id) {
+      entry.reason = std::format("content for title {:08X}", entry.info.title_id);
+    } else if (entry.info.content_type == kernel::XContentType::kSavedGame) {
+      entry.reason = "a saved game, which cannot be written in place";
+    } else if (std::ranges::any_of(installed, [&](const InstalledPackage& package) {
+                 return package.data.content_type == data.content_type &&
+                        package.data.GetFileName() == file_name;
+               })) {
+      entry.outcome = Outcome::kAlreadyInstalled;
+    } else if (std::error_code exists_ec;
+               std::filesystem::exists(ResolvePackagePath(0, data), exists_ec)) {
+      entry.reason = "the content tree has a folder of that name that InstallContent did not make";
+    } else if (auto done = InstallContent(file, {.require_running_title = false, .extract = false});
+               !done) {
+      entry.outcome = Outcome::kFailed;
+      entry.reason = done.error().GetDescription();
+    } else {
+      entry.outcome = Outcome::kInstalled;
+    }
+
+    const auto english = entry.info.display_names.find(kernel::XLanguage::kEnglish);
+    const std::string display_name =
+        english != entry.info.display_names.end() ? rex::string::ToUTF8(english->second) : "";
+    const std::string line = std::format("content package '{}' type {:08X} title {:08X} \"{}\"",
+                                         file_name, static_cast<u32>(entry.info.content_type),
+                                         entry.info.title_id, display_name);
+    switch (entry.outcome) {
+      case Outcome::kInstalled:
+        REXSYS_INFO("{} installed in place, license mask {:08X}", line, entry.info.license_mask);
+        break;
+      case Outcome::kAlreadyInstalled:
+        REXSYS_INFO("{} already installed", line);
+        break;
+      case Outcome::kSkipped:
+        REXSYS_INFO("{} skipped, {}", line, entry.reason);
+        break;
+      case Outcome::kFailed:
+        REXSYS_WARN("{} not installed, {}", line, entry.reason);
+        break;
+    }
+    result.push_back(std::move(entry));
+  }
+  return result;
+}
+
 Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                bool enabled, std::optional<u64> xuid) {
   kernel::XCONTENT_AGGREGATE_DATA resolved = data;

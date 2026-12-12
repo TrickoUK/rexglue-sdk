@@ -70,6 +70,20 @@ struct InstalledPackage {
   bool in_place = false; /**< True when the package stays at its original path. */
 };
 
+/** What InstallContentFolder did with one file of the folder. */
+struct FolderInstallEntry {
+  enum class Outcome {
+    kInstalled,        /**< Installed in place now. */
+    kAlreadyInstalled, /**< Installed before, left as it is. */
+    kSkipped,          /**< Not installed, see reason. */
+    kFailed,           /**< InstallContent returned an error, see reason. */
+  };
+  std::filesystem::path path;
+  Outcome outcome = Outcome::kSkipped;
+  std::string reason;
+  PackageInfo info; /**< The header facts, empty when the file is not a content package. */
+};
+
 class IContentManager : public NonCopyable {
  public:
   virtual ~IContentManager() = default;
@@ -185,6 +199,21 @@ class IContentManager : public NonCopyable {
    */
   [[nodiscard]] virtual Result<kernel::XCONTENT_AGGREGATE_DATA> InstallContent(
       const std::filesystem::path& package_path, const InstallOptions& options = {}) = 0;
+
+  /**
+   * Installs in place every content package of a title found under a folder, its subfolders
+   * included, that is not installed yet, and logs one line per package. Files that are not content
+   * packages are skipped quietly. A package of another title and a saved game (an in place package
+   * is read only) are skipped, and an SVOD package fails (only STFS installs in place). A package
+   * whose folder in the content tree exists but was not made by InstallContent is skipped, so
+   * nothing the title wrote is replaced.
+   *
+   * @param folder The folder to scan. Nothing happens when it does not exist.
+   * @param title_id The title, 0xFFFFFFFF for the running title.
+   * @return One entry per content package found, sorted by path.
+   */
+  virtual std::vector<FolderInstallEntry> InstallContentFolder(
+      const std::filesystem::path& folder, u32 title_id = kernel::kRunningTitleID) = 0;
 
   /**
    * Enables or disables an installed package. A disabled package is absent from ListContent,

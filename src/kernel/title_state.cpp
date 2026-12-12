@@ -783,6 +783,11 @@ Result<void> TitleState::Launch() {
     return attached;
   }
 
+  if (const std::filesystem::path folder = GetKernelSettings().content_install_dir.Get();
+      !folder.empty()) {
+    (void)xam_managers_->GetContentManager().InstallContentFolder(folder);
+  }
+
   const X_HANDLE main_thread = PrepareModuleLaunch();
   if (!main_thread) {
     Unload();
