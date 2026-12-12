@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
@@ -74,6 +75,41 @@ struct Fixture {
   rex::ModuleGroup group;
 };
 
+// Lists the driver's devices until an id outside known appears, and returns it. A pad of the host
+// (a real one, or another program's uinput pad) is listed too, so a test finds its virtual pad as
+// the device that was not there before it attached it.
+rex::hid::PadDeviceID FindNewPad(TrackingContext& context, rex::hid::IInputDriver& driver,
+                                 const std::vector<rex::hid::PadDeviceID>& known) {
+  std::vector<rex::hid::PadDevice> devices;
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    context.RunPosted();
+    driver.EnumerateDevices(devices);
+    for (const rex::hid::PadDevice& device : devices) {
+      if (std::ranges::find(known, device.id) == known.end()) {
+        return device.id;
+      }
+    }
+  }
+  return rex::hid::kInvalidPadDeviceID;
+}
+
+// The ids of the devices the driver lists now, the host's pads.
+std::vector<rex::hid::PadDeviceID> ListPads(TrackingContext& context,
+                                            rex::hid::IInputDriver& driver) {
+  std::vector<rex::hid::PadDeviceID> ids;
+  std::vector<rex::hid::PadDevice> devices;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    context.RunPosted();
+    driver.EnumerateDevices(devices);
+    for (const rex::hid::PadDevice& device : devices) {
+      if (std::ranges::find(ids, device.id) == ids.end()) {
+        ids.push_back(device.id);
+      }
+    }
+  }
+  return ids;
+}
+
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 devices are live after Initialize", "[hid][sdl3]") {
@@ -122,18 +158,14 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   desc.button_mask = 0x7FFF;
   desc.axis_mask = 0x3F;
   desc.name = "virtual pad";
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
   SDL_Joystick* joystick = SDL_OpenJoystick(instance);
   REQUIRE(joystick != nullptr);
 
-  std::vector<rex::hid::PadDevice> devices;
-  for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
-    context.RunPosted();
-    driver->EnumerateDevices(devices);
-  }
-  REQUIRE(devices.size() == 1);
-  const rex::hid::PadDeviceID id = devices[0].id;
+  const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
 
   auto before = driver->GetDeviceState(id);
   REQUIRE(before.has_value());
@@ -165,18 +197,14 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   desc.button_mask = 0x7FFF;
   desc.axis_mask = 0x3F;
   desc.name = "virtual pad";
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
   SDL_Joystick* joystick = SDL_OpenJoystick(instance);
   REQUIRE(joystick != nullptr);
 
-  std::vector<rex::hid::PadDevice> devices;
-  for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
-    context.RunPosted();
-    driver->EnumerateDevices(devices);
-  }
-  REQUIRE(devices.size() == 1);
-  const rex::hid::PadDeviceID id = devices[0].id;
+  const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
   REQUIRE(driver->GetDeviceState(id).has_value());
   CHECK(driver->TakeDevicePresses(id) == 0);
 

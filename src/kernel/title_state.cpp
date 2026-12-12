@@ -783,7 +783,7 @@ Result<void> TitleState::Launch() {
     return attached;
   }
 
-  if (const std::filesystem::path folder = GetKernelSettings().content_install_dir.Get();
+  if (const std::filesystem::path folder = GetTitlePaths().content_install_dir.Get();
       !folder.empty()) {
     (void)xam_managers_->GetContentManager().InstallContentFolder(folder);
   }

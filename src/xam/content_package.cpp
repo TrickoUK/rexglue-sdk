@@ -188,6 +188,17 @@ std::optional<PackageManifest> ReadManifest(const std::filesystem::path& path) {
   return manifest;
 }
 
+// A host path in the form two names of one file compare equal in: absolute and normalised, links
+// resolved where they exist.
+std::filesystem::path HostPathKey(const std::filesystem::path& path) {
+  std::error_code ec;
+  std::filesystem::path key = std::filesystem::weakly_canonical(path, ec);
+  if (ec) {
+    key = std::filesystem::absolute(path, ec).lexically_normal();
+  }
+  return key;
+}
+
 }  // namespace
 
 void detail::LogWarnings(const std::vector<std::string>& warnings) {
@@ -209,6 +220,14 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
           title_.file_system_factory.ReadPackageHeader(package_path));
   const PackageInfo info = BuildPackageInfo(header);
   const std::string package_name = rex::string::PathToUTF8(package_path.filename());
+  const std::string tree_name =
+      options.file_name.empty() ? package_name : std::string(options.file_name);
+  if (!options.file_name.empty() &&
+      options.file_name.size() > sizeof(kernel::XCONTENT_AGGREGATE_DATA::file_name_raw)) {
+    return Err<kernel::XCONTENT_AGGREGATE_DATA>(
+        ErrorCategory::kValidation,
+        std::format("the name '{}' is longer than a content file name", options.file_name));
+  }
 
   if (options.require_running_title) {
     const std::optional<u32> running = FindRunningTitleID();
@@ -236,7 +255,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
   content_data.content_type = info.content_type;
   content_data.title_id = info.title_id;
   content_data.xuid = 0;
-  content_data.SetFileName(package_name);
+  content_data.SetFileName(tree_name);
   const auto english = info.display_names.find(kernel::XLanguage::kEnglish);
   content_data.SetDisplayName(english != info.display_names.end() && !english->second.empty()
                                   ? english->second
@@ -298,11 +317,24 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
       std::filesystem::remove_all(install_path, ec);
       std::filesystem::create_directories(install_path, ec);
       if (ec) {
+        std::filesystem::remove_all(install_path, ec);
         return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
             filesystem::FileSystemError::kIO,
             std::format("cannot create '{}'", rex::string::PathToUTF8(install_path))));
       }
     }
+    // An in place install that fails leaves nothing behind: a folder without a manifest would be
+    // listed to the title empty and taken for a folder the title made.
+    bool complete = false;
+    const rex::ScopeGuard undo_in_place([&] {
+      if (complete || options.extract) {
+        return;
+      }
+      std::error_code undo_ec;
+      std::filesystem::remove_all(install_path, undo_ec);
+      std::filesystem::remove(ResolveHeaderPathFor(0, content_data), undo_ec);
+      std::filesystem::remove(ResolveManifestPath(0, content_data), undo_ec);
+    });
 
     if (!info.thumbnail.empty()) {
       if (auto written =
@@ -329,6 +361,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
           filesystem::FileSystemError::kIO,
           std::format("cannot write the package manifest of '{}'", package_name)));
     }
+    complete = true;
   }
   NotifyContentChanged();
   return content_data;
@@ -349,9 +382,15 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
   }
   std::error_code ec;
   if (!std::filesystem::is_directory(folder, ec)) {
-    REXSYS_WARN("content folder '{}' is not a folder", rex::string::PathToUTF8(folder));
+    if (ec) {
+      REXSYS_WARN("content folder '{}' is not read, {}", rex::string::PathToUTF8(folder),
+                  ec.message());
+    } else {
+      REXSYS_WARN("content folder '{}' is not a folder", rex::string::PathToUTF8(folder));
+    }
     return result;
   }
+  const std::filesystem::path root = HostPathKey(folder);
 
   std::vector<std::filesystem::path> files;
   const std::filesystem::recursive_directory_iterator end;
@@ -370,8 +409,10 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
   std::ranges::sort(files);
 
   const std::vector<InstalledPackage> installed = ListInstalledPackages(title_id);
-  // The packages of this pass by content type and name, so a second file of the same name is named.
-  std::map<std::pair<u32, std::string>, std::filesystem::path> seen;
+  // The packages installed or found installed in this pass: content tree name -> file.
+  std::map<std::string, std::filesystem::path> placed;
+  // Every package file of the title seen in this pass: file -> content tree name.
+  std::map<std::filesystem::path, std::string> sources;
   for (const std::filesystem::path& file : files) {
     auto inspected = InspectPackage(file);
     if (!inspected) {
@@ -382,53 +423,79 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
     FolderInstallEntry entry;
     entry.path = file;
     entry.info = std::move(*inspected);
-    const std::string file_name = rex::string::PathToUTF8(file.filename());
+    // The console names content by its content ID, which also keeps the name within the 42 bytes
+    // of a content file name whatever the host file is called.
+    std::string name;
+    for (const u8 byte : entry.info.content_id) {
+      name += std::format("{:02X}", byte);
+    }
+    const std::filesystem::path source = HostPathKey(file);
     kernel::XCONTENT_AGGREGATE_DATA data;
     data.content_type = entry.info.content_type;
     data.title_id = entry.info.title_id;
     data.xuid = 0;
-    data.SetFileName(file_name);
+    data.SetFileName(name);
 
-    const auto key = std::pair{static_cast<u32>(entry.info.content_type), file_name};
-    const auto first = seen.find(key);
     if (entry.info.title_id != title_id) {
       entry.reason = std::format("content for title {:08X}", entry.info.title_id);
-    } else if (entry.info.content_type == kernel::XContentType::kSavedGame) {
-      entry.reason = "a saved game, which cannot be written in place";
-    } else if (entry.info.content_type == kernel::XContentType::kInstaller) {
-      entry.reason = "a title update or installer, which is not applied from the content tree";
-    } else if (first != seen.end()) {
-      entry.reason = std::format("a package of the same name is in '{}'",
-                                 rex::string::PathToUTF8(first->second.lexically_relative(folder)));
-    } else if (std::ranges::any_of(installed, [&](const InstalledPackage& package) {
-                 return package.data.content_type == data.content_type &&
-                        package.data.GetFileName() == file_name;
-               })) {
-      entry.outcome = Outcome::kAlreadyInstalled;
-    } else if (std::error_code exists_ec;
-               std::filesystem::exists(ResolvePackagePath(0, data), exists_ec)) {
-      entry.reason = "the content tree has a folder of that name that InstallContent did not make";
-    } else if (auto done = InstallContent(file, {.require_running_title = false, .extract = false});
-               !done) {
-      entry.outcome = Outcome::kFailed;
-      entry.reason = done.error().GetDescription();
+    } else if (entry.info.content_type != kernel::XContentType::kMarketplaceContent) {
+      entry.reason = std::format("type {:08X} is not an add-on, only marketplace content (type "
+                                 "00000002) installs from the folder",
+                                 static_cast<u32>(entry.info.content_type));
+    } else if (const auto first = placed.find(name); first != placed.end()) {
+      entry.reason =
+          std::format("the same package (content ID) as '{}'",
+                      rex::string::PathToUTF8(first->second.lexically_relative(folder)));
     } else {
-      entry.outcome = Outcome::kInstalled;
+      sources.insert_or_assign(source, name);
+      const auto present = std::ranges::find_if(installed, [&](const InstalledPackage& package) {
+        return package.data.content_type == data.content_type &&
+               rex::string::utf8_equal_case(package.data.GetFileName(), name);
+      });
+      std::string change;
+      if (present != installed.end() && present->in_place) {
+        const std::optional<std::filesystem::path> was = FindInPlaceSource(0, present->data);
+        if (!was || HostPathKey(*was) != source) {
+          change = std::format("its file was '{}'", was ? rex::string::PathToUTF8(*was) : "");
+        } else if (present->info.content_id != entry.info.content_id ||
+                   present->info.license_mask != entry.info.license_mask) {
+          change = "its file changed";
+        }
+      }
+      if (present != installed.end() && change.empty()) {
+        entry.outcome = Outcome::kAlreadyInstalled;
+      } else if (std::error_code exists_ec;
+                 present == installed.end() &&
+                 std::filesystem::exists(ResolvePackagePath(0, data), exists_ec)) {
+        entry.reason =
+            "the content tree has a folder of that name that InstallContent did not make";
+      } else if (auto done = InstallContent(file, {.require_running_title = false,
+                                                   .extract = false,
+                                                   .file_name = name});
+                 !done) {
+        entry.outcome = Outcome::kFailed;
+        entry.reason = done.error().GetDescription();
+      } else {
+        entry.outcome = Outcome::kInstalled;
+        entry.reason = change;
+      }
+      if (entry.outcome == Outcome::kInstalled || entry.outcome == Outcome::kAlreadyInstalled) {
+        placed.emplace(name, file);
+      }
     }
 
-    if (entry.info.title_id == title_id && first == seen.end()) {
-      seen.emplace(key, file);
-    }
     const auto english = entry.info.display_names.find(kernel::XLanguage::kEnglish);
     const std::string display_name =
         english != entry.info.display_names.end() ? rex::string::ToUTF8(english->second) : "";
     const std::string line = std::format(
-        "content package '{}' type {:08X} title {:08X} \"{}\"",
-        rex::string::PathToUTF8(file.lexically_relative(folder)),
+        "content package '{}' ({}) type {:08X} title {:08X} \"{}\"",
+        rex::string::PathToUTF8(file.lexically_relative(folder)), name,
         static_cast<u32>(entry.info.content_type), entry.info.title_id, display_name);
     switch (entry.outcome) {
       case Outcome::kInstalled:
-        REXSYS_INFO("{} installed in place, license mask {:08X}", line, entry.info.license_mask);
+        REXSYS_INFO("{} installed in place{}, license mask {:08X}", line,
+                    entry.reason.empty() ? "" : std::format(" again ({})", entry.reason),
+                    entry.info.license_mask);
         break;
       case Outcome::kAlreadyInstalled:
         REXSYS_INFO("{} already installed", line);
@@ -441,6 +508,42 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
         break;
     }
     result.push_back(std::move(entry));
+  }
+
+  // An in place install from this folder whose file is gone, or now holds another package, can
+  // no longer open: it is removed. Only its header and manifest go, the folder's files stay.
+  for (const InstalledPackage& package : installed) {
+    if (!package.in_place || placed.contains(package.data.GetFileName())) {
+      continue;
+    }
+    const std::optional<std::filesystem::path> was = FindInPlaceSource(0, package.data);
+    if (!was) {
+      continue;
+    }
+    const std::filesystem::path source = HostPathKey(*was);
+    const std::filesystem::path inside = source.lexically_relative(root);
+    if (inside.empty() || *inside.begin() == "..") {
+      continue;
+    }
+    std::string why;
+    if (const auto now = sources.find(source); now != sources.end()) {
+      if (rex::string::utf8_equal_case(now->second, package.data.GetFileName())) {
+        continue;
+      }
+      why = std::format("its file '{}' now holds package {}", rex::string::PathToUTF8(inside),
+                        now->second);
+    } else if (std::error_code exists_ec;
+               !std::filesystem::exists(source, exists_ec) && !exists_ec) {
+      why = std::format("its file '{}' is gone", rex::string::PathToUTF8(inside));
+    } else {
+      continue;
+    }
+    if (auto removed = DeleteContent(0, package.data); !removed) {
+      REXSYS_WARN("content package {} cannot open, {}; not removed, {}",
+                  package.data.GetFileName(), why, removed.error().GetDescription());
+    } else {
+      REXSYS_INFO("content package {} removed, {}", package.data.GetFileName(), why);
+    }
   }
   return result;
 }

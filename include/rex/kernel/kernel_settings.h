@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <filesystem>
 #include <string>
 
 #include <rex/platform.h>
@@ -26,10 +25,6 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
-  REX_SETTING(std::filesystem::path, content_install_dir, "",
-              "Folder of content packages (add-ons, title updates) installed in place for the "
-              "running title at launch, its subfolders included. Empty installs nothing",
-              kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",

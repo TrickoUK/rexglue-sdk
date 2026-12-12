@@ -60,6 +60,8 @@ struct InstallOptions {
   bool require_running_title = true;
   /** Extracts the package. False keeps it at its path and mounts it in place when opened. */
   bool extract = true;
+  /** The name in the content tree, at most 42 bytes. Empty uses the package's file name. */
+  std::string_view file_name{};
 };
 
 /** An installed package as a host menu lists it. */
@@ -201,13 +203,18 @@ class IContentManager : public NonCopyable {
       const std::filesystem::path& package_path, const InstallOptions& options = {}) = 0;
 
   /**
-   * Installs in place every content package of a title found under a folder, its subfolders
-   * included, that is not installed yet, and logs one line per package. Files that are not content
-   * packages are skipped quietly. A package of another title, a saved game (an in place package is
-   * read only), a title update or installer (type 000B0000, not applied from the content tree) and
-   * a second file with the name of a package already seen are skipped, and an SVOD package fails
-   * (only STFS installs in place). A package whose folder in the content tree exists but was not
-   * made by InstallContent is skipped, so nothing the title wrote is replaced.
+   * Installs in place every add-on package (marketplace content) of a title found under a
+   * folder, its subfolders included, and logs one line per package. A package goes into the
+   * content tree under its content ID in hex, as the console names content, whatever its file is
+   * called. Files that are not content packages are skipped quietly; packages of another title or
+   * of another type, and a second file holding a package already seen, are skipped with a reason.
+   * A package installed before is left alone while its manifest names the same file, content ID
+   * and license mask, and installed again when it does not (the file moved or was replaced). An in
+   * place install whose file under the folder is gone, or holds another package now, is removed
+   * (header and manifest only). A folder in the content tree that InstallContent did not make is
+   * never replaced. A package the title deletes comes back at the next call. An SVOD package fails
+   * (only STFS installs in place). The title's license mask (XamContentGetLicenseMask) stays the
+   * kernel.license_mask setting; each package's own mask comes from its header.
    *
    * @param folder The folder to scan. Nothing happens when it does not exist.
    * @param title_id The title, 0xFFFFFFFF for the running title.

@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <memory>
@@ -48,10 +50,13 @@
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/title_state.h"
+#include "fixture_dir.h"
 #include "temp_folder.h"
 #include "test_memory.h"
 #include "ui/ui_harness.h"
 #include <rex/kernel/types/content.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/xam/content_manager.h>
 
 namespace {
 
@@ -71,6 +76,7 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   std::function<void(LaunchApp&)> body;
 
   std::string audio_driver = "count";
+  std::filesystem::path content_install_dir;
 
   rex::test::BodyFailure failure;
 
@@ -104,6 +110,10 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
     REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, audio_driver));
+    if (!content_install_dir.empty()) {
+      REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.content_install_dir",
+                                    content_install_dir.string()));
+    }
     return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
   }
 
@@ -416,6 +426,41 @@ REX_TEST_CASE_METHOD(Fixture,
     title.Unload();
     g_terminating_title = nullptr;
     CHECK(g_silenced_in_notification == 1);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "launch installs the add-ons of title.content_install_dir in place",
+                     "[kernel][title][content]") {
+  rex::test::TempFolder packages{"rex_content_install_"};
+  LaunchApp app;
+  app.content_install_dir = packages.path;
+  app.body = [&](LaunchApp&) {
+    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    REQUIRE(title.Load());
+    const rex::u32 title_id = title.GetTitleID();
+    // A made-up add-on of the test title.
+    const std::filesystem::path package = packages.path / "add-on";
+    std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", package);
+    {
+      std::fstream stream(package, std::ios::in | std::ios::out | std::ios::binary);
+      REQUIRE(stream.is_open());
+      rex::filesystem::XContentPackageHeader header;
+      stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+      REQUIRE(stream);
+      header.metadata.execution_info.title_id = title_id;
+      header.metadata.content_type = rex::kernel::XContentType::kMarketplaceContent;
+      stream.seekp(0);
+      stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+      REQUIRE(stream);
+    }
+    CHECK(title.GetContentManager().ListInstalledPackages(title_id).empty());
+    REQUIRE(title.Launch());
+    const auto installed = title.GetContentManager().ListInstalledPackages(title_id);
+    REQUIRE(installed.size() == 1);
+    CHECK(installed[0].in_place);
+    title.Unload();
   };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
