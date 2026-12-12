@@ -50,7 +50,8 @@ class XMPSettings final : public SettingOwner {
               kInitOnly);
   REX_SETTING(f64, music_volume, 1.0,
               "Level of title playlist music as a factor, on top of the title's own music volume "
-              "(which starts at -12 dB until the title sets it)",
+              "(which starts at -12 dB until the title sets it). Loud songs can clip above about "
+              "1 / title volume",
               Range{0.0, 4.0});
 };
 

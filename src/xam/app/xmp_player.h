@@ -218,9 +218,11 @@ class XMPPlayer {
   RepeatMode repeat_mode_ = RepeatMode::kPlaylist;
   u32 playback_flags_ = 0;
   /**
-   * The title volume before the title sets one: 0.251189 (-12 dB), the level Xenia Canary reports
-   * for a title that has not set it. Titles that never call XMPSetVolume (some only read it) play
-   * their songs at this level, which keeps full-scale masters in balance with the game's sound.
+   * The title volume before the title sets one: 0.251189 (-12 dB), the value Xenia Canary reports
+   * through XMPGetVolume for a title that has not set it. Titles that never call XMPSetVolume (some
+   * only read it) play their songs at this level. The playback level is chosen from the measured
+   * balance with the game's own sound (full-scale masters were ~13 dB over it and clipped); Canary
+   * plays such titles at its XCONFIG music volume (0.7, -3 dB) instead.
    */
   f32 volume_ = kDefaultVolume;
   /** Changes whenever another song must start, so the worker drops the one it decodes. */
