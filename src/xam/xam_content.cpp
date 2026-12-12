@@ -157,7 +157,9 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     *disposition_ptr = 0;
   }
 
-  auto run = [content_manager, xuid, root_name = root_name.GetValue(), flags, content_data,
+  // The root name is copied: an overlapped call runs later on the dispatch thread, and the caller's
+  // buffer (often on its stack) may hold something else by then.
+  auto run = [content_manager, xuid, root_name = std::string(root_name.GetValue()), flags, content_data,
               disposition_ptr,
               license_mask_ptr](u32& extended_error, u32& length) -> kernel::X_RESULT {
     kernel::X_RESULT result = kernel::X_ERROR_INVALID_PARAMETER;

@@ -11,7 +11,9 @@
 #include "rex_test.h"
 
 #include <cstddef>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/types/io.h>
@@ -33,6 +35,7 @@
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/title.h>
 
+using rex::kernel::XOVERLAPPED;
 using rex::test::Caller;
 using rex::test::KernelFixture;
 
@@ -237,6 +240,50 @@ REX_TEST_CASE("XAM: opening content reads the license from the header of the pac
   });
 }
 
+REX_TEST_CASE("XAM: an overlapped content create mounts the root named at the call",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kHDD = 1;
+    constexpr u32 kCreateAlways = 2;
+    const u64 xuid = rex::xam::CurrentXAM().GetUserProfile().GetXUID();
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.device_id = kHDD;
+    data.content_type = rex::kernel::XContentType::kSavedGame;
+    std::memcpy(data.file_name_raw, "rexroot", 7);
+    data.xuid = xuid;
+    data.title_id = 0x52455831;
+    const u32 data_ptr = c.Alloc(sizeof(data));
+    std::memcpy(c.GetBase() + data_ptr, &data, sizeof(data));
+    const u32 root = c.AllocString("dlct");
+    const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+    // Hold the dispatch thread, so the create runs after the caller has reused its buffer.
+    std::atomic<bool> go{false};
+    auto& dispatcher = StateOf(c.GetRuntime()).GetOverlappedDispatcher();
+    const u32 blocker = c.Alloc(sizeof(XOVERLAPPED));
+    dispatcher.CompleteDeferred(blocker, [&go] {
+      while (!go.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_SUCCESS};
+    });
+    CHECK(c.XAM("XamContentCreateInternal", {root, data_ptr, kCreateAlways, 0, 0, 0, 0, overlapped}) ==
+          rex::kernel::X_ERROR_IO_PENDING);
+    std::memcpy(c.GetBase() + root, "zzzz", 4);  // The caller's buffer now holds something else.
+    go = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
+               rex::kernel::X_ERROR_IO_PENDING &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
+            rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.GetRuntime().GetFileSystem().FindLink("dlct:").has_value());
+    CHECK_FALSE(c.GetRuntime().GetFileSystem().FindLink("zzzz:").has_value());
+  });
+}
+
 REX_TEST_CASE("XAM: a new title numbers its content devices from the first again",
               "[kernel][xam]") {
   const auto device_of_first_package = [] {
@@ -292,6 +339,7 @@ REX_TEST_CASE("XAM: the volume device type of a content root is the type of its 
 
 namespace xekeys_tests {
 
+using rex::kernel::XOVERLAPPED;
 using rex::test::Caller;
 using rex::test::KernelFixture;
 
