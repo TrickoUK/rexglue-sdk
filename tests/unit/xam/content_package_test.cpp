@@ -803,6 +803,12 @@ REX_TEST_CASE("InstallContentFolder keeps one install of a package installed und
     REQUIRE(manager.InstallContent(folder / "a_first", kInPlace));
     REQUIRE(manager.InstallContent(folder / "b_second", kInPlace));
     REQUIRE(manager.InstallContent(folder / "c_update", kInPlace));
+    // A title update installed in place under a name folder installs never get, by a tool.
+    WritePackage(folder / "e_update", kPackageTitleId, rex::kernel::XContentType::kInstaller,
+                 0x21);
+    REQUIRE(manager.InstallContent(folder / "e_update", {.require_running_title = false,
+                                                        .extract = false,
+                                                        .file_name = "tool_named"}));
     // An extracted install of a package that is in the folder too.
     WritePackage(elsewhere / "extracted", kPackageTitleId, kAddOn, 0x30);
     REQUIRE(manager.InstallContent(elsewhere / "extracted",
@@ -812,21 +818,24 @@ REX_TEST_CASE("InstallContentFolder keeps one install of a package installed und
     // An in place install of a file outside the folder.
     WritePackage(elsewhere / "outside", kPackageTitleId, kAddOn, 0x40);
     REQUIRE(manager.InstallContent(elsewhere / "outside", kInPlace));
-    REQUIRE(manager.ListInstalledPackages(kPackageTitleId).size() == 5);
+    REQUIRE(manager.ListInstalledPackages(kPackageTitleId).size() == 6);
 
     for (int pass = 0; pass < 2; ++pass) {
       const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
-      REQUIRE(entries.size() == 4);
+      REQUIRE(entries.size() == 5);
       CHECK(entries[0].outcome == Outcome::kAlreadyInstalled);  // a_first, under its old name
       CHECK(entries[1].outcome == Outcome::kSkipped);           // b_second, the same package
       CHECK(entries[2].outcome == Outcome::kSkipped);           // c_update, not an add-on
       CHECK(entries[3].outcome == Outcome::kAlreadyInstalled);  // d_extracted_too
+      CHECK(entries[4].outcome == Outcome::kSkipped);           // e_update, not an add-on
       std::map<std::string, bool> installed;
       for (const auto& package : manager.ListInstalledPackages(kPackageTitleId)) {
         installed[package.data.GetFileName()] = package.in_place;
       }
-      CHECK(installed == std::map<std::string, bool>{
-                             {"a_first", true}, {"extracted", false}, {"outside", true}});
+      CHECK(installed == std::map<std::string, bool>{{"a_first", true},
+                                                     {"extracted", false},
+                                                     {"outside", true},
+                                                     {"tool_named", true}});
     }
   });
 }
@@ -854,5 +863,61 @@ REX_TEST_CASE("InstallContentFolder installs a package again when its license ma
     CHECK(packages[0].info.license_mask == 0x6);
     CHECK(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
           Outcome::kAlreadyInstalled);
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder leaves an install of a file outside the folder as it is",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "folder";
+    const std::filesystem::path elsewhere = fixture.GetRoot() / "elsewhere";
+    WritePackage(elsewhere / "outside", kPackageTitleId, kAddOn, 0x40);
+    REQUIRE(manager.InstallContent(
+        elsewhere / "outside",
+        {.require_running_title = false, .extract = false, .file_name = {}}));
+    WritePackage(folder / "copy", kPackageTitleId, kAddOn, 0x40);
+    const auto entries = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].outcome == Outcome::kAlreadyInstalled);
+
+    // The folder's copy goes: the install still reads its own file.
+    std::filesystem::remove(folder / "copy");
+    CHECK(manager.InstallContentFolder(folder, kPackageTitleId).empty());
+    const auto packages = manager.ListInstalledPackages(kPackageTitleId);
+    REQUIRE(packages.size() == 1);
+    CHECK(packages[0].data.GetFileName() == "outside");
+    REQUIRE(manager.OpenContent("dlc", 0, packages[0].data));
+    CHECK(c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt"));
+    REQUIRE(manager.CloseContent("dlc"));
+  });
+}
+
+REX_TEST_CASE("InstallContentFolder keeps the install of a file it cannot open now",
+              "[xam][content]") {
+  using Outcome = rex::xam::FolderInstallEntry::Outcome;
+  constexpr auto kAddOn = rex::kernel::XContentType::kMarketplaceContent;
+  if (geteuid() == 0) {
+    SKIP("root opens every file");
+  }
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "folder";
+    WritePackage(folder / "pack", kPackageTitleId, kAddOn, 0x10);
+    REQUIRE(manager.InstallContentFolder(folder, kPackageTitleId)[0].outcome ==
+            Outcome::kInstalled);
+    std::filesystem::permissions(folder / "pack", std::filesystem::perms::none);
+    const auto closed = manager.InstallContentFolder(folder, kPackageTitleId);
+    std::filesystem::permissions(folder / "pack", std::filesystem::perms::owner_read |
+                                                      std::filesystem::perms::owner_write);
+    CHECK(closed.empty());
+    CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 1);
+    const auto open = manager.InstallContentFolder(folder, kPackageTitleId);
+    REQUIRE(open.size() == 1);
+    CHECK(open[0].outcome == Outcome::kAlreadyInstalled);
   });
 }
