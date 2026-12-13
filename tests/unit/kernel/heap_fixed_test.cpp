@@ -319,3 +319,30 @@ REX_TEST_CASE("A physical view range in use fails before the shared parent pages
   CHECK(small->Release(small_address));
   CHECK(large->Release(address));
 }
+
+REX_TEST_CASE("A commit into a view's own allocation still frees the parent pages on release",
+              "[kernel][heap][fixed][physical]") {
+  // Only an allocation made over another view's pages leaves them on release; a view that
+  // commits (again) into its own reservation still owns its physical pages.
+  const auto takeover = TakeoverSwitch(nullptr);
+  auto& memory = GetTestMemory();
+  BaseHeap* large = memory.LookupHeapByType(true, 0x10000);
+  BaseHeap* parent = memory.GetPhysicalHeap();
+  constexpr u32 kTitleCommit = kCommit | rex::kernel::kMemoryAllocationTitle;
+  const u32 before = memory.GetTitlePages();
+  for (const bool decommit_first : {false, true}) {
+    INFO((decommit_first ? "decommitted, then committed again" : "reserved, then committed"));
+    u32 address = 0;
+    REQUIRE(large->Alloc(0x10000, 0x10000, decommit_first ? kReserveCommit : kReserve, kRW,
+                         false, &address));
+    if (decommit_first) {
+      REQUIRE(large->Decommit(address, 0x10000));
+    }
+    const u32 physical = memory.GetPhysicalAddress(address);
+    REQUIRE(large->AllocFixed(address, 0x10000, 0x10000, kTitleCommit, kRW));
+    CHECK(memory.GetTitlePages() > before);
+    CHECK(large->Release(address));
+    CHECK(Query(parent, physical).state == 0);
+    CHECK(memory.GetTitlePages() == before);
+  }
+}

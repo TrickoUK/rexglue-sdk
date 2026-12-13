@@ -443,8 +443,17 @@ REX_TEST_CASE("A module load never takes over a range in use, even with the heap
               "[kernel][module][xex]") {
   // REX_HEAP_FIXED_TAKEOVER=1 brings back AllocFixed's takeover for the guest; the loader checked
   // its range itself before and must still refuse.
+  const char* previous = std::getenv("REX_HEAP_FIXED_TAKEOVER");
+  const std::string saved = previous ? previous : "";
+  const bool had = previous != nullptr;
   setenv("REX_HEAP_FIXED_TAKEOVER", "1", 1);
-  rex::ScopeGuard switch_off([] { unsetenv("REX_HEAP_FIXED_TAKEOVER"); });
+  rex::ScopeGuard switch_off([saved, had] {
+    if (had) {
+      setenv("REX_HEAP_FIXED_TAKEOVER", saved.c_str(), 1);
+    } else {
+      unsetenv("REX_HEAP_FIXED_TAKEOVER");
+    }
+  });
   rex::test::KernelFixture fixture;
   rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
   auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);

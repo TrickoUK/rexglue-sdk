@@ -2208,9 +2208,8 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
     // and commit through this view commits them in the parent and leaves their allocation as it
     // is (REX_HEAP_FIXED_TAKEOVER=1 restores the old re-reserve). A reserve alone still fails.
     takeover = FixedTakeoverAllowed() && !(out_result && out_result->never_take_over);
-    shared = !parent_was_free && (allocation_type & kernel::kMemoryAllocationCommit) && !takeover;
     u32 parent_type = allocation_type;
-    if (shared) {
+    if (!parent_was_free && (allocation_type & kernel::kMemoryAllocationCommit) && !takeover) {
       parent_type &= ~static_cast<u32>(kernel::kMemoryAllocationReserve);
     }
     // The view's own pages are checked before the parent is touched, so a view range in use
@@ -2232,6 +2231,12 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
         }
         return false;
       }
+      // Only a new view allocation over parent pages that are in use is marked shared: a commit
+      // into this view's own allocation commits pages that allocation holds.
+      shared = !parent_was_free && (allocation_type & kernel::kMemoryAllocationCommit) &&
+               std::ranges::all_of(
+                   std::span(page_table_).subspan(view_first, view_count),
+                   [](const PageEntry& page_entry) { return page_entry.state == 0; });
     }
     parent_result.never_take_over = out_result && out_result->never_take_over;
     if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, parent_type,
