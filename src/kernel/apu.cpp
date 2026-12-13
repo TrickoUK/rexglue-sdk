@@ -183,7 +183,6 @@ void APU::WorkerMain() {
   std::array<bool, kMaxClients> held{};
   std::array<u32, kMaxClients> held_closes{};
   std::array<u32, kMaxClients> pacer_closes{};
-  std::array<u32, kMaxClients> wait_closes{};
   std::array<platform::WaitHandle*, kMaxClients + 1> handles{};
   std::array<u32, kMaxClients + 1> handle_client{};
   while (worker_running_) {
@@ -211,12 +210,6 @@ void APU::WorkerMain() {
     // until the earliest held call is due.
     size_t count = 0;
     std::optional<Clock::time_point> earliest;
-    {
-      // The close count a credit belongs to is the one current before the wait: a credit taken
-      // from a slot that was closed meanwhile is then never counted for a new client.
-      std::lock_guard lock(mutex_);
-      wait_closes = client_closes_;
-    }
     for (u32 i = 0; i < kMaxClients; ++i) {
       if (held[i]) {
         const auto due = pacers_[i].Due(Clock::now());
@@ -256,7 +249,14 @@ void APU::WorkerMain() {
       }
       continue;
     }
-    held_closes[index] = wait_closes[index];
+    {
+      // The close count is read right after the wait returns: a credit is dropped only if a
+      // close began after the worker took it. A close and re-registration between the wait
+      // returning and this lock would still count that old credit for the new client (one
+      // extra call, a window of microseconds).
+      std::lock_guard lock(mutex_);
+      held_closes[index] = client_closes_[index];
+    }
     if (pacer_closes[index] != held_closes[index]) {
       // A new client in the slot is not delayed by the last call of the previous one.
       pacers_[index] = RenderCallbackPacer{};

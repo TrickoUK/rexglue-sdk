@@ -654,3 +654,26 @@ REX_TEST_CASE("APU ignores a frame of a client that is closing", "[kernel][apu]"
   apu.Shutdown();
   g_apu = nullptr;
 }
+
+REX_TEST_CASE("APU gives a client registered into a just closed slot every credit",
+              "[kernel][apu]") {
+  g_counted_calls = 0;
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  auto* dispatcher = StateOf(fixture.GetRuntime()).GetFunctionDispatcher();
+  const rex::u32 other = dispatcher->AllocateThunk(&NoopCallback, 0);
+  const rex::u32 counting = dispatcher->AllocateThunk(&CountingCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  auto first = apu.RegisterClient(other, 0);
+  REQUIRE(first);
+  // The worker is waiting again when the slot is closed and taken by a new client.
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  apu.UnregisterClient(*first);
+  auto second = apu.RegisterClient(counting, 0);
+  REQUIRE(second);
+  REQUIRE(*second == *first);
+  const int full = static_cast<int>(audio->GetSettings().max_queued_frames.Get());
+  CHECK(WaitFor([&] { return g_counted_calls.load() >= full; }));
+  apu.Shutdown();
+}
