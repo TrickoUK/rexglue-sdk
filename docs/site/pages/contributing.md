@@ -81,11 +81,25 @@ Pull requests target the `development` branch of rexglue/rexglue-sdk and merge i
 
 An interface is an abstract class declared with `REX_DECLARE_INTERFACE(Name, version)` that an [SDK module](reference/glossary.md#sdk-module) serves to other modules (see [Declaring an Interface](app/modules.md#declaring-an-interface)). When you change a function of an interface, the order of its functions or a type passed through it, raise the version number in the same commit. Never lower or reuse a number. The SDK serves only the newest version. A program built against the old version stops at startup with a message that gives both versions (see [Finding an Interface](app/modules.md#finding-an-interface)). A reviewer checks the interface headers of every pull request for such a change.
 
+## Running the Tests in Parallel
+
+Every unit test case is its own ctest entry and runs in its own process, so ctest runs them side by side:
+
+    cmake --build out/build/linux-amd64 --config Release --target unit_tests
+    ctest --test-dir out/build/linux-amd64 -C Release -R "^unit\." -j8 --output-on-failure
+
+The `rextest_check_all` target does the same for every test with `--parallel` set by the `REXTEST_PARALLEL` cache variable (default 8). Keep the job count at or below the number of cores. A test must not share a file name, port or other host resource with another test: put the process id in any temp file name.
+
 ## Benchmarks
 
 Run tests and benchmarks with a native SDK build on a supported platform. Wine and Proton change behavior and performance. Maintainers decline results taken under either, and compatibility fixes for Wine or Proton are out of scope.
 
-A test case tagged `[benchmark]` is a benchmark. ctest runs each one with one sample and no warm up (`--benchmark-samples 1 --benchmark-warmup-time 0`, set in `tests/unit/CMakeLists.txt`). That run only shows that the case works and gives no figures. Figures come from the `rextest_benchmark_all` target, which builds `unit_tests`, runs every benchmark with 100 samples and writes the results to a CSV file. Use a Release build. Debug figures do not reflect the speed of the SDK. See [Running the Benchmarks](running-benchmarks.md) for the command, the result file and its columns.
+A test case tagged `[benchmark]` is a benchmark. The normal run leaves benchmarks out: ctest does not list them, since they wait in real time and their figures mean nothing beside other tests. To run them on demand, either:
+
+- build the `rextest_benchmark_all` target, which builds `unit_tests`, runs every benchmark with 100 samples and writes the results to a CSV file (use a Release build; Debug figures do not reflect the speed of the SDK), or
+- configure with `-DREXTEST_BENCHMARK_CTEST=ON` and run `ctest -R "^unit.benchmark\."`. That registers each benchmark as a serial ctest entry that runs once with one sample and no warm up (`--benchmark-samples 1 --benchmark-warmup-time 0`). It only shows that the case works and gives no figures.
+
+See [Running the Benchmarks](running-benchmarks.md) for the command, the result file and its columns.
 
 Four cache variables change the run. Set them at configure time, for example `-DREXTEST_BENCHMARK_FILTER="[benchmark]" -DREXTEST_BENCHMARK_SAMPLES=50`.
 

@@ -36,6 +36,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
 #include <rex/platform/process.h>
@@ -134,8 +140,17 @@ class PathOwner final : public rex::SettingOwner {
   }
 };
 
+unsigned long HostPid() {
+#if defined(_WIN32)
+  return ::GetCurrentProcessId();
+#else
+  return static_cast<unsigned long>(::getpid());
+#endif
+}
+
 std::filesystem::path TempFile(const char* name) {
-  return std::filesystem::temp_directory_path() / name;
+  // A parallel run puts each test in its own process, so the name carries the process id
+  return std::filesystem::temp_directory_path() / std::format("{}-{}", HostPid(), name);
 }
 
 std::string ReadText(const std::filesystem::path& file) {

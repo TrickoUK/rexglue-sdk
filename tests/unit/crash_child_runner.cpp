@@ -100,6 +100,16 @@ int RunProcess(const std::filesystem::path& program, std::string_view mode,
 #endif
 }
 
+// A parallel run puts each test in its own process: the file name carries the process id so
+// that two processes that run the same mode never share a file
+unsigned long HostProcessId() {
+#if REX_PLATFORM_WIN32
+  return ::GetCurrentProcessId();
+#else
+  return static_cast<unsigned long>(::getpid());
+#endif
+}
+
 }  // namespace
 
 ChildResult RunChild(std::string_view mode) {
@@ -110,7 +120,7 @@ ChildResult RunChild(std::string_view mode) {
   const std::filesystem::path child = folder / "rex-crash-test";
 #endif
   const std::filesystem::path out =
-      std::filesystem::temp_directory_path() / std::format("rex-crash-child-{}.txt", mode);
+      std::filesystem::temp_directory_path() / std::format("rex-crash-child-{}-{}.txt", mode, HostProcessId());
   std::filesystem::remove(out);
   ChildResult result;
   result.status = RunProcess(child, mode, out);

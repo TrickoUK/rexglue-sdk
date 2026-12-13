@@ -638,9 +638,9 @@ foreach (_entry IN LISTS _midasm_fail_cases)
 endforeach ()
 
 include(Catch)
-set(_unit_test_spec "")
+set(_unit_test_spec TEST_SPEC "~[benchmark]")
 if (REXGLUE_ENABLE_TSAN)
-  set(_unit_test_spec TEST_SPEC "~[forced_stop]~[crash_report]")
+  set(_unit_test_spec TEST_SPEC "~[forced_stop]~[crash_report]~[benchmark]")
 
   # TSan defers asynchronous signals, so the forced stop redirect cannot take effect
   catch_discover_tests(
@@ -659,7 +659,7 @@ if (REXGLUE_ENABLE_TSAN)
     "TSAN_OPTIONS=handle_segv=0" # TSan takes SIGSEGV for its own report unless handle_segv is 0
   )
 elseif (REXGLUE_ENABLE_SANITIZERS)
-  set(_unit_test_spec TEST_SPEC "~[crash_report]")
+  set(_unit_test_spec TEST_SPEC "~[crash_report]~[benchmark]")
 
   # UBSan installs its own fault handlers unless they are turned off
   catch_discover_tests(
@@ -680,8 +680,11 @@ elseif (REXGLUE_ENABLE_SANITIZERS)
 endif ()
 # SDL_ASSERT=always_ignore makes SDL print an assert and go on instead of waiting on a dialog. A run
 # with no display reaches an SDL assert on Windows.
-# A [benchmark] case runs once here, with one sample and no warm up, to check that it runs. Its
-# figures come only from the rextest_benchmark_all target, see Benchmarks in the contributing page.
+# A [benchmark] case is not part of the normal run: it waits in real time and its figures mean
+# nothing under a parallel run. Its figures come from the rextest_benchmark_all target, see
+# Benchmarks in the contributing page. Configure with -DREXTEST_BENCHMARK_CTEST=ON to also register
+# each one as a "unit.benchmark." ctest entry that runs once, with one sample and no warm up, to
+# check that it runs (ctest -R "^unit.benchmark\\.").
 catch_discover_tests(
   unit_tests
   DISCOVERY_MODE
@@ -701,6 +704,31 @@ catch_discover_tests(
   ENVIRONMENT
   "SDL_ASSERT=always_ignore"
 )
+option(REXTEST_BENCHMARK_CTEST "Register every [benchmark] case as a one-sample ctest entry" OFF)
+if (REXTEST_BENCHMARK_CTEST)
+  catch_discover_tests(
+    unit_tests
+    DISCOVERY_MODE
+    PRE_TEST
+    TEST_SPEC
+    "[benchmark]"
+    TEST_PREFIX
+    "unit.benchmark."
+    ADD_TAGS_AS_LABELS
+    EXTRA_ARGS
+    --benchmark-samples
+    1
+    --benchmark-warmup-time
+    0
+    PROPERTIES
+    TIMEOUT
+    60
+    RUN_SERIAL
+    ON
+    ENVIRONMENT
+    "SDL_ASSERT=always_ignore"
+  )
+endif ()
 catch_discover_tests(
   cross_module_tests
   DISCOVERY_MODE

@@ -171,10 +171,17 @@ _rexglue_collect_test_targets("${CMAKE_CURRENT_SOURCE_DIR}" _rexglue_test_target
 add_custom_target(rexglue_tests COMMENT "Building the tests")
 add_dependencies(rexglue_tests ${_rexglue_test_targets})
 
+# Every unit test is its own ctest entry and its own process, so ctest runs them side by side
+set(REXTEST_PARALLEL
+    8
+    CACHE STRING "Tests that the rextest_check_all target runs at the same time"
+)
+
 # Builds every test program, then runs ctest for the configuration that was built
 add_custom_target(
   rextest_check_all
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -C $<CONFIG> --output-on-failure
+          --parallel ${REXTEST_PARALLEL}
   USES_TERMINAL VERBATIM
   COMMENT "Running every test"
 )
