@@ -346,8 +346,11 @@ REX_TEST_CASE("APU shutdown releases an unregister waiting on a stopped callback
     returned = true;
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  apu.Shutdown();
+  // The callback ends by the stop, and that alone must wake the unregister: Shutdown, which
+  // frees the clients and notifies too, comes after.
+  apu.StopWorkerForTests();
   CHECK(WaitFor([&] { return returned.load(); }, 5000));
+  apu.Shutdown();
   unregister.join();
 }
 

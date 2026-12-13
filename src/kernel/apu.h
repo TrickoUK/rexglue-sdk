@@ -127,6 +127,9 @@ class APU : public NonCopyable {
    */
   bool TakeCredit(u32 index);
 
+  /** Stops the worker without freeing the clients. Used by tests. */
+  void StopWorkerForTests() { StopWorker(); }
+
  private:
   struct Client {
     rex::apu::AudioStreamID stream{};
