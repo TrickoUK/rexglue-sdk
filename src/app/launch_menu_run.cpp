@@ -132,9 +132,9 @@ class LaunchMenuDialog final : public ui::DialogBase {
         ImGui::TextUnformatted(text.c_str());
         ImGui::PopStyleColor();
       };
-      const f32 left = size.x * 0.18f;
-      const f32 value_x = size.x * 0.52f;
-      const f32 right = size.x * 0.82f;
+      const f32 left = size.x * 0.14f;
+      const f32 value_x = size.x * 0.44f;
+      const f32 right = size.x * 0.86f;
 
       ImGui::SetCursorPosY(size.y * 0.06f);
       ImGui::PushFont(nullptr, 44.0f * unit);
@@ -248,20 +248,16 @@ class LaunchMenuDialog final : public ui::DialogBase {
       }
       ImGui::PopFont();
 
-      // Footer
+      // Countdown, then the button legend at the bottom.
+      if (const auto left_s = state_.GetSecondsLeft(now)) {
+        ImGui::PushFont(nullptr, 24.0f * unit);
+        ImGui::SetCursorPosY(size.y - 96.0f * unit);
+        centred(std::format("Starting in {} s", static_cast<i32>(std::ceil(*left_s))), kWarn);
+        ImGui::PopFont();
+      }
       ImGui::PushFont(nullptr, 17.0f * unit);
       ImGui::SetCursorPosY(size.y - 44.0f * unit);
-      ImGui::SetCursorPosX(left);
-      ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-      ImGui::TextUnformatted("A / Start: Play     D-pad: move, change     B: undo changes     "
-                             "Y: defaults");
-      ImGui::PopStyleColor();
-      if (const auto left_s = state_.GetSecondsLeft(now)) {
-        const std::string countdown =
-            std::format("Starting in {} s", static_cast<i32>(std::ceil(*left_s)));
-        ImGui::SameLine(right - ImGui::CalcTextSize(countdown.c_str()).x);
-        ImGui::TextColored(ImColor(kWarn), "%s", countdown.c_str());
-      }
+      centred("A / Start: Play     D-pad: move, change     B: undo changes     Y: defaults", kDim);
       ImGui::PopFont();
     }
     ImGui::End();
