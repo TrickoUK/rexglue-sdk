@@ -40,11 +40,37 @@ namespace rex::xenos {
  * @param mip_page_out Receives the mip page, 0 when no mips are present.
  * @param mip_min_level_out Receives the first present level.
  * @param mip_max_level_out Receives the last present level.
+ *
+ * Base and mip addresses (Xenia Canary 4a863a0, ace153c, 344fca7; xenia-edge): when level 0 is
+ * itself in the packed mip tail, the whole tail is at the base address, even with a nonzero mip
+ * address; the base level is dropped for a nonzero mip_min_level only when the base and mip
+ * addresses are the same page (mip_min_level is sampler state, not a sign that the base is
+ * missing). TextureMipRulesEnabled() selects these rules (REX_TEXTURE_MIP_RULES=0: the old ones,
+ * no packed-tail rule and the base dropped whenever mip_min_level != 0).
  */
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
                                       u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
                                       u32* mip_max_level_out);
+
+/** The same with the rules chosen by the caller (`mip_rules` false: the old ones). */
+void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
+                                      u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
+                                      u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
+                                      u32* mip_max_level_out, bool mip_rules);
+
+/** False when REX_TEXTURE_MIP_RULES=0: the old base / mip address rules (kill switch). */
+bool TextureMipRulesEnabled();
+
+/**
+ * The first level a sampler may fetch. `mip_min_level` is the one GetSubresourcesFromFetchConstant
+ * gives. With base-map filtering (mip_filter kBaseMap) and a base level present the fetch reads
+ * level 0, whatever mip_min_level says (Xenia Canary 4a863a0 GetSamplerParameters); otherwise
+ * mip_min_level. `mip_rules` false: mip_min_level always (the old rule).
+ */
+inline u32 GetSamplerMipMinLevel(bool base_map, u32 base_page, u32 mip_min_level, bool mip_rules) {
+  return mip_rules && base_map && base_page != 0 ? 0 : mip_min_level;
+}
 
 /** Returns the first mip level stored in the packed mip tail. */
 inline u32 GetPackedMipLevel(u32 width, u32 height) {

@@ -678,9 +678,12 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
   bool mip_filter_bilinear_or_trilinear =
       mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
   parameters.mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
-  u32 mip_min_level, mip_max_level;
-  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
+  u32 base_page, mip_min_level, mip_max_level;
+  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page, nullptr,
                                           &mip_min_level, &mip_max_level);
+  // Base-map filtering with a base level present fetches level 0 (REX_TEXTURE_MIP_RULES).
+  mip_min_level = xenos::GetSamplerMipMinLevel(parameters.mip_base_map, base_page, mip_min_level,
+                                               xenos::TextureMipRulesEnabled());
   parameters.mip_min_level = mip_min_level;
   bool has_mips = mip_max_level > mip_min_level;
   i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();

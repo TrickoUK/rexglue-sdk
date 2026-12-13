@@ -20,10 +20,27 @@
 
 namespace rex::xenos {
 
+bool TextureMipRulesEnabled() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("REX_TEXTURE_MIP_RULES");
+    return !(v && v[0] == '0' && v[1] == '\0');
+  }();
+  return enabled;
+}
+
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
                                       u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
                                       u32* mip_max_level_out) {
+  GetSubresourcesFromFetchConstant(fetch, width_minus_1_out, height_minus_1_out,
+                                   depth_or_array_size_minus_1_out, base_page_out, mip_page_out,
+                                   mip_min_level_out, mip_max_level_out, TextureMipRulesEnabled());
+}
+
+void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
+                                      u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
+                                      u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
+                                      u32* mip_max_level_out, bool mip_rules) {
   u32 width_minus_1 = 0;
   u32 height_minus_1 = 0;
   u32 depth_or_array_size_minus_1 = 0;
@@ -72,6 +89,14 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 base_page = fetch.base_address & 0x1FFFF;
   u32 mip_page = fetch.mip_address & 0x1FFFF;
 
+  // If level 0 is itself in the packed mip tail, the whole tail is at the base address, even
+  // with a nonzero mip address (Xenia Canary ace153c, 344fca7).
+  if (mip_rules && base_page != 0 && fetch.packed_mips &&
+      fetch.dimension != xenos::DataDimension::k1D &&
+      GetPackedMipLevel(width_minus_1 + 1, height_minus_1 + 1) == 0) {
+    mip_page = base_page;
+  }
+
   u32 mip_min_level, mip_max_level;
   // Shader fetches may override mip_filter, so kBaseMap does not limit mip_max_level.
   if (mip_page == 0) {
@@ -83,11 +108,22 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
                              mip_min_level);
   }
   if (mip_max_level != 0) {
-    if (base_page == 0) {
-      mip_min_level = std::max(mip_min_level, static_cast<u32>(1));
-    }
-    if (mip_min_level != 0) {
-      base_page = 0;
+    if (mip_rules) {
+      // mip_min_level is sampler state: the base is dropped only when it is not a separate
+      // allocation (the same page as the mips; Xenia Canary 4a863a0).
+      if (mip_min_level != 0 && base_page == mip_page) {
+        base_page = 0;
+      }
+      if (base_page == 0) {
+        mip_min_level = std::max(mip_min_level, static_cast<u32>(1));
+      }
+    } else {
+      if (base_page == 0) {
+        mip_min_level = std::max(mip_min_level, static_cast<u32>(1));
+      }
+      if (mip_min_level != 0) {
+        base_page = 0;
+      }
     }
   } else {
     mip_page = 0;
