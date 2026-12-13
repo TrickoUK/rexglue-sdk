@@ -26,6 +26,16 @@ class REX_API PathSettings final : public SettingOwner {
               kInitOnly, kNoSave);
   REX_SETTING(std::filesystem::path, user_root, "{app.root}/user",
               "Saves, content packages and profile data", kInitOnly);
+  /**
+   * The player's own settings file (LAUNCH-MENU-PLAN.md section 5). Read at the file layer after
+   * config_file, so the player's choices win over shipped defaults and both lose to the
+   * environment and the command line. Only read, and only written by the launch menu, when the
+   * launcher asks for the menu (launch.menu=true), so a run without it behaves as before. Empty
+   * turns it off.
+   */
+  REX_SETTING(std::filesystem::path, user_config_file, "{app.user_root}/settings.toml",
+              "The player's settings file, read after the config file when launch.menu is on",
+              kInitOnly, kNoSave);
   REX_SETTING(
       std::filesystem::path, cache_root, "{app.user_root}/cache",
       "Shader and pipeline caches and the game_writes folder. When empty, the SDK keeps neither",

@@ -20,6 +20,7 @@ namespace rex {
 namespace {
 
 constexpr std::string_view kConfigFileSetting = "app.config_file";
+constexpr std::string_view kUserConfigFileSetting = "app.user_config_file";
 
 std::vector<std::string_view> SplitName(std::string_view name) {
   std::vector<std::string_view> parts;
@@ -202,6 +203,35 @@ void CollectLeaves(const toml::table& table, const std::string& prefix,
 
 }  // namespace
 
+namespace {
+
+/** Writes one setting's entry by the full Save's rules. */
+Result<void> MergeEntry(toml::table& root, const std::string& name, const SettingBase& setting) {
+  const SettingEntry entry = setting.GetEntry();
+  if (setting.GetConstraints().no_save) {
+    RemoveEntry(root, name);
+    return Ok();
+  }
+  switch (entry.layer) {
+    case SettingLayer::kFile:
+    case SettingLayer::kRuntime: {
+      auto table = TableFor(root, name);
+      if (!table) {
+        return std::unexpected(table.error());
+      }
+      return InsertValue(**table, setting, entry.text);
+    }
+    case SettingLayer::kDefault:
+    case SettingLayer::kTitle:
+      RemoveEntry(root, name);
+      return Ok();
+    default:
+      return Ok();
+  }
+}
+
+}  // namespace
+
 Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   auto lock = LockConfigFile(file);
   if (!lock) {
@@ -215,29 +245,37 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   {
     std::lock_guard registry_lock(state_->mutex);
     for (auto& [name, setting] : state_->settings) {
-      const SettingEntry entry = setting->GetEntry();
-      if (setting->GetConstraints().no_save) {
-        RemoveEntry(root, name);
+      REX_TRY_VOID(MergeEntry(root, name, *setting));
+    }
+  }
+  std::ostringstream text;
+  text << root << "\n";
+  return platform::detail::WriteHostFileToDisk(file, text.str());
+}
+
+Result<void> SettingsRegistry::Save(const std::filesystem::path& file,
+                                    const SaveSelection& selection) const {
+  auto lock = LockConfigFile(file);
+  if (!lock) {
+    return std::unexpected(lock.error());
+  }
+  auto parsed = ParseExisting(file);
+  if (!parsed) {
+    return std::unexpected(parsed.error());
+  }
+  toml::table root = std::move(*parsed);
+  {
+    std::lock_guard registry_lock(state_->mutex);
+    for (const std::string& name : selection.write) {
+      const auto found = state_->settings.find(name);
+      if (found == state_->settings.end()) {
         continue;
       }
-      switch (entry.layer) {
-        case SettingLayer::kFile:
-        case SettingLayer::kRuntime: {
-          auto table = TableFor(root, name);
-          if (!table) {
-            return std::unexpected(table.error());
-          }
-          REX_TRY_VOID(InsertValue(**table, *setting, entry.text));
-          break;
-        }
-        case SettingLayer::kDefault:
-        case SettingLayer::kTitle:
-          RemoveEntry(root, name);
-          break;
-        default:
-          break;
-      }
+      REX_TRY_VOID(MergeEntry(root, name, *found->second));
     }
+  }
+  for (const std::string& name : selection.remove) {
+    RemoveEntry(root, name);
   }
   std::ostringstream text;
   text << root << "\n";
@@ -266,9 +304,10 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
                                                                               : name;
   };
   for (auto& [name, text] : leaves) {
-    if (resolve_alias(name) == kConfigFileSetting) {
+    if (const std::string resolved = resolve_alias(name);
+        resolved == kConfigFileSetting || resolved == kUserConfigFileSetting) {
       state_->AddNotice(std::format("{}: {} cannot be set from the config file, so it is ignored",
-                                    string::PathToUTF8(file), kConfigFileSetting));
+                                    string::PathToUTF8(file), resolved));
       continue;
     }
     if (auto r = SetText(layer, name, text); !r) {

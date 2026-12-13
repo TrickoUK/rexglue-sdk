@@ -26,6 +26,7 @@ target_sources(
           message_box.cpp
           module_group.cpp
           path.cpp
+          launch_menu.cpp
           path_settings.cpp
           process_control.cpp
           driver_context.cpp

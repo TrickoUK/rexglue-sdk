@@ -1,0 +1,322 @@
+/**
+ * @file        launch_menu.h
+ * @brief       The launch menu: options a title and its renderer register, and the menu's state
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <rex/platform.h>
+#include <rex/result.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
+#include <rex/types.h>
+
+namespace rex::launch {
+
+/**
+ * The launch.* settings (LAUNCH-MENU-PLAN.md). launch.menu decides whether this start may show
+ * the menu and read the player's settings file; the launcher of a retail build passes it, a
+ * development run passes it by hand, the harness never does.
+ */
+class REX_API LaunchSettings final : public SettingOwner {
+ public:
+  LaunchSettings() : SettingOwner("launch") {}
+
+  REX_SETTING(bool, menu, false,
+              "Show the launch menu before the title starts and read the player's settings file "
+              "(app.user_config_file); the launcher of a retail build turns it on",
+              kInitOnly, kNoSave);
+  REX_SETTING(bool, show_at_start, true,
+              "Show the launch menu at every start; when off, hold a pad button during boot to "
+              "show it");
+  REX_SETTING(bool, skip, false,
+              "Skip the launch menu for this start only, keeping the player's settings file "
+              "(a restart from the menu passes it)",
+              kNoSave);
+  REX_SETTING(i32, menu_timeout, 10,
+              "Seconds before the launch menu starts the game on its own; any button stops the "
+              "countdown, 0 waits for the player",
+              Range{0, 600}, kNoSave);
+  REX_SETTING(i32, hold_check_ms, 500,
+              "With show_at_start off: milliseconds to look for a held pad button at boot",
+              Range{0, 5000}, kNoSave);
+  REX_SETTING(std::string, title_name, "",
+              "The title shown at the top of the launch menu; the window title or the app name "
+              "when empty",
+              kNoSave);
+};
+
+/** One value of an option. A choice sets one or more settings. */
+struct LaunchChoice {
+  std::string label;                                       /**< "60 fps". */
+  std::vector<std::pair<std::string, std::string>> values; /**< Setting full name -> text. */
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers omit this field
+  std::string note = {}; /**< Shown next to the value, such as "not checked on this game". */
+};
+
+/**
+ * One row of the menu. Adding an option is one AddOption call next to the setting it changes; the
+ * menu code does not change.
+ */
+struct LaunchOption {
+  std::string id;    /**< "frame_rate", "resolution_scale", later "anisotropy". */
+  std::string label; /**< "Frame rate". */
+  std::string group; /**< "Display", "Performance", "Enhancements", "Launch". */
+  i32 order = 0;     /**< Rows sort by order; a group sorts by its smallest order. */
+  i32 priority = 0;  /**< A later option with the same id replaces this one only when higher. */
+  // NOLINTBEGIN(readability-redundant-member-init): designated initializers omit these fields
+  std::string help = {}; /**< One line shown for the focused row. */
+  std::vector<LaunchChoice> choices = {};
+  /** Optional extra lock, such as an environment override the registry cannot see. */
+  std::function<std::string()> locked_reason = {};
+  /** Optional: false hides the row for this start, such as a renderer option on another backend. */
+  std::function<bool()> available = {};
+  // NOLINTEND(readability-redundant-member-init)
+};
+
+/** The menu's view of one option, read from the settings when the menu opens. */
+struct LaunchRow {
+  std::string id;
+  std::string label;
+  std::string group;
+  std::string help;
+  std::vector<std::string> labels; /**< One per choice. */
+  std::vector<std::string> notes;  /**< One per choice. */
+  i32 current = -1;     /**< The choice whose values all match the settings, -1 for none. */
+  std::string custom;   /**< "Custom (<value>)" when current is -1. */
+  i32 base = -1;        /**< The choice matching the values before the player's file. */
+  std::string locked;   /**< Why the row cannot change, empty when it can. */
+  bool restart = false; /**< A setting of the row applies only on the next start. */
+};
+
+/** Reads a setting's text and layer for the menu; the registry, or a fake in tests. */
+struct SettingLookup {
+  std::function<std::optional<std::string>(std::string_view name)> text;
+  /** Why the setting cannot change from the menu (its layer, frozen), empty when it can. */
+  std::function<std::string(std::string_view name)> lock;
+  std::function<bool(std::string_view name)> restart;
+};
+
+/** A lookup over the process settings registry. */
+REX_API SettingLookup RegistryLookup(ISettingsRegistry& registry);
+
+/**
+ * Checks an option: an id, a label, at least one choice, and every named setting registered and
+ * accepting its text.
+ *
+ * @return Ok, or the reason it is refused.
+ */
+[[nodiscard]] REX_API Result<void> CheckOption(const LaunchOption& option,
+                                               ISettingsRegistry& registry);
+
+/**
+ * Builds a row from an option.
+ *
+ * @param base Setting texts before the player's file; a setting missing here uses its current text.
+ */
+REX_API LaunchRow EvaluateRow(const LaunchOption& option, const SettingLookup& lookup,
+                              const std::map<std::string, std::string, std::less<>>& base);
+
+/** The options, title name and information lines the launch menu shows. */
+class REX_API LaunchMenu {
+ public:
+  LaunchMenu();
+  ~LaunchMenu();
+
+  /**
+   * Adds an option, or replaces one with the same id and a lower priority. A refused option is
+   * dropped with a warning in the log, never fatal.
+   *
+   * @return Ok, or why the option was dropped.
+   */
+  Result<void> AddOption(LaunchOption option);
+
+  /** Removes an option. @return True when there was one. */
+  bool RemoveOption(std::string_view id);
+
+  /** Sets launch.title_name at the title layer. */
+  void SetTitleName(std::string_view name);
+
+  /**
+   * Adds a line under the title ("Version", "Add-on packs"), or replaces the line with the same
+   * label. The function runs when the menu opens; an empty result hides the line.
+   */
+  void SetInfoLine(std::string label, std::function<std::string()> text, i32 order = 0);
+
+  /**
+   * Adds a check run before the menu shows; a non-empty result skips the menu with that reason in
+   * the log (the emulated backend, which has no presenter before launch).
+   */
+  void AddSkipCheck(std::function<std::string()> reason);
+
+  /** Returns the available options, by group then order. */
+  std::vector<LaunchOption> GetOptions() const;
+
+  /** Returns the first skip reason, empty when the menu may show. */
+  std::string GetSkipReason() const;
+
+  /** Returns the shown information lines, label and text. */
+  std::vector<std::pair<std::string, std::string>> GetInfoLines() const;
+
+  /**
+   * Keeps the current texts of every setting the options name, before the player's file is read:
+   * the values "defaults" returns to and that are not written to the player's file.
+   */
+  void CaptureBase(ISettingsRegistry& registry);
+
+  /** Returns the texts CaptureBase kept. */
+  std::map<std::string, std::string, std::less<>> GetBase() const;
+
+  /** Forgets options, lines, checks and the kept texts, for a new app. */
+  void Clear();
+
+  LaunchSettings& GetSettings();
+
+ private:
+  struct Info {
+    std::string label;
+    std::function<std::string()> text;
+    i32 order = 0;
+  };
+  mutable std::mutex mutex_;
+  std::vector<LaunchOption> options_;
+  std::vector<Info> info_;
+  std::vector<std::function<std::string()>> skip_checks_;
+  std::map<std::string, std::string, std::less<>> base_;
+};
+
+/** Returns the process launch menu. The first call registers the launch.* settings. */
+REX_API LaunchMenu& GetLaunchMenu();
+
+/** The keys the menu acts on, from a pad, the keyboard or a test. */
+enum class MenuKey : u8 {
+  kUp,
+  kDown,
+  kLeft,
+  kRight,
+  kAccept,   /**< A, Enter: start on Play, next value on a row. */
+  kStart,    /**< Start: start from anywhere. */
+  kBack,     /**< B, Esc: undo this session's changes. */
+  kDefaults, /**< Y: reset unlocked rows to their defaults, after a second press. */
+};
+
+/** The menu's state: focus, values, countdown. ImGui only draws it, so it is tested without one. */
+class REX_API LaunchMenuState {
+ public:
+  enum class Outcome : u8 { kOpen, kPlay, kTimeout };
+
+  /**
+   * @param rows The rows, in order. Play is the focus position after the last row.
+   * @param timeout_seconds The countdown, 0 for none.
+   * @param now The time in seconds.
+   */
+  LaunchMenuState(std::vector<LaunchRow> rows, i32 timeout_seconds, f64 now);
+
+  /** Handles a key. Any key stops the countdown for good. */
+  void Press(MenuKey key, f64 now);
+
+  /** Input that is not a key (a stick moved, a key the menu ignores) stops the countdown too. */
+  void Touch(f64 now);
+
+  /** A pad connected. The first one restarts a running countdown from the full time. */
+  void PadConnected(f64 now);
+
+  /** Ends the menu when the countdown runs out. */
+  void Tick(f64 now);
+
+  Outcome GetOutcome() const { return outcome_; }
+  bool IsOpen() const { return outcome_ == Outcome::kOpen; }
+  i32 GetFocus() const { return focus_; }
+  bool IsPlayFocused() const { return focus_ == static_cast<i32>(rows_.size()); }
+  const std::vector<LaunchRow>& GetRows() const { return rows_; }
+  /** The chosen value of a row, -1 while it shows its custom value. */
+  i32 GetValue(size_t row) const { return values_[row]; }
+  bool IsChanged(size_t row) const { return values_[row] != rows_[row].current; }
+  bool IsConfirmingDefaults() const { return confirm_defaults_; }
+  /** Seconds left, empty when no countdown runs. */
+  std::optional<f64> GetSecondsLeft(f64 now) const;
+  bool HasChanges() const;
+  /** True when a changed row applies only on the next start. */
+  bool NeedsRestart() const;
+
+ private:
+  void Move(i32 delta);
+  void Change(i32 delta, bool wrap);
+  void StopCountdown();
+
+  std::vector<LaunchRow> rows_;
+  std::vector<i32> values_;
+  i32 focus_ = 0;
+  i32 timeout_ = 0;
+  std::optional<f64> deadline_;
+  bool stopped_ = false;
+  bool pad_seen_ = false;
+  bool confirm_defaults_ = false;
+  Outcome outcome_ = Outcome::kOpen;
+};
+
+/** Turns pad samples into menu keys: edges, and hold-to-repeat for the directions. */
+class REX_API PadKeyReader {
+ public:
+  static constexpr f64 kRepeatDelay = 0.40;
+  static constexpr f64 kRepeatInterval = 0.12;
+  static constexpr i32 kStickThreshold = 16000;
+
+  /**
+   * Reads one sample of every pad merged.
+   *
+   * @param buttons The PadButton bits held on any pad.
+   * @param stick_x Left stick x of the pad furthest from the centre.
+   * @param stick_y Left stick y, up positive.
+   * @param now The time in seconds.
+   * @param any_change Set true when anything went down that maps to no key.
+   * @return The keys, in order.
+   */
+  std::vector<MenuKey> Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now, bool* any_change);
+
+ private:
+  u16 held_ = 0;
+  i32 dir_ = -1;  /**< The held direction, as MenuKey, -1 for none. */
+  f64 next_repeat_ = 0;
+};
+
+/**
+ * Applies the chosen values: writes every changed row's settings at the file layer, and returns
+ * what the player's file must hold: a changed row equal to its default loses its entries, others
+ * are written. Rows that did not change are left alone, so a later change of a shipped default
+ * still reaches the player.
+ *
+ * @param state The closed menu.
+ * @param options The options the rows came from, in the same order.
+ * @param registry Where the values are written.
+ * @param warnings Receives a line for each refused write.
+ */
+REX_API SaveSelection ApplyChoices(const LaunchMenuState& state,
+                                   const std::vector<LaunchOption>& options,
+                                   ISettingsRegistry& registry, std::vector<std::string>* warnings);
+
+/** Describes the values a menu closed with, for the log: "Frame rate 60 fps (changed), ...". */
+REX_API std::string DescribeChoices(const LaunchMenuState& state);
+
+/**
+ * The arguments for a restart after a change that applies on the next start: the original ones
+ * with --launch.skip=true, so the new process starts the game without showing the menu again.
+ */
+REX_API std::vector<std::string> RestartArguments(const std::vector<std::string>& original);
+
+}  // namespace rex::launch

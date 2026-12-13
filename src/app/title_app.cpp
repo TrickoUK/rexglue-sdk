@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 
+#include <rex/launch_menu.h>
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
@@ -89,14 +90,18 @@ struct TitleApp::State {
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
+  bool menu_done = false; /**< The launch menu ran or was skipped; a restart goes straight in. */
 };
 
 TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
     : App(app_name), state_(std::make_unique<State>(image)) {
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
+  RegisterLaunchMenuDefaults();
 }
 
 TitleApp::~TitleApp() {
+  // The registered rows and lines may refer to this app.
+  launch::GetLaunchMenu().Clear();
   if (state_->com_initialized) {
     ::rex::app::detail::ShutdownCOM();
   }
@@ -129,6 +134,13 @@ Result<void> TitleApp::LaunchTitle() {
   const auto failure = [this](std::string_view message) {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
+  if (!state_->menu_done) {
+    state_->menu_done = true;
+    if (!RunLaunchMenu() || IsShutdownRequested()) {
+      return Ok();
+    }
+  }
+  OnLaunchSettings();
   rex::kernel::TitleRuntime& title = state_->runtime;
   auto source = CreateGameSource();
   if (!source) {
@@ -198,6 +210,8 @@ void TitleApp::RestartTitle() {
 Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
   return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
 }
+
+void TitleApp::OnLaunchSettings() {}
 
 Result<void> TitleApp::OnTitleLaunch(rex::kernel::TitleRuntime&) {
   return Ok();

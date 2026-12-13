@@ -34,8 +34,14 @@ struct UnknownSetting {
   SettingLayer layer; /**< The highest layer that holds a value for it. */
 };
 
+/** The settings a filtered ISettingsRegistry::Save writes and removes, by full name. */
+struct SaveSelection {
+  std::vector<std::string> write;  /**< Written as the full Save would write them. */
+  std::vector<std::string> remove; /**< Their entries are removed. */
+};
+
 /** The registry of every registered owner's settings. Values for a later owner wait here. */
-REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
+REX_DECLARE_INTERFACE(ISettingsRegistry, 4)
 /**
  * Registers an owner and applies values waiting for its settings.
  *
@@ -134,8 +140,23 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
   [[nodiscard]] virtual Result<void> Save(const std::filesystem::path& file) const = 0;
 
   /**
+   * Merges only some settings into a TOML file and leaves every other entry as the file holds it.
+   * A setting in write follows the rules of the full Save: the file or runtime layer writes its
+   * entry, the default or title layer removes it, a higher layer leaves it. A setting in remove
+   * loses its entry whatever its layer. A name with no registered setting is skipped. The lock,
+   * parse and write rules of the full Save apply.
+   *
+   * @param file The settings file. A missing file starts empty.
+   * @param selection The settings to write and to remove.
+   * @return Ok, or the errors of the full Save.
+   */
+  [[nodiscard]] virtual Result<void> Save(const std::filesystem::path& file,
+                                          const SaveSelection& selection) const = 0;
+
+  /**
    * Reads a TOML file into a layer. Old names apply through the alias table. A refused value, an
-   * array key and app.config_file are skipped with a notice and the rest applies.
+   * array key, app.config_file and app.user_config_file are skipped with a notice and the rest
+   * applies.
    *
    * @param file The config file.
    * @param layer The layer the values apply at.
@@ -175,6 +196,9 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
   std::vector<std::string> GetRestartPending() const override;
 
   [[nodiscard]] Result<void> Save(const std::filesystem::path& file) const override;
+
+  [[nodiscard]] Result<void> Save(const std::filesystem::path& file,
+                                  const SaveSelection& selection) const override;
 
   [[nodiscard]] Result<void> Load(const std::filesystem::path& file,
                                   SettingLayer layer = SettingLayer::kRuntime) override;

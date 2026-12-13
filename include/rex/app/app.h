@@ -276,6 +276,9 @@ class REX_APP_API App : public SettingOwner {
    */
   rex::ui::IUISystem* FindUI();
 
+  /** Returns the input system, or null when no input module serves one. */
+  rex::hid::IInputSystem* FindInput();
+
   /**
    * Reports whether the program asked for no UI driver, in any layer or on the command line. The
    * answer holds after the UI system is gone.
@@ -315,6 +318,9 @@ class REX_APP_API App : public SettingOwner {
 
  private:
   void ReportUnknownSettings();
+
+  /** Reads app.user_config_file when the launch menu is on (LAUNCH-MENU-PLAN.md section 5). */
+  void LoadUserConfig(SettingsRegistry& settings);
 
   struct State;
   std::unique_ptr<State> state_;

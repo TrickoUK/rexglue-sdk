@@ -35,6 +35,8 @@
 #include <rex/platform/sync.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
+#include <rex/launch_menu.h>
+#include <rex/logging/logger.h>
 #include <rex/platform/process.h>
 #include <rex/string/path.h>
 
@@ -592,4 +594,177 @@ REX_TEST_CASE("A module that fails to load shows one box", "[ui][title_app]") {
     CHECK(app.Shutdown() == 1);
   }
   CHECK(g_startup_boxes == 1);
+}
+
+// ---- launch menu (LAUNCH-MENU-PLAN.md section 8) ----
+
+namespace {
+
+class MenuStepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
+ public:
+  explicit MenuStepApp(const rex::ppc::PPCImage& image) : ObjectApp("menu_steps", image) {
+    rex::test::WriteTitle(folder_.path / "game");
+  }
+
+  rex::Result<void> Start(std::vector<std::string> args) {
+    return Init(rex::CLIArgList::Parse(std::span<const std::string>(args)));
+  }
+
+  void Restart() { RestartTitle(); }
+
+  std::filesystem::path Folder() const { return folder_.path; }
+
+  std::function<void()> on_launch_settings;
+
+ protected:
+  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
+    ObjectApp::OnRegisterModules(providers);
+    providers.push_back(&provider_);
+  }
+
+  rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "kernel.user_language", "0"));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
+                                  (folder_.path / "game").string()));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "app.user_root",
+                                  (folder_.path / "user").string()));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "app.cache_root",
+                                  (folder_.path / "cache").string()));
+    REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle,
+                                                 (folder_.path / "menu_steps.toml").string()));
+    REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
+    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
+    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
+  }
+
+  void OnLaunchSettings() override {
+    g_steps.push_back(GetTitleRuntime().IsLoaded() ? "launch settings after load"
+                                                   : "launch settings");
+    if (on_launch_settings) {
+      on_launch_settings();
+    }
+  }
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime&) override {
+    g_steps.push_back("launch");
+    return rex::Ok();
+  }
+
+ private:
+  rex::test::TempFolder folder_{"rex_menu_steps_"};
+  rex::test::CountingProvider provider_;
+};
+
+std::vector<std::string> LaunchAndCaptureLog(MenuStepApp& app) {
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const bool launched = static_cast<bool>(app.LaunchTitle());
+  guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  REQUIRE(launched);
+  return lines;
+}
+
+bool AnyLine(const std::vector<std::string>& lines, std::string_view part) {
+  return std::ranges::any_of(
+      lines, [&](const std::string& line) { return line.find(part) != std::string::npos; });
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: off by default, OnLaunchSettings before the launch",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK_FALSE(AnyLine(lines, "launch menu:"));
+  CHECK(g_steps == std::vector<std::string>{"launch settings", "launch"});
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: shown with launch.menu, its countdown starts the game",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=1"}));
+  const auto start = std::chrono::steady_clock::now();
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(900));
+  CHECK(AnyLine(lines, "launch menu: shown"));
+  CHECK(AnyLine(lines, "launch menu: started with"));
+  CHECK(AnyLine(lines, "(countdown)"));
+  CHECK(AnyLine(lines, "Show at start Yes"));
+  CHECK(g_steps == std::vector<std::string>{"launch settings", "launch"});
+  // A restart goes straight in and derives its settings again.
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const auto shown_count = [&sink] {
+    std::vector<rex::log::CapturedMessage> captured;
+    sink.CopySince(0, captured);
+    return std::ranges::count_if(captured, [](const auto& line) {
+      return line.text.find("launch menu: shown") != std::string::npos;
+    });
+  };
+  const auto before = shown_count();
+  app.Restart();
+  CHECK(shown_count() == before);
+  guard.Reset();
+  CHECK(g_steps ==
+        std::vector<std::string>{"launch settings", "launch", "launch settings", "launch"});
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: launch.skip and show_at_start off skip it",
+                     "[ui][title_app][launch_menu]") {
+  {
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+    const auto lines = LaunchAndCaptureLog(app);
+    CHECK(AnyLine(lines, "launch menu: skipped for this start"));
+    CHECK_FALSE(AnyLine(lines, "launch menu: shown"));
+    CHECK(app.Shutdown() == 0);
+  }
+  g_steps.clear();
+  {
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    REQUIRE(app.Start({"--launch.menu=true", "--launch.show_at_start=false",
+                       "--launch.hold_check_ms=50"}));
+    const auto lines = LaunchAndCaptureLog(app);
+    CHECK(AnyLine(lines, "launch menu: not shown"));
+    CHECK(g_steps == std::vector<std::string>{"launch settings", "launch"});
+    CHECK(app.Shutdown() == 0);
+  }
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: a skip check skips it with its reason",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true"}));
+  rex::launch::GetLaunchMenu().AddSkipCheck([] { return std::string("no presenter here"); });
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(AnyLine(lines, "launch menu: skipped, no presenter here"));
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: a shutdown during the menu loads no title",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=0"}));
+  std::jthread stopper([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    rex::app::RequestShutdown(0);
+  });
+  REQUIRE(app.LaunchTitle());
+  stopper.join();
+  CHECK(g_steps.empty());
+  CHECK_FALSE(app.GetTitleRuntime().IsLoaded());
+  app.Run();
+  CHECK(app.Shutdown() == 0);
 }

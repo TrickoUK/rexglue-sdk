@@ -1,0 +1,474 @@
+/**
+ * @file        app/launch_menu_run.cpp
+ * @brief       The launch menu at the first launch: shown, driven by pad and keyboard, applied
+ *              (LAUNCH-MENU-PLAN.md sections 4-7)
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <rex/app/title_app.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <format>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include <imgui.h>
+
+#include <rex/hid/input_system.h>
+#include <rex/kernel/title_paths.h>
+#include <rex/launch_menu.h>
+#include <rex/logging/log_category.h>
+#include <rex/path_settings.h>
+#include <rex/settings_registry.h>
+#include <rex/string/text.h>
+#include <rex/ui/dialog.h>
+#include <rex/ui/ui_system.h>
+#include <rex/version.h>
+
+namespace rex::app {
+
+namespace {
+
+f64 Now() {
+  using namespace std::chrono;
+  return duration<f64>(steady_clock::now().time_since_epoch()).count();
+}
+
+/** Every pad merged: the buttons held on any, the left stick furthest from the centre. */
+struct PadSample {
+  bool any_pad = false;
+  u16 buttons = 0;
+  i32 x = 0;
+  i32 y = 0;
+};
+
+PadSample ReadPads(hid::IInputSystem* input) {
+  PadSample sample;
+  if (!input) {
+    return sample;
+  }
+  for (u32 user = 0; user < 4; ++user) {
+    auto reading = input->GetState(user);
+    if (!reading) {
+      continue;
+    }
+    sample.any_pad = true;
+    sample.buttons |= reading->state.buttons;
+    const i32 x = reading->state.thumb_lx;
+    const i32 y = reading->state.thumb_ly;
+    if (std::abs(x) + std::abs(y) > std::abs(sample.x) + std::abs(sample.y)) {
+      sample.x = x;
+      sample.y = y;
+    }
+  }
+  return sample;
+}
+
+/** Draws the menu state; keyboard keys read here go to the state too (both on the UI thread). */
+class LaunchMenuDialog final : public ui::DialogBase {
+ public:
+  LaunchMenuDialog(launch::LaunchMenuState& state, std::string title,
+                   std::vector<std::pair<std::string, std::string>> info)
+      : state_(state), title_(std::move(title)), info_(std::move(info)) {}
+
+  bool Draw(ImGuiIO& io) override {
+    if (!state_.IsOpen()) {
+      return false;
+    }
+    ReadKeyboard(io);
+    DrawMenu(io);
+    return true;
+  }
+
+ private:
+  void ReadKeyboard(ImGuiIO&) {
+    const f64 now = Now();
+    const std::pair<ImGuiKey, launch::MenuKey> kKeys[] = {
+        {ImGuiKey_UpArrow, launch::MenuKey::kUp},       {ImGuiKey_DownArrow, launch::MenuKey::kDown},
+        {ImGuiKey_LeftArrow, launch::MenuKey::kLeft},   {ImGuiKey_RightArrow, launch::MenuKey::kRight},
+        {ImGuiKey_Enter, launch::MenuKey::kAccept},     {ImGuiKey_KeypadEnter, launch::MenuKey::kAccept},
+        {ImGuiKey_Escape, launch::MenuKey::kBack},
+    };
+    for (const auto& [key, menu_key] : kKeys) {
+      if (ImGui::IsKeyPressed(key, true)) {
+        state_.Press(menu_key, now);
+      }
+    }
+  }
+
+  void DrawMenu(ImGuiIO& io) {
+    const ImVec2 size = io.DisplaySize;
+    const f32 unit = std::max(size.y / 720.0f, 0.5f);
+    const f64 now = Now();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(12, 14, 18, 255));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    constexpr ImGuiWindowFlags kFlags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollWithMouse;
+    if (ImGui::Begin("##rex_launch_menu", nullptr, kFlags)) {
+      constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
+      constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
+      constexpr ImU32 kAccent = IM_COL32(90, 165, 240, 255);
+      constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
+      ImDrawList* draw = ImGui::GetWindowDrawList();
+      const auto centred = [&](const std::string& text, ImU32 colour) {
+        const f32 w = ImGui::CalcTextSize(text.c_str()).x;
+        ImGui::SetCursorPosX(std::max((size.x - w) * 0.5f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, colour);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopStyleColor();
+      };
+      const f32 left = size.x * 0.18f;
+      const f32 value_x = size.x * 0.52f;
+      const f32 right = size.x * 0.82f;
+
+      ImGui::SetCursorPosY(size.y * 0.06f);
+      ImGui::PushFont(nullptr, 44.0f * unit);
+      centred(title_, kText);
+      ImGui::PopFont();
+      ImGui::PushFont(nullptr, 17.0f * unit);
+      for (const auto& [label, text] : info_) {
+        centred(std::format("{}: {}", label, text), kDim);
+      }
+      ImGui::PopFont();
+      ImGui::Dummy(ImVec2(0.0f, 10.0f * unit));
+      const auto rule = [&] {
+        const f32 y = ImGui::GetCursorScreenPos().y;
+        draw->AddLine(ImVec2(left, y), ImVec2(right, y), IM_COL32(60, 64, 72, 255), 1.5f * unit);
+        ImGui::Dummy(ImVec2(0.0f, 12.0f * unit));
+      };
+      rule();
+
+      ImGui::PushFont(nullptr, 24.0f * unit);
+      const auto& rows = state_.GetRows();
+      std::string group;
+      for (size_t i = 0; i < rows.size(); ++i) {
+        const launch::LaunchRow& row = rows[i];
+        if (row.group != group) {
+          group = row.group;
+          ImGui::PushFont(nullptr, 19.0f * unit);
+          ImGui::SetCursorPosX(left);
+          ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+          ImGui::TextUnformatted(group.c_str());
+          ImGui::PopStyleColor();
+          ImGui::PopFont();
+        }
+        const bool focused = state_.GetFocus() == static_cast<i32>(i);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const f32 h = ImGui::GetTextLineHeightWithSpacing() + 6.0f * unit;
+        if (focused) {
+          draw->AddRectFilled(ImVec2(left - 8.0f * unit, at.y - 2.0f * unit),
+                              ImVec2(right + 8.0f * unit, at.y + h - 4.0f * unit),
+                              IM_COL32(40, 62, 92, 255), 6.0f * unit);
+        }
+        const bool locked = !row.locked.empty();
+        ImGui::SetCursorPosX(left + 24.0f * unit);
+        ImGui::PushStyleColor(ImGuiCol_Text, locked ? kDim : kText);
+        ImGui::TextUnformatted(row.label.c_str());
+        ImGui::SameLine(value_x);
+        const i32 value = state_.GetValue(i);
+        const std::string shown =
+            value >= 0 ? row.labels[static_cast<size_t>(value)] : row.custom;
+        if (locked) {
+          ImGui::TextUnformatted(shown.c_str());
+        } else {
+          const bool first = value == 0;
+          const bool last = value == static_cast<i32>(row.labels.size()) - 1;
+          ImGui::TextColored(ImColor(first ? IM_COL32(70, 74, 82, 255) : kDim), "<");
+          ImGui::SameLine();
+          ImGui::TextUnformatted(std::format(" {} ", shown).c_str());
+          ImGui::SameLine();
+          ImGui::TextColored(ImColor(last ? IM_COL32(70, 74, 82, 255) : kDim), ">");
+        }
+        ImGui::PopStyleColor();
+        std::string tail;
+        if (locked) {
+          tail = std::format("({})", row.locked);
+        } else if (value >= 0 && !row.notes[static_cast<size_t>(value)].empty()) {
+          tail = std::format("({})", row.notes[static_cast<size_t>(value)]);
+        }
+        if (row.restart) {
+          tail += tail.empty() ? "[restart]" : " [restart]";
+        }
+        if (state_.IsChanged(i)) {
+          tail += tail.empty() ? "*" : " *";
+        }
+        if (!tail.empty()) {
+          ImGui::SameLine();
+          ImGui::PushFont(nullptr, 17.0f * unit);
+          ImGui::TextColored(ImColor(locked ? kDim : kWarn), "  %s", tail.c_str());
+          ImGui::PopFont();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
+      }
+      ImGui::PopFont();
+      ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
+      rule();
+
+      // Play
+      ImGui::PushFont(nullptr, 30.0f * unit);
+      const std::string play = "Play";
+      const ImVec2 text = ImGui::CalcTextSize(play.c_str());
+      const f32 bw = std::max(text.x + 80.0f * unit, size.x * 0.18f);
+      const f32 bh = text.y + 18.0f * unit;
+      const ImVec2 b0((size.x - bw) * 0.5f, ImGui::GetCursorScreenPos().y);
+      const bool play_focused = state_.IsPlayFocused();
+      draw->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh),
+                          play_focused ? IM_COL32(60, 130, 210, 255) : IM_COL32(40, 44, 52, 255),
+                          8.0f * unit);
+      draw->AddText(nullptr, 30.0f * unit,
+                    ImVec2(b0.x + (bw - text.x) * 0.5f, b0.y + (bh - text.y) * 0.5f), kText,
+                    play.c_str());
+      ImGui::Dummy(ImVec2(0.0f, bh + 14.0f * unit));
+      ImGui::PopFont();
+
+      ImGui::PushFont(nullptr, 18.0f * unit);
+      std::string help = "Start the game with these settings.";
+      if (!play_focused) {
+        help = rows[static_cast<size_t>(state_.GetFocus())].help;
+      }
+      if (state_.IsConfirmingDefaults()) {
+        centred("Press Y again to set every row to its default.", kWarn);
+      } else {
+        centred(help, kDim);
+      }
+      ImGui::PopFont();
+
+      // Footer
+      ImGui::PushFont(nullptr, 17.0f * unit);
+      ImGui::SetCursorPosY(size.y - 44.0f * unit);
+      ImGui::SetCursorPosX(left);
+      ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+      ImGui::TextUnformatted("A / Start: Play     D-pad: move, change     B: undo changes     "
+                             "Y: defaults");
+      ImGui::PopStyleColor();
+      if (const auto left_s = state_.GetSecondsLeft(now)) {
+        const std::string countdown =
+            std::format("Starting in {} s", static_cast<i32>(std::ceil(*left_s)));
+        ImGui::SameLine(right - ImGui::CalcTextSize(countdown.c_str()).x);
+        ImGui::TextColored(ImColor(kWarn), "%s", countdown.c_str());
+      }
+      ImGui::PopFont();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+  }
+
+  launch::LaunchMenuState& state_;
+  std::string title_;
+  std::vector<std::pair<std::string, std::string>> info_;
+};
+
+std::string CountPacks(const std::filesystem::path& folder) {
+  std::error_code ec;
+  if (folder.empty()) {
+    return "none installed";
+  }
+  if (!std::filesystem::is_directory(folder, ec)) {
+    return std::format("folder missing ({})", rex::string::PathToUTF8(folder.filename()));
+  }
+  size_t count = 0;
+  for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    ++count;
+  }
+  return count == 0 ? std::string("none installed")
+                    : std::format("{} installed", count);
+}
+
+}  // namespace
+
+void TitleApp::RegisterLaunchMenuDefaults() {
+  launch::LaunchMenu& menu = launch::GetLaunchMenu();
+  menu.Clear();
+  (void)menu.AddOption({
+      .id = "show_at_start",
+      .label = "Show at start",
+      .group = "Launch",
+      .order = 900,
+      .help = "Show this menu at every start. When off, hold a pad button during boot to see it.",
+      .choices = {{.label = "Yes", .values = {{"launch.show_at_start", "true"}}},
+                  {.label = "No", .values = {{"launch.show_at_start", "false"}}}},
+  });
+  menu.SetInfoLine(
+      "Version",
+      [] {
+        std::string stamp = GetBuildStamp();
+        if (stamp.starts_with("build: ")) {
+          stamp.erase(0, 7);
+        }
+        return stamp;
+      },
+      0);
+  menu.SetInfoLine(
+      "Title update",
+      [this] {
+        const std::filesystem::path update = GetTitleRuntime().GetTitlePaths().update_root.Get();
+        return update.empty() ? std::string()
+                              : std::format("from {}", rex::string::PathToUTF8(update.filename()));
+      },
+      10);
+  menu.SetInfoLine(
+      "Add-on packs",
+      [this] { return CountPacks(GetTitleRuntime().GetTitlePaths().content_install_dir.Get()); },
+      20);
+}
+
+bool TitleApp::RunLaunchMenu() {
+  launch::LaunchMenu& menu = launch::GetLaunchMenu();
+  launch::LaunchSettings& settings = menu.GetSettings();
+  if (!settings.menu.Get()) {
+    return true;  // Not asked for: a development or harness run, as before.
+  }
+  if (settings.skip.Get()) {
+    REXLOG_INFO("launch menu: skipped for this start (launch.skip)");
+    return true;
+  }
+  ui::IUISystem* ui = FindUI();
+  if (!ui || !ui->HasWindow() || IsHeadlessRequested()) {
+    REXLOG_INFO("launch menu: skipped, no window");
+    return true;
+  }
+  if (std::string reason = menu.GetSkipReason(); !reason.empty()) {
+    REXLOG_INFO("launch menu: skipped, {}", reason);
+    return true;
+  }
+  hid::IInputSystem* input = FindInput();
+  if (!settings.show_at_start.Get()) {
+    // Hidden by the player: a pad button held during boot brings it back.
+    const f64 until = Now() + settings.hold_check_ms.Get() / 1000.0;
+    bool held = false;
+    do {
+      held = ReadPads(input).buttons != 0;
+    } while (!held && Now() < until && RunFrame());
+    if (!held) {
+      REXLOG_INFO("launch menu: not shown (launch.show_at_start off; hold a pad button during "
+                  "boot to show it)");
+      return true;
+    }
+    REXLOG_INFO("launch menu: shown, a pad button was held during boot");
+  }
+
+  const std::vector<launch::LaunchOption> options = menu.GetOptions();
+  const auto base = menu.GetBase();
+  const launch::SettingLookup lookup = launch::RegistryLookup(REX_SETTINGS());
+  std::vector<launch::LaunchRow> rows;
+  for (const launch::LaunchOption& option : options) {
+    rows.push_back(launch::EvaluateRow(option, lookup, base));
+  }
+  std::string title = settings.title_name.Get();
+  if (title.empty()) {
+    title = ui->GetSettings().title.Get();
+  }
+  if (title.empty()) {
+    title = GetName();
+  }
+  launch::LaunchMenuState state(std::move(rows), settings.menu_timeout.Get(), Now());
+  LaunchMenuDialog dialog(state, title, menu.GetInfoLines());
+  std::atomic<bool> connected{false};
+  ScopeGuard connection;
+  if (input) {
+    connection = input->OnConnectionChange([&connected](u32, bool now_connected) {
+      if (now_connected) {
+        connected.store(true, std::memory_order_relaxed);
+      }
+    });
+    input->SetPointerMode(PointerMode::kHidden);
+  }
+  ScopeGuard shown = ui->AddDialog(dialog);
+  REXLOG_INFO("launch menu: shown ({} rows, countdown {} s)", state.GetRows().size(),
+              settings.menu_timeout.Get());
+  launch::PadKeyReader reader;
+  bool first_sample = true;
+  while (state.IsOpen()) {
+    const f64 now = Now();
+    const PadSample pads = ReadPads(input);
+    if (pads.any_pad && first_sample) {
+      state.PadConnected(now);
+    }
+    if (connected.exchange(false, std::memory_order_relaxed)) {
+      state.PadConnected(now);
+    }
+    bool other = false;
+    // The first sample only primes the reader: a button already held at open (the one that
+    // brought the menu back) is not a press.
+    std::vector<launch::MenuKey> keys = reader.Sample(pads.buttons, pads.x, pads.y, now, &other);
+    if (!first_sample) {
+      for (launch::MenuKey key : keys) {
+        state.Press(key, now);
+      }
+      if (other) {
+        state.Touch(now);
+      }
+    }
+    first_sample = false;
+    state.Tick(now);
+    if (!state.IsOpen() || !RunFrame()) {
+      break;
+    }
+  }
+  shown = {};
+  connection = {};
+  if (input) {
+    input->SetPointerMode(PointerMode::kFree);
+    // The press that started the game is not handed to the title as a press of its own.
+    for (u32 user = 0; user < 4; ++user) {
+      (void)input->TakePadPresses(user);
+    }
+  }
+  if (state.IsOpen() || IsShutdownRequested()) {
+    REXLOG_INFO("launch menu: closed by a shutdown request");
+    return false;
+  }
+
+  std::vector<std::string> warnings;
+  const SaveSelection selection = launch::ApplyChoices(state, options, REX_SETTINGS(), &warnings);
+  for (const std::string& warning : warnings) {
+    REXLOG_WARN("launch menu: {}", warning);
+  }
+  REXLOG_INFO("launch menu: started with {} ({})", launch::DescribeChoices(state),
+              state.GetOutcome() == launch::LaunchMenuState::Outcome::kTimeout ? "countdown"
+                                                                               : "Play");
+  if (!selection.write.empty() || !selection.remove.empty()) {
+    const std::filesystem::path file = REX_PATHS().user_config_file.Get();
+    if (file.empty()) {
+      REXLOG_INFO("launch menu: not saved, app.user_config_file is empty");
+    } else {
+      std::error_code ec;
+      std::filesystem::create_directories(file.parent_path(), ec);
+      if (auto saved = REX_SETTINGS().Save(file, selection); !saved) {
+        REXLOG_WARN("launch menu: could not save {}: {}", rex::string::PathToUTF8(file),
+                    saved.error().GetDescription());
+      } else {
+        REXLOG_INFO("launch menu: saved {} (written: {}; back to default: {})",
+                    rex::string::PathToUTF8(file), selection.write.size(),
+                    selection.remove.size());
+      }
+    }
+  }
+  if (state.NeedsRestart()) {
+    std::vector<std::string> args(GetCommandLine().GetAll().begin(),
+                                  GetCommandLine().GetAll().end());
+    REXLOG_INFO("launch menu: a changed setting applies on the next start, restarting");
+    ::rex::app::RequestRestart(launch::RestartArguments(args));
+    return false;
+  }
+  return true;
+}
+
+}  // namespace rex::app

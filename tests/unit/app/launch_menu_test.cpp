@@ -1,0 +1,645 @@
+/**
+ * @file        tests/unit/app/launch_menu_test.cpp
+ * @brief       The launch menu: user settings file, option model, state, pad keys, saving
+ *              (LAUNCH-MENU-PLAN.md section 8)
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <rex/hid/pad.h>
+#include <rex/launch_menu.h>
+#include <rex/path_settings.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
+
+#include "base/app_harness.h"
+#include "temp_folder.h"
+
+namespace {
+
+using rex::SettingLayer;
+using rex::launch::LaunchChoice;
+using rex::launch::LaunchMenuState;
+using rex::launch::LaunchOption;
+using rex::launch::LaunchRow;
+using rex::launch::MenuKey;
+using rex::test::HarnessApp;
+using rex::test::RunInInit;
+
+class VideoOwner final : public rex::SettingOwner {
+ public:
+  VideoOwner() : SettingOwner("lmvideo") {}
+  REX_SETTING(std::string, scale, "1", "Scale");
+  REX_SETTING(rex::i32, height, 0, "Height");
+  REX_SETTING(rex::i32, cap, 0, "Cap", rex::Range{0, 240});
+  REX_SETTING(bool, fps60, false, "60 fps");
+  REX_SETTING(bool, vsync, true, "Vsync", rex::kRequiresRestart);
+  REX_SETTING(rex::i32, other, 7, "Not a menu setting");
+};
+
+std::string ReadText(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+void WriteText(const std::filesystem::path& file, std::string_view text) {
+  std::filesystem::create_directories(file.parent_path());
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out << text;
+}
+
+bool Contains(const std::string& text, std::string_view part) {
+  return text.find(part) != std::string::npos;
+}
+
+LaunchOption ScaleOption() {
+  return {.id = "resolution_scale",
+          .label = "Resolution",
+          .group = "Display",
+          .order = 100,
+          .help = "Internal resolution",
+          .choices = {{.label = "1x", .values = {{"lmvideo.scale", "1"}, {"lmvideo.height", "0"}}},
+                      {.label = "1.5x",
+                       .values = {{"lmvideo.scale", "1.5"}, {"lmvideo.height", "0"}},
+                       .note = "not checked on this game"},
+                      {.label = "2x", .values = {{"lmvideo.scale", "2"}, {"lmvideo.height", "0"}}}}};
+}
+
+LaunchOption CapOption(rex::i32 priority = 0) {
+  return {.id = "frame_rate",
+          .label = "Frame cap",
+          .group = "Performance",
+          .order = 200,
+          .priority = priority,
+          .choices = {{.label = "Off", .values = {{"lmvideo.cap", "0"}}},
+                      {.label = "30", .values = {{"lmvideo.cap", "30"}}},
+                      {.label = "60", .values = {{"lmvideo.cap", "60"}}}}};
+}
+
+LaunchOption FpsOption() {
+  return {.id = "frame_rate",
+          .label = "Frame rate",
+          .group = "Performance",
+          .order = 200,
+          .priority = 10,
+          .choices = {{.label = "30 fps", .values = {{"lmvideo.fps60", "false"}}},
+                      {.label = "60 fps", .values = {{"lmvideo.fps60", "true"}}}}};
+}
+
+/** A fake lookup over a map, with per-setting lock reasons. */
+struct FakeSettings {
+  std::map<std::string, std::string> values;
+  std::map<std::string, std::string> locks;
+
+  rex::launch::SettingLookup Lookup() {
+    return {.text = [this](std::string_view name) -> std::optional<std::string> {
+              auto it = values.find(std::string(name));
+              if (it == values.end()) {
+                return std::nullopt;
+              }
+              return it->second;
+            },
+            .lock = [this](std::string_view name) -> std::string {
+              auto it = locks.find(std::string(name));
+              return it == locks.end() ? std::string() : it->second;
+            },
+            .restart = [](std::string_view name) { return name == "lmvideo.vsync"; }};
+  }
+};
+
+std::vector<LaunchRow> ThreeRows() {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.scale", "1"}, {"lmvideo.height", "0"}, {"lmvideo.cap", "30"}};
+  std::vector<LaunchRow> rows;
+  rows.push_back(rex::launch::EvaluateRow(ScaleOption(), fake.Lookup(), {}));
+  rows.push_back(rex::launch::EvaluateRow(CapOption(), fake.Lookup(), {}));
+  LaunchOption locked = CapOption();
+  locked.id = "locked";
+  fake.locks["lmvideo.cap"] = "set on the command line";
+  rows.push_back(rex::launch::EvaluateRow(locked, fake.Lookup(), {}));
+  return rows;
+}
+
+}  // namespace
+
+// ---- option model ----
+
+REX_TEST_CASE("launch menu: a row shows the choice whose values all match", "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.scale", "1.5"}, {"lmvideo.height", "0"}};
+  const LaunchRow row = rex::launch::EvaluateRow(ScaleOption(), fake.Lookup(), {});
+  CHECK(row.current == 1);
+  CHECK(row.custom.empty());
+  CHECK(row.locked.empty());
+  CHECK(row.notes[1] == "not checked on this game");
+  // One setting of a multi-setting choice differs: no choice matches.
+  fake.values["lmvideo.height"] = "1080";
+  const LaunchRow custom = rex::launch::EvaluateRow(ScaleOption(), fake.Lookup(), {});
+  CHECK(custom.current == -1);
+  CHECK(custom.custom == "Custom (1.5, 1080)");
+}
+
+REX_TEST_CASE("launch menu: the default choice comes from the values before the player's file",
+              "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.cap", "60"}};
+  const LaunchRow row =
+      rex::launch::EvaluateRow(CapOption(), fake.Lookup(), {{"lmvideo.cap", "30"}});
+  CHECK(row.current == 2);
+  CHECK(row.base == 1);
+  const LaunchRow no_base = rex::launch::EvaluateRow(CapOption(), fake.Lookup(), {});
+  CHECK(no_base.base == 2);
+}
+
+REX_TEST_CASE("launch menu: a row is locked by its settings' lock or its own reason",
+              "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.scale", "1"}, {"lmvideo.height", "0"}};
+  fake.locks["lmvideo.height"] = "set on the command line";
+  CHECK(rex::launch::EvaluateRow(ScaleOption(), fake.Lookup(), {}).locked ==
+        "set on the command line");
+  fake.locks.clear();
+  LaunchOption option = ScaleOption();
+  option.locked_reason = [] { return std::string("set by REXRENDER_RESOLUTION_SCALE"); };
+  CHECK(rex::launch::EvaluateRow(option, fake.Lookup(), {}).locked ==
+        "set by REXRENDER_RESOLUTION_SCALE");
+  option.locked_reason = [] { return std::string(); };
+  CHECK(rex::launch::EvaluateRow(option, fake.Lookup(), {}).locked.empty());
+}
+
+REX_TEST_CASE("launch menu: a row with a restart setting is tagged", "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.vsync", "true"}};
+  const LaunchOption option{.id = "vsync",
+                            .label = "Vsync",
+                            .group = "Display",
+                            .choices = {{.label = "On", .values = {{"lmvideo.vsync", "true"}}},
+                                        {.label = "Off", .values = {{"lmvideo.vsync", "false"}}}}};
+  CHECK(rex::launch::EvaluateRow(option, fake.Lookup(), {}).restart);
+  CHECK_FALSE(rex::launch::EvaluateRow(CapOption(), fake.Lookup(), {}).restart);
+}
+
+REX_TEST_CASE("launch menu: the registry lookup names the layer that locks a row",
+              "[app][launch_menu]") {
+  RunInInit([] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    const auto lookup = rex::launch::RegistryLookup(REX_SETTINGS());
+    CHECK(lookup.lock("lmvideo.cap").empty());
+    REQUIRE(video.cap.SetText(SettingLayer::kFile, "30"));
+    CHECK(lookup.lock("lmvideo.cap").empty());
+    REQUIRE(video.cap.SetText(SettingLayer::kEnvironment, "30"));
+    CHECK(lookup.lock("lmvideo.cap") == "set by REX_LMVIDEO_CAP");
+    REQUIRE(video.cap.SetText(SettingLayer::kCommandLine, "60"));
+    CHECK(lookup.lock("lmvideo.cap") == "set on the command line");
+    REQUIRE(video.cap.Lock(60));
+    CHECK(lookup.lock("lmvideo.cap") == "locked by the game");
+    CHECK(lookup.lock("lmvideo.missing") == "not registered");
+    CHECK(lookup.restart("lmvideo.vsync"));
+    CHECK_FALSE(lookup.restart("lmvideo.cap"));
+    CHECK(lookup.text("lmvideo.scale") == std::optional<std::string>("1"));
+  });
+}
+
+REX_TEST_CASE("launch menu: a bad option is dropped, a higher priority replaces",
+              "[app][launch_menu]") {
+  RunInInit([] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    rex::launch::LaunchMenu menu;
+    LaunchOption missing = CapOption();
+    missing.id = "missing";
+    missing.choices[0].values = {{"lmvideo.nothing", "1"}};
+    CHECK_FALSE(menu.AddOption(missing));
+    LaunchOption bad_text = CapOption();
+    bad_text.id = "bad_text";
+    bad_text.choices[0].values = {{"lmvideo.cap", "999"}};  // past its range
+    CHECK_FALSE(menu.AddOption(bad_text));
+    LaunchOption no_choices = CapOption();
+    no_choices.id = "empty";
+    no_choices.choices.clear();
+    CHECK_FALSE(menu.AddOption(no_choices));
+    CHECK(menu.GetOptions().empty());
+
+    REQUIRE(menu.AddOption(CapOption()));
+    REQUIRE(menu.AddOption(FpsOption()));  // priority 10 replaces 0
+    CHECK_FALSE(menu.AddOption(CapOption(5)));  // lower than 10: left out
+    REQUIRE(menu.GetOptions().size() == 1);
+    CHECK(menu.GetOptions()[0].label == "Frame rate");
+    CHECK(menu.RemoveOption("frame_rate"));
+    CHECK_FALSE(menu.RemoveOption("frame_rate"));
+  });
+}
+
+REX_TEST_CASE("launch menu: options sort by group then order; unavailable ones are hidden",
+              "[app][launch_menu]") {
+  RunInInit([] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    rex::launch::LaunchMenu menu;
+    REQUIRE(menu.AddOption(CapOption()));
+    REQUIRE(menu.AddOption(ScaleOption()));
+    LaunchOption extra = CapOption();
+    extra.id = "enhance";
+    extra.group = "Enhancements";
+    extra.order = 300;
+    REQUIRE(menu.AddOption(extra));
+    LaunchOption hidden = ScaleOption();
+    hidden.id = "hidden";
+    hidden.available = [] { return false; };
+    REQUIRE(menu.AddOption(hidden));
+    const auto options = menu.GetOptions();
+    REQUIRE(options.size() == 3);
+    CHECK(options[0].id == "resolution_scale");
+    CHECK(options[1].id == "frame_rate");
+    CHECK(options[2].id == "enhance");
+  });
+}
+
+REX_TEST_CASE("launch menu: info lines sort, replace by label and hide when empty",
+              "[app][launch_menu]") {
+  rex::launch::LaunchMenu menu;
+  menu.SetInfoLine("Add-on packs", [] { return std::string("2 installed"); }, 20);
+  menu.SetInfoLine("Version", [] { return std::string("v1"); }, 0);
+  menu.SetInfoLine("Title update", [] { return std::string(); }, 10);
+  menu.SetInfoLine("Version", [] { return std::string("v2"); }, 0);
+  const auto lines = menu.GetInfoLines();
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0] == std::pair<std::string, std::string>{"Version", "v2"});
+  CHECK(lines[1].first == "Add-on packs");
+  menu.AddSkipCheck([] { return std::string(); });
+  CHECK(menu.GetSkipReason().empty());
+  menu.AddSkipCheck([] { return std::string("the emulated backend"); });
+  CHECK(menu.GetSkipReason() == "the emulated backend");
+}
+
+// ---- state ----
+
+REX_TEST_CASE("launch menu state: focus starts on Play and moves without wrapping",
+              "[app][launch_menu]") {
+  LaunchMenuState state(ThreeRows(), 0, 0.0);
+  CHECK(state.IsPlayFocused());
+  state.Press(MenuKey::kDown, 0.0);
+  CHECK(state.IsPlayFocused());
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 2);
+  for (int i = 0; i < 5; ++i) {
+    state.Press(MenuKey::kUp, 0.0);
+  }
+  CHECK(state.GetFocus() == 0);
+}
+
+REX_TEST_CASE("launch menu state: left and right change a value and stop at the ends",
+              "[app][launch_menu]") {
+  LaunchMenuState state(ThreeRows(), 0, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kUp, 0.0);  // frame cap, at 30
+  CHECK(state.GetFocus() == 1);
+  CHECK(state.GetValue(1) == 1);
+  state.Press(MenuKey::kRight, 0.0);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetValue(1) == 2);
+  CHECK(state.IsChanged(1));
+  state.Press(MenuKey::kLeft, 0.0);
+  state.Press(MenuKey::kLeft, 0.0);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetValue(1) == 0);
+  // A wraps.
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(1) == 1);
+  CHECK_FALSE(state.IsChanged(1));
+  state.Press(MenuKey::kAccept, 0.0);
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(1) == 0);
+  CHECK(state.IsOpen());
+}
+
+REX_TEST_CASE("launch menu state: a locked row does not change", "[app][launch_menu]") {
+  LaunchMenuState state(ThreeRows(), 0, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  REQUIRE(state.GetFocus() == 2);
+  state.Press(MenuKey::kRight, 0.0);
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(2) == 1);
+  CHECK_FALSE(state.HasChanges());
+}
+
+REX_TEST_CASE("launch menu state: a custom value gives way to a listed choice",
+              "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.cap", "45"}};
+  LaunchMenuState state({rex::launch::EvaluateRow(CapOption(), fake.Lookup(), {})}, 0, 0.0);
+  CHECK(state.GetValue(0) == -1);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetValue(0) == 2);
+  state.Press(MenuKey::kBack, 0.0);
+  CHECK(state.GetValue(0) == -1);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetValue(0) == 0);
+}
+
+REX_TEST_CASE("launch menu state: B undoes, Y twice sets defaults", "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.scale", "2"}, {"lmvideo.height", "0"}, {"lmvideo.cap", "60"}};
+  const std::map<std::string, std::string, std::less<>> base = {{"lmvideo.scale", "1"},
+                                                                 {"lmvideo.cap", "30"}};
+  std::vector<LaunchRow> rows = {rex::launch::EvaluateRow(ScaleOption(), fake.Lookup(), base),
+                                 rex::launch::EvaluateRow(CapOption(), fake.Lookup(), base)};
+  LaunchMenuState state(rows, 0, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetValue(1) == 1);
+  state.Press(MenuKey::kBack, 0.0);
+  CHECK(state.GetValue(1) == 2);
+  CHECK_FALSE(state.HasChanges());
+  state.Press(MenuKey::kDefaults, 0.0);
+  CHECK(state.IsConfirmingDefaults());
+  CHECK(state.GetValue(0) == 2);
+  state.Press(MenuKey::kDown, 0.0);  // any other key cancels the confirm
+  CHECK_FALSE(state.IsConfirmingDefaults());
+  state.Press(MenuKey::kDefaults, 0.0);
+  state.Press(MenuKey::kDefaults, 0.0);
+  CHECK(state.GetValue(0) == 0);
+  CHECK(state.GetValue(1) == 1);
+  CHECK(state.HasChanges());
+}
+
+REX_TEST_CASE("launch menu state: A on Play and Start anywhere start the game",
+              "[app][launch_menu]") {
+  LaunchMenuState play(ThreeRows(), 10, 0.0);
+  play.Press(MenuKey::kAccept, 1.0);
+  CHECK(play.GetOutcome() == LaunchMenuState::Outcome::kPlay);
+  LaunchMenuState start(ThreeRows(), 10, 0.0);
+  start.Press(MenuKey::kUp, 1.0);
+  start.Press(MenuKey::kStart, 1.0);
+  CHECK(start.GetOutcome() == LaunchMenuState::Outcome::kPlay);
+  // Closed: keys do nothing more.
+  start.Press(MenuKey::kUp, 2.0);
+  CHECK(start.GetFocus() == 2);
+}
+
+REX_TEST_CASE("launch menu state: the countdown starts the game unless a key stops it",
+              "[app][launch_menu]") {
+  LaunchMenuState idle(ThreeRows(), 10, 100.0);
+  CHECK(*idle.GetSecondsLeft(103.0) == 7.0);
+  idle.Tick(109.9);
+  CHECK(idle.IsOpen());
+  idle.Tick(110.0);
+  CHECK(idle.GetOutcome() == LaunchMenuState::Outcome::kTimeout);
+
+  LaunchMenuState stopped(ThreeRows(), 10, 100.0);
+  stopped.Press(MenuKey::kUp, 101.0);
+  CHECK_FALSE(stopped.GetSecondsLeft(101.0));
+  stopped.Tick(500.0);
+  CHECK(stopped.IsOpen());
+
+  LaunchMenuState touched(ThreeRows(), 10, 100.0);
+  touched.Touch(101.0);
+  touched.Tick(500.0);
+  CHECK(touched.IsOpen());
+
+  LaunchMenuState none(ThreeRows(), 0, 100.0);
+  CHECK_FALSE(none.GetSecondsLeft(100.0));
+  none.Tick(1e9);
+  CHECK(none.IsOpen());
+}
+
+REX_TEST_CASE("launch menu state: the first pad to connect restarts the countdown",
+              "[app][launch_menu]") {
+  LaunchMenuState state(ThreeRows(), 10, 100.0);
+  state.PadConnected(108.0);
+  CHECK(*state.GetSecondsLeft(108.0) == 10.0);
+  state.PadConnected(115.0);  // a second pad: no restart
+  CHECK(*state.GetSecondsLeft(115.0) == 3.0);
+  state.Tick(118.0);
+  CHECK(state.GetOutcome() == LaunchMenuState::Outcome::kTimeout);
+
+  LaunchMenuState stopped(ThreeRows(), 10, 100.0);
+  stopped.Press(MenuKey::kDown, 101.0);
+  stopped.PadConnected(102.0);  // stopped for good
+  CHECK_FALSE(stopped.GetSecondsLeft(102.0));
+}
+
+REX_TEST_CASE("launch menu state: a changed restart row asks for a restart",
+              "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.vsync", "true"}};
+  const LaunchOption option{.id = "vsync",
+                            .label = "Vsync",
+                            .group = "Display",
+                            .choices = {{.label = "On", .values = {{"lmvideo.vsync", "true"}}},
+                                        {.label = "Off", .values = {{"lmvideo.vsync", "false"}}}}};
+  LaunchMenuState state({rex::launch::EvaluateRow(option, fake.Lookup(), {})}, 0, 0.0);
+  CHECK_FALSE(state.NeedsRestart());
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.NeedsRestart());
+  const auto args = rex::launch::RestartArguments({"--a=1", "--launch.skip=false", "--b"});
+  CHECK(args == std::vector<std::string>{"--a=1", "--b", "--launch.skip=true"});
+}
+
+REX_TEST_CASE("launch menu state: describes the values it closed with", "[app][launch_menu]") {
+  LaunchMenuState state(ThreeRows(), 0, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(rex::launch::DescribeChoices(state) ==
+        "Resolution 1x, Frame cap 60 (changed), Frame cap 30");
+}
+
+// ---- pad keys ----
+
+REX_TEST_CASE("launch menu pad keys: edges, repeat while held, stick and other buttons",
+              "[app][launch_menu]") {
+  using namespace rex::hid;
+  rex::launch::PadKeyReader reader;
+  bool other = false;
+  CHECK(reader.Sample(0, 0, 0, 0.0, &other).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 0.1, &other) == std::vector<MenuKey>{MenuKey::kAccept});
+  CHECK_FALSE(other);
+  CHECK(reader.Sample(kPadA, 0, 0, 0.2, &other).empty());  // held: no repeat for A
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 1.0, &other) == std::vector<MenuKey>{MenuKey::kDown});
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 1.3, &other).empty());
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 1.4, &other) == std::vector<MenuKey>{MenuKey::kDown});
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 1.45, &other).empty());
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 1.52, &other) == std::vector<MenuKey>{MenuKey::kDown});
+  CHECK(reader.Sample(0, 0, 0, 2.0, &other).empty());
+  CHECK(reader.Sample(0, 30000, 0, 2.1, &other) == std::vector<MenuKey>{MenuKey::kRight});
+  CHECK(reader.Sample(0, 30000, 0, 2.2, &other).empty());
+  CHECK(reader.Sample(0, 0, -30000, 2.3, &other) == std::vector<MenuKey>{MenuKey::kDown});
+  CHECK(reader.Sample(0, 1000, 0, 2.4, &other).empty());  // inside the threshold
+  CHECK(reader.Sample(kPadStart | kPadB, 0, 0, 3.0, &other) ==
+        std::vector<MenuKey>{MenuKey::kStart, MenuKey::kBack});
+  CHECK(reader.Sample(kPadY, 0, 0, 3.1, &other) == std::vector<MenuKey>{MenuKey::kDefaults});
+  CHECK(reader.Sample(kPadY | kPadX, 0, 0, 3.2, &other).empty());
+  CHECK(other);
+}
+
+// ---- applying and saving ----
+
+REX_TEST_CASE("launch menu: a filtered save writes and removes only the named settings",
+              "[app][launch_menu]") {
+  rex::test::TempFolder temp("rex_launch_save_");
+  const auto file = temp.path / "settings.toml";
+  WriteText(file, "[lmvideo]\nother = 9\nscale = \"2\"\n\n[unknown]\nkey = 1\n");
+  RunInInit([&] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    REQUIRE(video.cap.SetText(SettingLayer::kFile, "60"));
+    REQUIRE(video.other.SetText(SettingLayer::kFile, "3"));
+    REQUIRE(video.height.SetText(SettingLayer::kCommandLine, "1080"));
+    rex::SaveSelection selection;
+    selection.write = {"lmvideo.cap", "lmvideo.height", "lmvideo.nothing"};
+    selection.remove = {"lmvideo.scale"};
+    REQUIRE(REX_SETTINGS().Save(file, selection));
+  });
+  const std::string text = ReadText(file);
+  CHECK(Contains(text, "cap = 60"));
+  CHECK(Contains(text, "other = 9"));  // not named: left as the file holds it
+  CHECK_FALSE(Contains(text, "scale"));
+  CHECK_FALSE(Contains(text, "height"));  // the command line holds it: not written
+  CHECK(Contains(text, "key = 1"));
+}
+
+REX_TEST_CASE("launch menu: applying writes changed rows; a default value leaves the file",
+              "[app][launch_menu]") {
+  rex::test::TempFolder temp("rex_launch_apply_");
+  const auto file = temp.path / "settings.toml";
+  WriteText(file, "[lmvideo]\nfps60 = false\nscale = \"2\"\n");
+  RunInInit([&] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    // Shipped: 60 fps. The player's file: 30 fps and 2x.
+    REQUIRE(video.fps60.SetText(SettingLayer::kFile, "true"));
+    rex::launch::LaunchMenu menu;
+    REQUIRE(menu.AddOption(ScaleOption()));
+    REQUIRE(menu.AddOption(CapOption()));
+    REQUIRE(menu.AddOption(FpsOption()));
+    menu.CaptureBase(REX_SETTINGS());
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    const auto options = menu.GetOptions();
+    std::vector<LaunchRow> rows;
+    for (const auto& option : options) {
+      rows.push_back(rex::launch::EvaluateRow(
+          option, rex::launch::RegistryLookup(REX_SETTINGS()), menu.GetBase()));
+    }
+    REQUIRE(rows[0].current == 2);
+    REQUIRE(rows[1].current == 0);
+    REQUIRE(rows[1].base == 1);
+    LaunchMenuState state(rows, 0, 0.0);
+    state.Press(MenuKey::kUp, 0.0);
+    state.Press(MenuKey::kRight, 0.0);  // 60 fps: the shipped value again
+    state.Press(MenuKey::kUp, 0.0);
+    state.Press(MenuKey::kLeft, 0.0);  // 1.5x
+    std::vector<std::string> warnings;
+    const rex::SaveSelection selection =
+        rex::launch::ApplyChoices(state, options, REX_SETTINGS(), &warnings);
+    CHECK(warnings.empty());
+    CHECK(selection.write == std::vector<std::string>{"lmvideo.height", "lmvideo.scale"});
+    CHECK(selection.remove == std::vector<std::string>{"lmvideo.fps60"});
+    CHECK(video.fps60.Get());
+    CHECK(video.scale.Get() == "1.5");
+    CHECK(video.scale.GetLayer() == SettingLayer::kFile);
+    REQUIRE(REX_SETTINGS().Save(file, selection));
+  });
+  const std::string text = ReadText(file);
+  CHECK((Contains(text, "scale = \"1.5\"") || Contains(text, "scale = '1.5'")));
+  CHECK(Contains(text, "height = 0"));
+  CHECK_FALSE(Contains(text, "fps60"));
+  CHECK_FALSE(Contains(text, "cap"));  // untouched row: not written
+}
+
+REX_TEST_CASE("launch menu: the user settings file cannot name a settings file",
+              "[app][launch_menu]") {
+  rex::test::TempFolder temp("rex_launch_userfile_key_");
+  const auto file = temp.path / "settings.toml";
+  WriteText(file, "[app]\nuser_config_file = \"/elsewhere.toml\"\n");
+  RunInInit([&] {
+    const auto before = REX_PATHS().user_config_file.GetText();
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    CHECK(REX_PATHS().user_config_file.GetText() == before);
+  });
+}
+
+// ---- the user settings file at startup ----
+
+namespace {
+
+struct UserFileRun {
+  std::string cap;
+  SettingLayer cap_layer = SettingLayer::kDefault;
+  std::string fps60;
+};
+
+UserFileRun StartWithFiles(const std::vector<std::string>& args, bool shipped, bool user) {
+  rex::test::TempFolder temp("rex_launch_load_");
+  if (shipped) {
+    WriteText(temp.path / "harness.toml", "[lmvideo]\ncap = 30\nfps60 = true\n");
+  }
+  if (user) {
+    WriteText(temp.path / "user" / "settings.toml", "[lmvideo]\ncap = 60\n");
+  }
+  UserFileRun run;
+  VideoOwner video;
+  HarnessApp app(temp.path);
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    return settings.Register(video);
+  };
+  app.init = [&]() -> rex::Result<void> {
+    run.cap = video.cap.GetText();
+    run.cap_layer = video.cap.GetLayer();
+    run.fps60 = video.fps60.GetText();
+    return rex::Ok();
+  };
+  REQUIRE(app.Start(args));
+  app.Finish();
+  return run;
+}
+
+}  // namespace
+
+REX_TEST_CASE("launch menu: the user file loads after the shipped file, only with launch.menu",
+              "[app][launch_menu]") {
+  const UserFileRun on = StartWithFiles({"--launch.menu=true"}, true, true);
+  CHECK(on.cap == "60");
+  CHECK(on.cap_layer == SettingLayer::kFile);
+  CHECK(on.fps60 == "true");  // the shipped file's other values stay
+  const UserFileRun off = StartWithFiles({}, true, true);
+  CHECK(off.cap == "30");  // a run without the menu: as before
+  const UserFileRun no_user = StartWithFiles({"--launch.menu=true"}, true, false);
+  CHECK(no_user.cap == "30");
+  const UserFileRun disabled =
+      StartWithFiles({"--launch.menu=true", "--app.user_config_file="}, true, true);
+  CHECK(disabled.cap == "30");
+}
+
+REX_TEST_CASE("launch menu: the command line and environment beat the user file",
+              "[app][launch_menu]") {
+  const UserFileRun cli = StartWithFiles({"--launch.menu=true", "--lmvideo.cap=45"}, true, true);
+  CHECK(cli.cap == "45");
+  CHECK(cli.cap_layer == SettingLayer::kCommandLine);
+#if !defined(_WIN32)
+  ::setenv("REX_LMVIDEO_CAP", "50", 1);
+  const UserFileRun env = StartWithFiles({"--launch.menu=true"}, true, true);
+  ::unsetenv("REX_LMVIDEO_CAP");
+  CHECK(env.cap == "50");
+  CHECK(env.cap_layer == SettingLayer::kEnvironment);
+#endif
+}

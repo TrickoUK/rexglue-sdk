@@ -44,7 +44,8 @@ class REX_APP_API TitleApp : public App {
   ~TitleApp() override;
 
   /**
-   * The launch phase. Runs CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
+   * The launch phase. On the first launch of the process shows the launch menu when launch.menu is
+   * on, then runs OnLaunchSettings, CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
    * TitleRuntime::Launch. Call on
    * the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
@@ -76,6 +77,14 @@ class REX_APP_API TitleApp : public App {
    */
   [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
   CreateGameSource();
+
+  /**
+   * Runs at every launch after the launch menu closed (or was skipped) and before
+   * CreateGameSource: the place to derive settings from the ones the menu changes, such as a
+   * frame-rate switch that sets the renderer's pacing. Write derived values at the title layer, so
+   * a value from a settings file or the command line still wins. The default does nothing.
+   */
+  virtual void OnLaunchSettings();
 
   /**
    * Runs after TitleRuntime::Load and before the guest starts.
@@ -122,6 +131,18 @@ class REX_APP_API TitleApp : public App {
   void RestartTitle();
 
  private:
+  /**
+   * Shows the launch menu on the first launch when launch.menu is on (LAUNCH-MENU-PLAN.md), and
+   * applies and saves what the player chose.
+   *
+   * @return False when the launch must not go on: shutdown, or a restart for a change that needs
+   * the next start.
+   */
+  bool RunLaunchMenu();
+
+  /** Registers the SDK's own rows and lines of the launch menu. */
+  void RegisterLaunchMenuDefaults();
+
   struct State;
   std::unique_ptr<State> state_;
 };

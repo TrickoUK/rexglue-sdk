@@ -1,5 +1,6 @@
 #include <rex/app/app.h>
 #include <rex/exit_code.h>
+#include <rex/launch_menu.h>
 #include <rex/path_settings.h>
 
 #include <algorithm>
@@ -423,6 +424,10 @@ rex::ui::IUISystem* App::FindUI() {
   return state_->ui;
 }
 
+rex::hid::IInputSystem* App::FindInput() {
+  return state_->input;
+}
+
 bool App::IsHeadlessRequested() const {
   return state_->headless;
 }
@@ -586,6 +591,9 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     }
     settings_control.ApplyEnvironment();
+    if (!state.tool) {
+      LoadUserConfig(settings);
+    }
     const bool takes_lock =
         !state.tool || state.tool->action.tool_options.Has(CLIToolOption::kInstanceLock);
     if (takes_lock && !single_instance.Get().empty()) {
@@ -689,6 +697,36 @@ Result<void> App::Init(const CLIArgList& args) {
   ReportUnknownSettings();
   state.init_done = true;
   return Ok();
+}
+
+void App::LoadUserConfig(SettingsRegistry& settings) {
+  // LAUNCH-MENU-PLAN.md section 5: the player's own settings file, read only when the launcher
+  // asks for the launch menu (launch.menu), so a run without it (the harness, development runs)
+  // behaves as before. It loads at the file layer after app.config_file, so it wins over shipped
+  // defaults and loses to the environment and the command line, whose values a file write keeps.
+  launch::LaunchMenu& menu = launch::GetLaunchMenu();
+  if (!menu.GetSettings().menu.Get()) {
+    return;
+  }
+  menu.CaptureBase(settings);
+  const std::filesystem::path file = REX_PATHS().user_config_file.Get();
+  if (file.empty()) {
+    REXLOG_INFO("player settings: off (app.user_config_file is empty)");
+    return;
+  }
+  if (auto pinned = REX_PATHS().user_config_file.Set(SettingLayer::kRuntime, file); !pinned) {
+    REXLOG_WARN("{}", pinned.error().GetDescription());
+  }
+  std::error_code exists;
+  if (!std::filesystem::exists(file, exists)) {
+    REXLOG_INFO("player settings: {} (none saved yet)", rex::string::PathToUTF8(file));
+    return;
+  }
+  if (auto loaded = settings.Load(file, SettingLayer::kFile); !loaded) {
+    REXLOG_WARN("{}, so the player's settings file is ignored", loaded.error().GetDescription());
+    return;
+  }
+  REXLOG_INFO("player settings: read {}", rex::string::PathToUTF8(file));
 }
 
 void App::ReportUnknownSettings() {
