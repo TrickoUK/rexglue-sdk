@@ -106,35 +106,65 @@ Result<void> APU::Setup() {
   return Ok();
 }
 
-void APU::CallClient(u32 index) {
+bool APU::CallClient(u32 index, u32 generation) {
   u32 client_callback;
   u32 client_callback_arg;
   {
     std::lock_guard lock(mutex_);
-    client_callback = clients_[index].callback;
-    client_callback_arg = clients_[index].wrapped_callback_arg;
+    Client& client = clients_[index];
+    if (client_generation_[index] != generation || !client.in_use || client.closing) {
+      return false;  // unregistered (and maybe reused) since the credit was taken
+    }
+    client_callback = client.callback;
+    client_callback_arg = client.wrapped_callback_arg;
+    // UnregisterClient waits for this call before it frees the argument.
+    client.in_call = true;
+    client.call_thread = std::this_thread::get_id();
   }
-  if (!client_callback) {
-    return;
+  if (client_callback) {
+    REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
+    u64 args[] = {client_callback_arg};
+    const auto start = std::chrono::steady_clock::now();
+    StateOf(runtime_).GetFunctionDispatcher()->Execute(
+        KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
+        std::size(args));
+    if (diag_stats_) {
+      // A callback that blocks waits on the title's mixer thread; one that returns at once
+      // while the frames repeat (APU client ... repeats) hands over buffers it did not refill.
+      const u64 us = static_cast<u64>(
+          std::chrono::duration_cast<std::chrono::microseconds>(
+              std::chrono::steady_clock::now() - start)
+              .count());
+      std::lock_guard lock(mutex_);
+      ClientDiagnostics& diag = client_diag_[index];
+      ++diag.callbacks;
+      diag.callback_us += us;
+      diag.callback_max_us = std::max(diag.callback_max_us, us);
+    }
   }
-  REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
-  u64 args[] = {client_callback_arg};
-  const auto start = std::chrono::steady_clock::now();
-  StateOf(runtime_).GetFunctionDispatcher()->Execute(
-      KernelThread::GetCallingThread()->GetThreadState(), client_callback, args, std::size(args));
-  if (diag_stats_) {
-    // A callback that blocks waits on the title's mixer thread; one that returns at once
-    // while the frames repeat (APU client ... repeats) hands over buffers it did not refill.
-    const u64 us = static_cast<u64>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
-                                                              start)
-            .count());
-    std::lock_guard lock(mutex_);
-    ClientDiagnostics& diag = client_diag_[index];
-    ++diag.callbacks;
-    diag.callback_us += us;
-    diag.callback_max_us = std::max(diag.callback_max_us, us);
+  std::lock_guard lock(mutex_);
+  Client& client = clients_[index];
+  client.in_call = false;
+  if (client.defer_finish) {
+    // The callback unregistered its own client: the close waited for this return.
+    FinishCloseLocked(index);
   }
+  call_done_.notify_all();
+  return true;
+}
+
+void APU::FinishCloseLocked(u32 index) {
+  if (clients_[index].wrapped_callback_arg) {
+    StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+  }
+  clients_[index] = {};
+  ++client_generation_[index];
+  if (client_diag_[index].wav) {
+    client_diag_[index].wav.reset();
+  }
+  platform::Semaphore* semaphore = semaphores_[index].get();
+  while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
+         platform::WaitResult::kSuccess) {}
 }
 
 void APU::WorkerMain() {
@@ -145,6 +175,8 @@ void APU::WorkerMain() {
   // calls, and a title whose mixer advances once per call played at half speed.
   std::array<bool, kMaxClients> held{};
   std::array<u32, kMaxClients> held_generation{};
+  std::array<u32, kMaxClients> pacer_generation{};
+  std::array<u32, kMaxClients> wait_generation{};
   std::array<platform::WaitHandle*, kMaxClients + 1> handles{};
   std::array<u32, kMaxClients + 1> handle_client{};
   while (worker_running_) {
@@ -160,14 +192,9 @@ void APU::WorkerMain() {
         continue;
       }
       held[i] = false;
-      {
-        std::lock_guard lock(mutex_);
-        if (client_generation_[i] != held_generation[i]) {
-          continue;  // unregistered (and maybe reused) since the credit was taken
-        }
+      if (CallClient(i, held_generation[i])) {
+        pacers_[i].OnCall(now);
       }
-      pacers_[i].OnCall(now);
-      CallClient(i);
     }
     if (!worker_running_) {
       break;
@@ -177,6 +204,12 @@ void APU::WorkerMain() {
     // until the earliest held call is due.
     size_t count = 0;
     std::optional<Clock::time_point> earliest;
+    {
+      // The generation a credit belongs to is the one current before the wait: a credit taken
+      // from a slot that was unregistered meanwhile is then never counted for a new client.
+      std::lock_guard lock(mutex_);
+      wait_generation = client_generation_;
+    }
     for (u32 i = 0; i < kMaxClients; ++i) {
       if (held[i]) {
         const auto due = pacers_[i].Due(Clock::now());
@@ -216,9 +249,11 @@ void APU::WorkerMain() {
       }
       continue;
     }
-    {
-      std::lock_guard lock(mutex_);
-      held_generation[index] = client_generation_[index];
+    held_generation[index] = wait_generation[index];
+    if (pacer_generation[index] != held_generation[index]) {
+      // A new client in the slot is not delayed by the last call of the previous one.
+      pacers_[index] = RenderCallbackPacer{};
+      pacer_generation[index] = held_generation[index];
     }
     held[index] = true;  // called in step 1, now or when its pacing allows
   }
@@ -275,6 +310,7 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
     return Err<u32>(StatusError(X_STATUS_UNSUCCESSFUL));
   }
   std::lock_guard lock(mutex_);
+  // A closing client is still in_use, so its slot is not handed out before the close ends.
   auto free = std::ranges::find_if(clients_, [](const Client& c) { return !c.in_use; });
   if (free == clients_.end()) {
     return Err<u32>(StatusError(X_STATUS_NO_MEMORY));
@@ -296,20 +332,23 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
 
 void APU::UnregisterClient(u32 index) {
   REX_PROFILE_SCOPE("apu");
-  std::lock_guard lock(mutex_);
-  if (index >= kMaxClients || !clients_[index].in_use) {
+  std::unique_lock lock(mutex_);
+  if (index >= kMaxClients || !clients_[index].in_use || clients_[index].closing) {
     return;
   }
-  audio_->CloseStream(clients_[index].stream);
-  StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
-  clients_[index] = {};
+  Client& client = clients_[index];
+  client.closing = true;  // no new call starts, and the slot stays taken until the close ends
   ++client_generation_[index];
-  if (client_diag_[index].wav) {
-    client_diag_[index].wav.reset();
+  audio_->CloseStream(client.stream);
+  if (client.in_call) {
+    if (client.call_thread == std::this_thread::get_id()) {
+      // Called from the client's own render callback: the call finishes the close on return.
+      client.defer_finish = true;
+      return;
+    }
+    call_done_.wait(lock, [&] { return !clients_[index].in_call; });
   }
-  platform::Semaphore* semaphore = semaphores_[index].get();
-  while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
-         platform::WaitResult::kSuccess) {}
+  FinishCloseLocked(index);
 }
 
 void APU::SubmitFrame(u32 index, u32 samples_ptr) {

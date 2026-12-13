@@ -11,6 +11,8 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
+#include <thread>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -134,6 +136,13 @@ class APU : public NonCopyable {
     bool in_use = false;
     bool refused_logged = false;
     bool faded = false;
+    /** UnregisterClient has begun: no new call starts; the slot is free once the close ends. */
+    bool closing = false;
+    /** A render callback of this client is running on `call_thread`. */
+    bool in_call = false;
+    /** The callback unregistered its own client: the call finishes the close on return. */
+    bool defer_finish = false;
+    std::thread::id call_thread{};
   };
 
   /** Per client diagnostics of the frames the title submits (apu.xma_stats, apu.dump_dir). */
@@ -152,7 +161,10 @@ class APU : public NonCopyable {
 
   void WorkerMain();
   /** Runs client `index`'s render callback on the worker thread. */
-  void CallClient(u32 index);
+  /** @return False when the credit was taken for a client that is gone or closing. */
+  bool CallClient(u32 index, u32 generation);
+  /** Frees the slot after a close. Caller holds mutex_ and no call is running. */
+  void FinishCloseLocked(u32 index);
   void RecordFrame(u32 index, const std::array<f32, rex::apu::kAudioFrameSamples>& frame);
   void LogDiagnostics();
 
@@ -166,6 +178,7 @@ class APU : public NonCopyable {
   std::array<Client, kMaxClients> clients_{};
   /** Bumped at every register and unregister, so the worker drops a credit held across them. */
   std::array<u32, kMaxClients> client_generation_{};
+  std::condition_variable_any call_done_;
   std::array<std::unique_ptr<platform::Semaphore>, kMaxClients> semaphores_;
   std::unique_ptr<platform::Event> shutdown_event_;
   std::array<platform::WaitHandle*, kMaxClients + 1> wait_handles_{};

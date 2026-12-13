@@ -453,3 +453,90 @@ REX_TEST_CASE("APU paces each render client without holding up the others", "[ke
                                       g_call_clients.begin() + static_cast<long>(last_first), 1);
   CHECK(interleaved >= static_cast<long>(full / 2));
 }
+
+namespace {
+
+std::atomic<bool> g_block_entered{false};
+std::atomic<bool> g_block_release{false};
+std::atomic<bool> g_block_done{false};
+std::atomic<bool> g_unregister_inside{false};
+rex::kernel::APU* g_apu = nullptr;
+std::atomic<rex::u32> g_own_index{0};
+
+void BlockingClientCallback(PPCContext&, rex::u8*) {
+  g_block_entered = true;
+  while (!g_block_release) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  g_block_done = true;
+}
+
+void SelfUnregisteringCallback(PPCContext&, rex::u8*) {
+  if (!g_unregister_inside.exchange(true)) {
+    g_apu->UnregisterClient(g_own_index);
+  }
+}
+
+void NoopCallback(PPCContext&, rex::u8*) {}
+
+}  // namespace
+
+REX_TEST_CASE("APU unregister waits for a render callback that is running", "[kernel][apu]") {
+  // The callback's argument is freed by the unregister: it must not happen under the callback.
+  g_block_entered = false;
+  g_block_release = false;
+  g_block_done = false;
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&BlockingClientCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  REQUIRE(WaitFor([&] { return g_block_entered.load(); }));
+  std::atomic<bool> returned{false};
+  std::thread unregister([&] {
+    apu.UnregisterClient(*client);
+    returned = true;
+    CHECK(g_block_done.load());
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK_FALSE(returned.load());
+  g_block_release = true;
+  unregister.join();
+  CHECK(returned.load());
+  apu.Shutdown();
+}
+
+REX_TEST_CASE("APU render callback may unregister its own client", "[kernel][apu]") {
+  g_unregister_inside = false;
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  auto* dispatcher = StateOf(fixture.GetRuntime()).GetFunctionDispatcher();
+  const rex::u32 callback = dispatcher->AllocateThunk(&SelfUnregisteringCallback, 0);
+  const rex::u32 other = dispatcher->AllocateThunk(&NoopCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  g_apu = &apu;
+  REQUIRE(apu.Setup());
+  apu.SetPaused(true);
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  g_own_index = *client;
+  apu.SetPaused(false);
+  REQUIRE(WaitFor([&] { return g_unregister_inside.load(); }));
+  // No deadlock, and the slot is free again once the callback has returned.
+  CHECK(WaitFor([&] {
+    auto next = apu.RegisterClient(other, 0);
+    if (next && *next == *client) {
+      return true;
+    }
+    if (next) {
+      apu.UnregisterClient(*next);
+    }
+    return false;
+  }));
+  apu.Shutdown();
+  g_apu = nullptr;
+}
