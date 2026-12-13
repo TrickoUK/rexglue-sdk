@@ -540,3 +540,31 @@ REX_TEST_CASE("APU render callback may unregister its own client", "[kernel][apu
   apu.Shutdown();
   g_apu = nullptr;
 }
+
+namespace {
+
+std::atomic<int> g_counted_calls{0};
+
+void CountingCallback(PPCContext&, rex::u8*) {
+  ++g_counted_calls;
+}
+
+}  // namespace
+
+REX_TEST_CASE("APU gives a client registered while the worker waits every credit",
+              "[kernel][apu]") {
+  g_counted_calls = 0;
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&CountingCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  // The worker is already waiting when the client registers.
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  REQUIRE(apu.RegisterClient(callback, 0));
+  const int full = static_cast<int>(audio->GetSettings().max_queued_frames.Get());
+  CHECK(WaitFor([&] { return g_counted_calls.load() >= full; }));
+  apu.Shutdown();
+}

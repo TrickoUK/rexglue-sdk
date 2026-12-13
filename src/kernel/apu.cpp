@@ -106,14 +106,14 @@ Result<void> APU::Setup() {
   return Ok();
 }
 
-bool APU::CallClient(u32 index, u32 generation) {
+bool APU::CallClient(u32 index, u32 closes) {
   u32 client_callback;
   u32 client_callback_arg;
   {
     std::lock_guard lock(mutex_);
     Client& client = clients_[index];
-    if (client_generation_[index] != generation || !client.in_use || client.closing) {
-      return false;  // unregistered (and maybe reused) since the credit was taken
+    if (client_closes_[index] != closes || !client.in_use || client.closing) {
+      return false;  // closed since the credit was taken
     }
     client_callback = client.callback;
     client_callback_arg = client.wrapped_callback_arg;
@@ -158,7 +158,6 @@ void APU::FinishCloseLocked(u32 index) {
     StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   }
   clients_[index] = {};
-  ++client_generation_[index];
   if (client_diag_[index].wav) {
     client_diag_[index].wav.reset();
   }
@@ -174,9 +173,9 @@ void APU::WorkerMain() {
   // in place for one client starved the others: with two clients the second got about half its
   // calls, and a title whose mixer advances once per call played at half speed.
   std::array<bool, kMaxClients> held{};
-  std::array<u32, kMaxClients> held_generation{};
-  std::array<u32, kMaxClients> pacer_generation{};
-  std::array<u32, kMaxClients> wait_generation{};
+  std::array<u32, kMaxClients> held_closes{};
+  std::array<u32, kMaxClients> pacer_closes{};
+  std::array<u32, kMaxClients> wait_closes{};
   std::array<platform::WaitHandle*, kMaxClients + 1> handles{};
   std::array<u32, kMaxClients + 1> handle_client{};
   while (worker_running_) {
@@ -192,7 +191,7 @@ void APU::WorkerMain() {
         continue;
       }
       held[i] = false;
-      if (CallClient(i, held_generation[i])) {
+      if (CallClient(i, held_closes[i])) {
         pacers_[i].OnCall(now);
       }
     }
@@ -205,10 +204,10 @@ void APU::WorkerMain() {
     size_t count = 0;
     std::optional<Clock::time_point> earliest;
     {
-      // The generation a credit belongs to is the one current before the wait: a credit taken
-      // from a slot that was unregistered meanwhile is then never counted for a new client.
+      // The close count a credit belongs to is the one current before the wait: a credit taken
+      // from a slot that was closed meanwhile is then never counted for a new client.
       std::lock_guard lock(mutex_);
-      wait_generation = client_generation_;
+      wait_closes = client_closes_;
     }
     for (u32 i = 0; i < kMaxClients; ++i) {
       if (held[i]) {
@@ -249,11 +248,11 @@ void APU::WorkerMain() {
       }
       continue;
     }
-    held_generation[index] = wait_generation[index];
-    if (pacer_generation[index] != held_generation[index]) {
+    held_closes[index] = wait_closes[index];
+    if (pacer_closes[index] != held_closes[index]) {
       // A new client in the slot is not delayed by the last call of the previous one.
       pacers_[index] = RenderCallbackPacer{};
-      pacer_generation[index] = held_generation[index];
+      pacer_closes[index] = held_closes[index];
     }
     held[index] = true;  // called in step 1, now or when its pacing allows
   }
@@ -326,7 +325,6 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
   const u32 ptr = StateOf(runtime_).GetAddressSpace()->SystemHeapAlloc(0x4);
   *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(ptr) = callback_arg;
   *free = {*stream, callback, callback_arg, ptr, true};
-  ++client_generation_[index];
   return index;
 }
 
@@ -338,7 +336,7 @@ void APU::UnregisterClient(u32 index) {
   }
   Client& client = clients_[index];
   client.closing = true;  // no new call starts, and the slot stays taken until the close ends
-  ++client_generation_[index];
+  ++client_closes_[index];
   audio_->CloseStream(client.stream);
   if (client.in_call) {
     if (client.call_thread == std::this_thread::get_id()) {
@@ -355,7 +353,7 @@ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
   REX_PROFILE_SCOPE("apu");
   std::lock_guard lock(mutex_);
   if (index >= kMaxClients || !clients_[index].in_use) {
-    return;
+    return;  // a closing client's stream may be reused by the next registration
   }
   Client& client = clients_[index];
   const bool silenced = silenced_.load(std::memory_order_acquire);
