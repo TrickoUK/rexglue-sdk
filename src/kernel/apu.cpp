@@ -352,7 +352,7 @@ void APU::UnregisterClient(u32 index) {
 void APU::SubmitFrame(u32 index, u32 samples_ptr) {
   REX_PROFILE_SCOPE("apu");
   std::lock_guard lock(mutex_);
-  if (index >= kMaxClients || !clients_[index].in_use) {
+  if (index >= kMaxClients || !clients_[index].in_use || clients_[index].closing) {
     return;  // a closing client's stream may be reused by the next registration
   }
   Client& client = clients_[index];

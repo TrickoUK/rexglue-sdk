@@ -544,9 +544,21 @@ REX_TEST_CASE("APU render callback may unregister its own client", "[kernel][apu
 namespace {
 
 std::atomic<int> g_counted_calls{0};
+std::atomic<rex::u32> g_late_frame{0};
+std::atomic<bool> g_late_submit{false};
 
 void CountingCallback(PPCContext&, rex::u8*) {
   ++g_counted_calls;
+}
+
+void SubmittingAfterReleaseCallback(PPCContext&, rex::u8*) {
+  g_block_entered = true;
+  while (!g_block_release) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!g_late_submit.exchange(true)) {
+    g_apu->SubmitFrame(g_own_index, g_late_frame);
+  }
 }
 
 }  // namespace
@@ -567,4 +579,46 @@ REX_TEST_CASE("APU gives a client registered while the worker waits every credit
   const int full = static_cast<int>(audio->GetSettings().max_queued_frames.Get());
   CHECK(WaitFor([&] { return g_counted_calls.load() >= full; }));
   apu.Shutdown();
+}
+
+REX_TEST_CASE("APU ignores a frame of a client that is closing", "[kernel][apu]") {
+  CaptureProvider provider;
+  g_capture.Take();
+  g_block_entered = false;
+  g_block_release = false;
+  g_late_submit = false;
+  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&SubmittingAfterReleaseCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  g_apu = &apu;
+  REQUIRE(apu.Setup());
+  const rex::u32 frame = AllocateFrame(fixture.GetRuntime());
+  auto* bytes = StateOf(fixture.GetRuntime()).GetAddressSpace()->TranslateVirtual<rex::u8*>(frame);
+  std::memset(bytes, 0, kFrameBytes);
+  bytes[0] = 0x3F;
+  g_late_frame = frame;
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  g_own_index = *client;
+  REQUIRE(WaitFor([&] { return g_block_entered.load(); }));
+  std::thread unregister([&] { apu.UnregisterClient(*client); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // The closed stream id is free again: the next client may get it.
+  auto next = apu.RegisterClient(0, 0);
+  REQUIRE(next);
+  g_block_release = true;
+  unregister.join();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  bool leaked = false;
+  for (const auto& block : g_capture.Take()) {
+    if (block.size() >= 6 && block[0] > 0.49f && block[0] < 0.51f) {
+      leaked = true;
+    }
+  }
+  CHECK_FALSE(leaked);
+  apu.Shutdown();
+  g_apu = nullptr;
 }
