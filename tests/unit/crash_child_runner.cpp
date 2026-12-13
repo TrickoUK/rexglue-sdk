@@ -120,7 +120,8 @@ ChildResult RunChild(std::string_view mode) {
   const std::filesystem::path child = folder / "rex-crash-test";
 #endif
   const std::filesystem::path out =
-      std::filesystem::temp_directory_path() / std::format("rex-crash-child-{}-{}.txt", mode, HostProcessId());
+      std::filesystem::temp_directory_path() /
+      std::format("rex-crash-child-{}-{}.txt", mode, HostProcessId());
   std::filesystem::remove(out);
   ChildResult result;
   result.status = RunProcess(child, mode, out);
