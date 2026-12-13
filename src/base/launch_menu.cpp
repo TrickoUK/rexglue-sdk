@@ -301,6 +301,18 @@ void LaunchMenu::CaptureBase(ISettingsRegistry& registry) {
   }
 }
 
+void LaunchMenu::RefreshBase(ISettingsRegistry& registry) {
+  std::lock_guard lock(mutex_);
+  for (auto& [name, text] : base_) {
+    if (auto found = registry.Find(name)) {
+      const SettingEntry entry = (*found)->GetEntry();
+      if (entry.layer == SettingLayer::kTitle) {
+        text = entry.text;
+      }
+    }
+  }
+}
+
 std::map<std::string, std::string, std::less<>> LaunchMenu::GetBase() const {
   std::lock_guard lock(mutex_);
   return base_;
@@ -579,8 +591,22 @@ std::string DescribeChoices(const LaunchMenuState& state) {
 
 std::vector<std::string> RestartArguments(const std::vector<std::string>& original) {
   std::vector<std::string> args;
-  for (const std::string& arg : original) {
-    if (arg.starts_with("--launch.skip=") || arg == "--launch.skip") {
+  for (size_t i = 0; i < original.size(); ++i) {
+    const std::string& arg = original[i];
+    if (arg.starts_with("--launch.skip=") || arg == "--no-launch.skip") {
+      continue;
+    }
+    if (arg == "--launch.skip") {
+      // The value may follow as its own token (--launch.skip false).
+      if (i + 1 < original.size()) {
+        const std::string& next = original[i + 1];
+        for (const char* word : {"true", "false", "1", "0", "yes", "no", "on", "off"}) {
+          if (next == word) {
+            ++i;
+            break;
+          }
+        }
+      }
       continue;
     }
     args.push_back(arg);

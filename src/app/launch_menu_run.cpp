@@ -36,6 +36,8 @@
 #include <rex/ui/ui_system.h>
 #include <rex/version.h>
 
+#include "lifecycle.h"
+
 namespace rex::app {
 
 namespace {
@@ -45,7 +47,11 @@ f64 Now() {
   return duration<f64>(steady_clock::now().time_since_epoch()).count();
 }
 
-/** Every pad merged: the buttons held on any, the left stick furthest from the centre. */
+/**
+ * Every pad merged: the buttons held on any, the left stick furthest from the centre. any_pad is a
+ * real pad on some user: GetState answers for user 0 even with none (the neutral and keyboard
+ * sources), GetPadInfo only for a real device.
+ */
 struct PadSample {
   bool any_pad = false;
   u16 buttons = 0;
@@ -59,11 +65,13 @@ PadSample ReadPads(hid::IInputSystem* input) {
     return sample;
   }
   for (u32 user = 0; user < 4; ++user) {
+    if (input->GetPadInfo(user)) {
+      sample.any_pad = true;
+    }
     auto reading = input->GetState(user);
     if (!reading) {
       continue;
     }
-    sample.any_pad = true;
     sample.buttons |= reading->state.buttons;
     const i32 x = reading->state.thumb_lx;
     const i32 y = reading->state.thumb_ly;
@@ -101,7 +109,9 @@ class LaunchMenuDialog final : public ui::DialogBase {
         {ImGuiKey_Escape, launch::MenuKey::kBack},
     };
     for (const auto& [key, menu_key] : kKeys) {
-      if (ImGui::IsKeyPressed(key, true)) {
+      // Arrows repeat while held; Enter and Esc act once per press.
+      const bool repeat = menu_key != launch::MenuKey::kAccept && menu_key != launch::MenuKey::kBack;
+      if (ImGui::IsKeyPressed(key, repeat)) {
         state_.Press(menu_key, now);
       }
     }
@@ -347,11 +357,27 @@ bool TitleApp::RunLaunchMenu() {
   hid::IInputSystem* input = FindInput();
   if (!settings.show_at_start.Get()) {
     // Hidden by the player: a pad button held during boot brings it back.
-    const f64 until = Now() + settings.hold_check_ms.Get() / 1000.0;
+    // The window counts from the first real pad seen: a pad may enumerate late at boot, so with
+    // none yet it waits up to kPadWait longer for one. hold_check_ms 0 turns the check off.
+    constexpr f64 kPadWait = 2.0;
+    const f64 window = settings.hold_check_ms.Get() / 1000.0;
+    const f64 start = Now();
+    f64 until = start + window;
+    bool pad_seen = false;
     bool held = false;
-    do {
-      held = ReadPads(input).buttons != 0;
-    } while (!held && Now() < until && RunFrame());
+    while (window > 0.0) {
+      const PadSample pads = ReadPads(input);
+      held = pads.buttons != 0;
+      if (!pad_seen && pads.any_pad) {
+        pad_seen = true;
+        until = std::max(until, Now() + window);
+      }
+      const f64 now = Now();
+      const bool waiting = now < until || (!pad_seen && now < start + window + kPadWait);
+      if (held || !waiting || !RunFrame()) {
+        break;
+      }
+    }
     if (!held) {
       REXLOG_INFO("launch menu: not shown (launch.show_at_start off; hold a pad button during "
                   "boot to show it)");
@@ -361,6 +387,7 @@ bool TitleApp::RunLaunchMenu() {
   }
 
   const std::vector<launch::LaunchOption> options = menu.GetOptions();
+  menu.RefreshBase(REX_SETTINGS());
   const auto base = menu.GetBase();
   const launch::SettingLookup lookup = launch::RegistryLookup(REX_SETTINGS());
   std::vector<launch::LaunchRow> rows;
@@ -457,7 +484,10 @@ bool TitleApp::RunLaunchMenu() {
       }
     }
   }
-  if (state.NeedsRestart()) {
+  if (state.NeedsRestart() && !detail::CanRelaunchProcess()) {
+    REXLOG_WARN("launch menu: a changed setting applies on the next start, and this process "
+                "cannot restart itself; starting the title now");
+  } else if (state.NeedsRestart()) {
     std::vector<std::string> args(GetCommandLine().GetAll().begin(),
                                   GetCommandLine().GetAll().end());
     REXLOG_INFO("launch menu: a changed setting applies on the next start, restarting");

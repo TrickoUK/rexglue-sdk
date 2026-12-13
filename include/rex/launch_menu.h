@@ -179,6 +179,15 @@ class REX_API LaunchMenu {
    */
   void CaptureBase(ISettingsRegistry& registry);
 
+  /**
+   * Updates the kept texts to the current value of every setting whose value now comes from the
+   * title layer: a title default set after CaptureBase (in OnInit) that the player's file did not
+   * override. Called when the menu opens. A title default for a row's setting set in OnInit is
+   * lost when the player's file names that setting (the file layer is higher), so titles set
+   * such defaults in OnConfigure, before CaptureBase, or derive them in OnLaunchSettings.
+   */
+  void RefreshBase(ISettingsRegistry& registry);
+
   /** Returns the texts CaptureBase kept. */
   std::map<std::string, std::string, std::less<>> GetBase() const;
 

@@ -453,6 +453,11 @@ REX_TEST_CASE("launch menu state: a changed restart row asks for a restart",
   CHECK(state.NeedsRestart());
   const auto args = rex::launch::RestartArguments({"--a=1", "--launch.skip=false", "--b"});
   CHECK(args == std::vector<std::string>{"--a=1", "--b", "--launch.skip=true"});
+  // The value as its own token goes too; a token that is not a value stays.
+  CHECK(rex::launch::RestartArguments({"--launch.skip", "false", "--c", "--no-launch.skip"}) ==
+        std::vector<std::string>{"--c", "--launch.skip=true"});
+  CHECK(rex::launch::RestartArguments({"--launch.skip", "game.iso"}) ==
+        std::vector<std::string>{"game.iso", "--launch.skip=true"});
 }
 
 REX_TEST_CASE("launch menu state: describes the values it closed with", "[app][launch_menu]") {
@@ -564,6 +569,31 @@ REX_TEST_CASE("launch menu: applying writes changed rows; a default value leaves
   CHECK(Contains(text, "height = 0"));
   CHECK_FALSE(Contains(text, "fps60"));
   CHECK_FALSE(Contains(text, "cap"));  // untouched row: not written
+}
+
+REX_TEST_CASE("launch menu: a title default set after the capture is the row's default",
+              "[app][launch_menu]") {
+  RunInInit([&] {
+    VideoOwner video;
+    REQUIRE(REX_SETTINGS().Register(video));
+    rex::launch::LaunchMenu menu;
+    REQUIRE(menu.AddOption(FpsOption()));
+    menu.CaptureBase(REX_SETTINGS());
+    REQUIRE(menu.GetBase().at("lmvideo.fps60") == "false");
+    // As a title's OnInit: a title-layer default after the player's file was read.
+    REQUIRE(video.fps60.SetText(SettingLayer::kTitle, "true"));
+    menu.RefreshBase(REX_SETTINGS());
+    CHECK(menu.GetBase().at("lmvideo.fps60") == "true");
+    // A value from the player's file (a higher layer) does not move the default.
+    REQUIRE(video.fps60.SetText(SettingLayer::kFile, "false"));
+    // A title-layer write under the file layer is refused; the value stays the file's.
+    CHECK_FALSE(video.fps60.SetText(SettingLayer::kTitle, "true").has_value());
+    rex::launch::LaunchMenu menu2;
+    REQUIRE(menu2.AddOption(FpsOption()));
+    menu2.CaptureBase(REX_SETTINGS());
+    menu2.RefreshBase(REX_SETTINGS());
+    CHECK(menu2.GetBase().at("lmvideo.fps60") == "false");
+  });
 }
 
 REX_TEST_CASE("launch menu: the user settings file cannot name a settings file",

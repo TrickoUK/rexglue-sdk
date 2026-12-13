@@ -1,5 +1,6 @@
 #include "ui/overlay/settings_overlay.h"
 #include "ui/overlay/overlay_context.h"
+#include <rex/launch_menu.h>
 #include <rex/path_settings.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -31,6 +32,12 @@ SettingsOverlayDialog::SettingsOverlayDialog(const ModuleOverlayContext& context
       input_(context.base.input),
       input_settings_(context.base.input_settings) {
   config_path_ = REX_PATHS().config_file.Get();
+  // With the launch menu on, the player's file is read at the file layer too: a full save to the
+  // shipped config file would copy the player's choices into it, so save to the player's file.
+  if (rex::launch::GetLaunchMenu().GetSettings().menu.Get() &&
+      !REX_PATHS().user_config_file.Get().empty()) {
+    config_path_ = REX_PATHS().user_config_file.Get();
+  }
 }
 
 SettingsOverlayDialog::~SettingsOverlayDialog() {}
