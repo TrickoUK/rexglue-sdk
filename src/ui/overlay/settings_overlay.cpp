@@ -34,7 +34,8 @@ SettingsOverlayDialog::SettingsOverlayDialog(const ModuleOverlayContext& context
   config_path_ = REX_PATHS().config_file.Get();
   // With the launch menu on, the shipped config file and the player's file are both read at the
   // file layer, so a full save to either would copy the other's values into it. Save only what was
-  // changed here (the runtime layer) into the player's file; its other entries stay.
+  // changed (runtime layer: the overlay, the console) or reset (default or title layer) into the
+  // player's file; its other entries stay. A value changed and set back is still saved.
   if (rex::launch::GetLaunchMenu().GetSettings().menu.Get() &&
       !REX_PATHS().user_config_file.Get().empty()) {
     config_path_ = REX_PATHS().user_config_file.Get();
@@ -563,7 +564,11 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
     if (save_changed_only_) {
       rex::SaveSelection selection;
       for (const rex::SettingBase* setting : settings_.Enumerate()) {
-        if (setting->GetEntry().layer == rex::SettingLayer::kRuntime) {
+        // Runtime layer: changed here or in the console, written. Default or title layer: reset
+        // here (or never set), so its entry leaves the player's file. File layer and above stay.
+        const rex::SettingLayer layer = setting->GetEntry().layer;
+        if (layer == rex::SettingLayer::kRuntime || layer == rex::SettingLayer::kDefault ||
+            layer == rex::SettingLayer::kTitle) {
           selection.write.push_back(setting->GetName());
         }
       }
