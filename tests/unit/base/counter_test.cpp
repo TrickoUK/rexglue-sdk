@@ -21,6 +21,17 @@ using rex::platform::CounterType;
 using rex::platform::FindCounter;
 using rex::platform::RegisterCounter;
 
+namespace {
+
+// The counter table is process wide and has no way to unregister, and "A full counter table
+// refuses a new name" fills it. Catch2 may run that test first, so the names the other tests
+// register are registered before any test runs; registering them again in a test finds them.
+const auto g_same_counter = RegisterCounter("test_counter_same");
+const auto g_accumulator_counter = RegisterCounter("test_counter_accumulator");
+const auto g_gauge_counter = RegisterCounter("test_counter_gauge", CounterType::kGauge);
+
+}  // namespace
+
 REX_TEST_CASE("The frame counters are registered first", "[base][perf]") {
   CHECK(FindCounter("frame_time_us") == CounterID::kFrameTimeUs);
   CHECK(FindCounter("fps") == CounterID::kFps);
