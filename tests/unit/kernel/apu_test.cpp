@@ -428,8 +428,12 @@ REX_TEST_CASE("APU paces each render client without holding up the others", "[ke
   const rex::u32 second = dispatcher->AllocateThunk(&SecondClientCallback, 0);
   rex::kernel::APU apu(fixture.GetRuntime(), audio);
   REQUIRE(apu.Setup());
+  // Register both while the worker is parked, so neither client is called before the other
+  // exists, however slowly this test thread runs.
+  apu.SetPaused(true);
   REQUIRE(apu.RegisterClient(first, 0));
   REQUIRE(apu.RegisterClient(second, 0));
+  apu.SetPaused(false);
   const size_t full = audio->GetSettings().max_queued_frames.Get();
   REQUIRE(WaitFor([&] {
     std::lock_guard lock(g_call_mutex);
