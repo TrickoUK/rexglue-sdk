@@ -28,6 +28,7 @@
 #include <rex/xam/content_manager.h>
 #include <rex/xam/app_manager.h>
 #include <rex/platform/lock_order.h>
+#include <rex/kernel/title_audio.h>
 
 #include "xam/app/xmp_player.h"
 
@@ -173,10 +174,29 @@ class XMPApp : public rex::xam::XAMApplet {
    */
   kernel::X_HRESULT XMPPrevious();
 
+  /**
+   * XMPCaptureOutput: hands the music to a title callback. The audio worker calls
+   * `callback(buffer, context, title_renders)` once per 256 sample frame while music plays, right
+   * before the title's render callback (ITitleAudio::SetFrameHook), with `buffer` the guest address
+   * of 512 big-endian floats (interleaved stereo at 48 kHz, before the title's XMP volume). The
+   * title may submit `buffer` itself to an XAudio voice, so it is only written between the title's
+   * mixes. When `title_render` is set and the title controls playback, the title plays the frames
+   * and the XMP stream is silent. Rule from xenia-edge (AudioMediaPlayer::SetCaptureCallback and
+   * Pump, run on its audio worker). A zero callback ends the capture; a change waits for a
+   * callback in progress, unless the callback itself makes it. REX_XMP_CAPTURE=0 refuses the call
+   * (X_E_FAIL), as before the capture was supported.
+   *
+   * @return X_E_SUCCESS, or X_E_FAIL when refused or no buffer could be allocated.
+   */
+  kernel::X_HRESULT XMPCaptureOutput(u32 callback, u32 context, bool title_render);
+
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
-  /** Stops playback for good as the title stops; the worker ends on its own (joined at destruction). */
-  void StopTitleAudio() { player_->RequestStop(); }
+  /** Stops playback for good as the title stops; the workers end on their own. */
+  void StopTitleAudio();
+
+  /** For tests: where the frame hook goes instead of the title's audio worker. */
+  void UseTitleAudio(kernel::ITitleAudio* audio) { title_audio_ = audio; }
 
   /** The player, for tests. */
   XMPPlayer& GetPlayer() { return *player_; }
@@ -190,6 +210,19 @@ class XMPApp : public rex::xam::XAMApplet {
   static const u32 kMsgPlaybackControllerChanged = 0x0A000003;
 
   void BroadcastNotification(u32 id, u32 data);
+  /** Tells the player and the capture worker whether the title renders the captured music. */
+  void UpdateCaptureRouting();
+  /** Ends the capture; with `remove_hook`, also removes the frame hook (waiting for a call). */
+  void StopCapture(bool remove_hook);
+  /** The frame hook that hands the queued music frames to the title's callback. */
+  kernel::AudioFrameHook MakeCaptureHook();
+
+  struct Capture;
+  /** The capture state, shared with the frame hook and the player's capture hook. */
+  std::shared_ptr<Capture> capture_;
+  /** Where the frame hook is installed, null until the first capture. */
+  kernel::ITitleAudio* hook_owner_ = nullptr;
+  kernel::ITitleAudio* title_audio_ = nullptr;
 
   std::atomic<PlaybackController> controller_{PlaybackController::kTitle};
   std::atomic<bool> controller_locked_{false};

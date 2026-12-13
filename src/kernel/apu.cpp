@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <format>
 #include <optional>
+#include <span>
 #include <thread>
 
 #include <rex/platform/perf.h>
@@ -106,6 +107,73 @@ Result<void> APU::Setup() {
   return Ok();
 }
 
+namespace {
+
+/** Calls guest functions on the audio worker's thread for the frame hook. */
+class WorkerCaller final : public IGuestCaller {
+ public:
+  explicit WorkerCaller(TitleRuntime& runtime) : runtime_(runtime) {}
+
+  u64 Call(u32 address, std::span<const u64> args) override {
+    std::array<u64, 8> values{};
+    REX_ASSERT(args.size() <= values.size());
+    const size_t count = std::min(args.size(), values.size());
+    std::copy_n(args.begin(), count, values.begin());
+    return StateOf(runtime_).GetFunctionDispatcher()->Execute(
+        KernelThread::GetCallingThread()->GetThreadState(), address, values.data(), count);
+  }
+
+ private:
+  TitleRuntime& runtime_;
+};
+
+}  // namespace
+
+void APU::SetFrameHook(AudioFrameHook hook) {
+  std::shared_ptr<AudioFrameHook> next =
+      hook ? std::make_shared<AudioFrameHook>(std::move(hook)) : nullptr;
+  std::shared_ptr<AudioFrameHook> previous;
+  std::unique_lock lock(hook_mutex_);
+  previous = std::move(frame_hook_);
+  frame_hook_ = std::move(next);
+  // The owner of the old hook may free what it uses once this returns.
+  if (hook_in_call_ && hook_thread_ != std::this_thread::get_id()) {
+    if (!hook_idle_.wait_for(lock, std::chrono::seconds(2), [this] { return !hook_in_call_; })) {
+      REXAPU_WARN("Audio worker: the frame hook in progress did not return in 2 s");
+    }
+  }
+  lock.unlock();
+  previous.reset();  // Outside the lock: the hook's captures may take their own locks.
+}
+
+void APU::RunFrameHook(u32 index) {
+  std::shared_ptr<AudioFrameHook> hook;
+  {
+    std::lock_guard lock(hook_mutex_);
+    if (!frame_hook_) {
+      return;
+    }
+    hook = frame_hook_;
+    hook_in_call_ = true;
+    hook_thread_ = std::this_thread::get_id();
+  }
+  // Also runs when a thread stop is thrown through the hook.
+  struct HookEnd {
+    APU& apu;
+    ~HookEnd() {
+      {
+        std::lock_guard lock(apu.hook_mutex_);
+        apu.hook_in_call_ = false;
+        apu.hook_thread_ = {};
+      }
+      apu.hook_idle_.notify_all();
+    }
+  } hook_end{*this};
+  REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->frame_hook");
+  WorkerCaller caller(runtime_);
+  (*hook)(caller, index);
+}
+
 bool APU::CallClient(u32 index, u32 closes) {
   u32 client_callback;
   u32 client_callback_arg;
@@ -138,6 +206,7 @@ bool APU::CallClient(u32 index, u32 closes) {
     }
   } call_end{*this, index};
   if (client_callback) {
+    RunFrameHook(index);
     REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
     u64 args[] = {client_callback_arg};
     const auto start = std::chrono::steady_clock::now();

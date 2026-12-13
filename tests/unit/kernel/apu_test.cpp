@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -679,4 +680,75 @@ REX_TEST_CASE("APU gives a client registered into a just closed slot every credi
   const int full = static_cast<int>(audio->GetSettings().max_queued_frames.Get());
   CHECK(WaitFor([&] { return g_counted_calls.load() >= full; }));
   apu.Shutdown();
+}
+
+namespace {
+
+std::string g_hook_order;
+std::thread::id g_hook_thread;
+std::thread::id g_render_thread;
+std::atomic<int> g_hook_guest_calls{0};
+
+void HookOrderRender(PPCContext&, rex::u8*) {
+  std::lock_guard lock(g_call_mutex);
+  g_render_thread = std::this_thread::get_id();
+  g_hook_order += 'r';
+}
+
+void HookGuestFunction(PPCContext& ctx, rex::u8*) {
+  // The hook's arguments arrive in r3 and r4.
+  if (ctx.r3.u32 == 7 && ctx.r4.u32 == 9) {
+    g_hook_guest_calls.fetch_add(1);
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("APU runs the frame hook on the worker right before each render callback",
+              "[kernel][apu]") {
+  {
+    std::lock_guard lock(g_call_mutex);
+    g_hook_order.clear();
+  }
+  g_hook_guest_calls.store(0);
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  auto* dispatcher = StateOf(fixture.GetRuntime()).GetFunctionDispatcher();
+  const rex::u32 render = dispatcher->AllocateThunk(&HookOrderRender, 0);
+  const rex::u32 guest = dispatcher->AllocateThunk(&HookGuestFunction, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  std::atomic<rex::u32> hook_client{99};
+  apu.SetFrameHook([&](rex::kernel::IGuestCaller& caller, rex::u32 client) {
+    {
+      std::lock_guard lock(g_call_mutex);
+      g_hook_thread = std::this_thread::get_id();
+      g_hook_order += 'h';
+    }
+    hook_client.store(client);
+    const rex::u64 args[] = {7, 9};
+    caller.Call(guest, args);
+  });
+  auto client = apu.RegisterClient(render, 0);
+  REQUIRE(client);
+  const rex::u32 full = audio->GetSettings().max_queued_frames.Get();
+  REQUIRE(WaitFor([&] {
+    std::lock_guard lock(g_call_mutex);
+    return g_hook_order.size() >= full * 2;
+  }));
+  {
+    std::lock_guard lock(g_call_mutex);
+    // Every render call has the hook right before it, on the same thread.
+    for (size_t i = 0; i + 1 < g_hook_order.size(); i += 2) {
+      REQUIRE(g_hook_order.substr(i, 2) == "hr");
+    }
+    CHECK(g_hook_thread == g_render_thread);
+  }
+  CHECK(hook_client.load() == *client);
+  CHECK(g_hook_guest_calls.load() >= static_cast<int>(full) - 1);
+  // A removed hook runs no more.
+  apu.SetFrameHook(nullptr);
+  apu.Shutdown();
+  std::lock_guard lock(g_call_mutex);
+  CHECK(g_hook_order.find("hh") == std::string::npos);
 }

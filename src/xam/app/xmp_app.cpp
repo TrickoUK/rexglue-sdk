@@ -12,7 +12,14 @@
 #include "xam/app/xam_apps.h"
 
 #include <algorithm>
+#include <array>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <format>
 
 #include <rex/filesystem/file.h>
@@ -21,6 +28,8 @@
 #include "xam/categories.h"
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/thread_registry.h>
+#include <rex/kernel/title_audio.h>
+#include <rex/module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/platform/thread.h>
 #include <rex/xam/title_lifecycle.h>
@@ -123,13 +132,72 @@ XMPPlayer::Config XMPApp::MakeDefaultConfig(const XAMKernelInterfaces& title) {
 
 XMPApp::XMPApp(const XAMKernelInterfaces& title) : XMPApp(title, MakeDefaultConfig(title)) {}
 
+/** What the capture hook, the player's capture hook and the title's calls share. */
+struct XMPApp::Capture {
+  /** Frames held before the title gets the first one, against jitter between the two threads. */
+  static constexpr size_t kPrebuffer = 2;
+  /**
+   * Frames held at most; above that the oldest is dropped. 32 frames (171 ms) take the burst the
+   * player sends when a song starts (its stream's queue, 8 frames by default) and a stall of the
+   * title's audio of about 120 ms; 8 frames dropped music at every song start.
+   */
+  static constexpr size_t kMaxQueued = 32;
+  /** A render client not called for this long no longer paces the capture. */
+  static constexpr auto kPaceTimeout = std::chrono::milliseconds(100);
+  using Frame = std::array<f32, XMPPlayer::kCaptureFrameSamples>;
+
+  std::mutex mutex;
+  std::condition_variable idle; /**< A callback returned. */
+  std::deque<Frame> frames;
+  u32 callback = 0;
+  u32 context = 0;
+  bool title_render = false;  /**< As the title asked. */
+  bool title_renders = false; /**< In effect: asked, and the title controls playback. */
+  u32 buffer = 0;             /**< Guest buffer the callback gets. */
+  bool quit = false;
+  bool primed = false;
+  bool in_call = false;
+  std::thread::id call_thread;
+  /** The render client whose calls pace the capture: one frame before each of its calls. */
+  std::optional<u32> pace_client;
+  std::chrono::steady_clock::time_point pace_seen;
+  u64 calls = 0;
+  u64 dropped = 0;
+  u64 underruns = 0;
+};
+
+namespace {
+
+/** REX_XMP_CAPTURE=0 refuses XMPCaptureOutput, as before the capture was supported. */
+bool CaptureEnabled() {
+  const char* value = std::getenv("REX_XMP_CAPTURE");
+  return !(value && value[0] == '0');
+}
+
+}  // namespace
+
 XMPApp::XMPApp(const XAMKernelInterfaces& title, XMPPlayer::Config config)
-    : rex::xam::XAMApplet(title, 0xFA) {
+    : rex::xam::XAMApplet(title, 0xFA), capture_(std::make_shared<Capture>()) {
   if (!config.decode) {
     REXXAM_INFO("XMP: title playlist music is off (xmp.music=false)");
   }
   config.on_state_changed = [this](XMPPlayer::State state) {
     BroadcastNotification(kMsgStateChanged, static_cast<u32>(state));
+  };
+  config.capture = [capture = capture_](std::span<const f32, XMPPlayer::kCaptureFrameSamples> in) {
+    std::lock_guard lock(capture->mutex);
+    if (capture->quit || !capture->callback) {
+      return;
+    }
+    if (capture->frames.size() >= Capture::kMaxQueued) {
+      // Nothing takes the frames as fast as they come (no render client, or it fell behind).
+      if (capture->dropped++ == 0) {
+        REXXAM_WARN("XMP: captured music frames are dropped: the title's audio does not take them");
+      }
+      REXXAM_DEBUG("XMP: capture queue full, frame dropped ({} so far)", capture->dropped);
+      capture->frames.pop_front();
+    }
+    std::ranges::copy(in, capture->frames.emplace_back().begin());
   };
   player_ = std::make_unique<XMPPlayer>(std::move(config));
 }
@@ -137,6 +205,159 @@ XMPApp::XMPApp(const XAMKernelInterfaces& title, XMPPlayer::Config config)
 XMPApp::~XMPApp() {
   // Stops the worker before the title's state goes away.
   player_.reset();
+  StopCapture(true);
+  std::lock_guard lock(capture_->mutex);
+  if (capture_->calls || capture_->dropped) {
+    REXXAM_INFO("XMP: {} music frames went to the title's capture callback, {} dropped, {} "
+                "underruns",
+                capture_->calls, capture_->dropped, capture_->underruns);
+  }
+  if (capture_->buffer && !hook_owner_ && !capture_->in_call) {
+    title_.heap.SystemHeapFree(capture_->buffer);
+    capture_->buffer = 0;
+  }
+}
+
+void XMPApp::StopTitleAudio() {
+  player_->RequestStop();
+  StopCapture(false);
+}
+
+void XMPApp::StopCapture(bool remove_hook) {
+  {
+    std::lock_guard lock(capture_->mutex);
+    capture_->quit = true;
+    capture_->frames.clear();
+  }
+  if (remove_hook && hook_owner_) {
+    // Waits for a call in progress, so the buffer can be freed after.
+    hook_owner_->SetFrameHook(nullptr);
+    hook_owner_ = nullptr;
+  }
+}
+
+void XMPApp::UpdateCaptureRouting() {
+  bool capture;
+  bool title_renders;
+  {
+    std::lock_guard lock(capture_->mutex);
+    capture = capture_->callback != 0 && !capture_->quit;
+    title_renders =
+        capture && capture_->title_render && controller_.load() == PlaybackController::kTitle;
+    capture_->title_renders = title_renders;
+  }
+  player_->SetCapture(capture, title_renders);
+}
+
+kernel::AudioFrameHook XMPApp::MakeCaptureHook() {
+  return [capture = capture_, membase = membase_](kernel::IGuestCaller& caller, u32 client) {
+    Capture::Frame frame;
+    u32 target;
+    u64 args[3];
+    {
+      std::lock_guard lock(capture->mutex);
+      if (capture->quit || !capture->callback) {
+        return;
+      }
+      // One frame before each call of one render client: the title's mix takes one buffer per
+      // audio frame (a title with two clients would otherwise get two frames per mix).
+      const auto now = std::chrono::steady_clock::now();
+      if (capture->pace_client != client) {
+        if (capture->pace_client && now - capture->pace_seen < Capture::kPaceTimeout) {
+          return;
+        }
+        capture->pace_client = client;
+      }
+      capture->pace_seen = now;
+      if (!capture->primed) {
+        if (capture->frames.size() < Capture::kPrebuffer) {
+          return;
+        }
+        capture->primed = true;
+      }
+      if (capture->frames.empty()) {
+        capture->primed = false;
+        ++capture->underruns;
+        REXXAM_DEBUG("XMP: capture queue empty at a render call ({} so far)", capture->underruns);
+        return;
+      }
+      frame = capture->frames.front();
+      capture->frames.pop_front();
+      target = capture->callback;
+      args[0] = capture->buffer;
+      args[1] = capture->context;
+      args[2] = capture->title_renders ? 1 : 0;
+      capture->in_call = true;
+      capture->call_thread = std::this_thread::get_id();
+    }
+    // Also runs when a thread stop is thrown through the callback.
+    struct CallEnd {
+      Capture& capture;
+      ~CallEnd() {
+        {
+          std::lock_guard lock(capture.mutex);
+          capture.in_call = false;
+          capture.call_thread = {};
+          ++capture.calls;
+        }
+        capture.idle.notify_all();
+      }
+    } call_end{*capture};
+    // The title may hand this buffer straight to an XAudio voice, which reads it during its
+    // next mix: that mix runs in the render callback that follows, before the next frame.
+    auto* out = membase.TranslateVirtual<be_f32*>(static_cast<u32>(args[0]));
+    for (size_t i = 0; i < frame.size(); ++i) {
+      out[i] = frame[i];
+    }
+    caller.Call(target, args);
+  };
+}
+
+kernel::X_HRESULT XMPApp::XMPCaptureOutput(u32 callback, u32 context, bool title_render) {
+  REXXAM_DEBUG("XMPCaptureOutput({:08X}, {:08X}, {})", callback, context, title_render);
+  if (!CaptureEnabled()) {
+    REXXAM_WARN("XMPCaptureOutput refused (REX_XMP_CAPTURE=0): the title's music is not heard");
+    return kernel::X_E_FAIL;
+  }
+  {
+    std::unique_lock lock(capture_->mutex);
+    if (capture_->quit) {
+      return kernel::X_E_FAIL;
+    }
+    if (callback && !capture_->buffer) {
+      capture_->buffer =
+          title_.heap.SystemHeapAlloc(XMPPlayer::kCaptureFrameSamples * sizeof(f32));
+      if (!capture_->buffer) {
+        REXXAM_WARN("XMPCaptureOutput: no guest memory for the capture buffer");
+        return kernel::X_E_FAIL;
+      }
+    }
+    if (capture_->callback != callback || capture_->context != context) {
+      capture_->frames.clear();
+      capture_->primed = false;
+    }
+    capture_->callback = callback;
+    capture_->context = context;
+    capture_->title_render = title_render;
+    // The title may free the old context once this returns; a callback that replaces itself
+    // cannot wait for its own return.
+    if (capture_->in_call && capture_->call_thread != std::this_thread::get_id()) {
+      if (!capture_->idle.wait_for(lock, std::chrono::seconds(2),
+                                   [&] { return !capture_->in_call; })) {
+        REXXAM_WARN("XMPCaptureOutput: the capture callback in progress did not return in 2 s");
+      }
+    }
+  }
+  if (callback && !hook_owner_) {
+    hook_owner_ = title_audio_ ? title_audio_ : REX_INTERFACE(kernel::ITitleAudio);
+    if (hook_owner_) {
+      hook_owner_->SetFrameHook(MakeCaptureHook());
+    } else {
+      REXXAM_WARN("XMPCaptureOutput: no title audio, the captured music is not heard");
+    }
+  }
+  UpdateCaptureRouting();
+  return kernel::X_E_SUCCESS;
 }
 
 void XMPApp::BroadcastNotification(u32 id, u32 data) {
@@ -460,6 +681,7 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       controller_ =
           requested == PlaybackController::kRestore ? PlaybackController::kTitle : requested;
       controller_locked_ = args->locked != 0;
+      UpdateCaptureRouting();
       BroadcastNotification(kMsgPlaybackControllerChanged,
                             controller_ == PlaybackController::kTitle ? 1 : 0);
       return kernel::X_E_SUCCESS;
@@ -524,9 +746,15 @@ kernel::X_HRESULT XMPApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       return kernel::X_E_SUCCESS;
     }
     case 0x0007003D: {
-      REXXAM_DEBUG("XMPCaptureOutput(...)");
-      REX_ASSERT_ALWAYS("XMP output unimplemented");
-      return kernel::X_E_FAIL;
+      REX_ASSERT(!buffer_length || buffer_length == 16);
+      struct {
+        be_u32 xmp_client;
+        be_u32 callback;
+        be_u32 context;
+        be_u32 title_render;
+      }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
+      REX_STATIC_ASSERT_SIZE(decltype(*args), 16);
+      return XMPCaptureOutput(args->callback, args->context, args->title_render != 0);
     }
     default:
       break;

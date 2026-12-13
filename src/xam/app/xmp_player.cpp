@@ -274,6 +274,17 @@ u32 XMPPlayer::GetPlaybackFlags() const {
   return playback_flags_;
 }
 
+void XMPPlayer::SetCapture(bool capture, bool title_renders) {
+  std::lock_guard lock(mutex_);
+  capture_ = capture;
+  capture_title_renders_ = capture && title_renders;
+}
+
+bool XMPPlayer::IsCapturing() const {
+  std::lock_guard lock(mutex_);
+  return capture_;
+}
+
 XMPPlayer::State XMPPlayer::GetState() const {
   std::lock_guard lock(mutex_);
   return state_;
@@ -419,21 +430,26 @@ void XMPPlayer::WorkerMain() {
   f64 song_peak = 0.0;
   f64 song_square_sum = 0.0;
   std::string song_label;
+  bool song_captured = false;  // The title captured the last frame.
   auto log_song_level = [&](std::string_view what) {
     const f64 seconds = static_cast<f64>(song_frames) * kFrameSamples / apu::kAudioSampleRate;
     const f64 samples = static_cast<f64>(song_frames) * kFrameSamples * 2;
     const f64 rms = samples > 0 ? std::sqrt(song_square_sum / samples) : 0.0;
-    REXXAM_INFO("XMP: {} {}: {:.1f} s queued, peak {:.1f} dBFS, rms {:.1f} dBFS", what, song_label,
-                seconds, ToDecibels(song_peak), ToDecibels(rms));
+    REXXAM_INFO("XMP: {} {}: {:.1f} s queued, peak {:.1f} dBFS, rms {:.1f} dBFS{}", what,
+                song_label, seconds, ToDecibels(song_peak), ToDecibels(rms),
+                song_captured ? " (captured by the title)" : "");
   };
 
   std::array<f32, apu::kAudioFrameSamples> frame{};
+  std::array<f32, kCaptureFrameSamples> captured{};
 
   for (;;) {
     std::shared_ptr<XMPSong> to_load;
     size_t load_index = 0;
     size_t load_count = 0;
     f32 title_volume = 1.0f;
+    bool capture = false;
+    bool title_renders = false;
     {
       std::unique_lock lock(mutex_);
       if (state_ != State::kPlaying && output_open) {
@@ -474,6 +490,8 @@ void XMPPlayer::WorkerMain() {
         song_square_sum = 0.0;
       }
       title_volume = volume_;
+      capture = capture_ && config_.capture;
+      title_renders = capture && capture_title_renders_;
     }
 
     if (to_load) {
@@ -596,7 +614,10 @@ void XMPPlayer::WorkerMain() {
     }
 
     const f32 user_gain = config_.user_gain ? config_.user_gain() : 1.0f;
-    const f32 target_gain = std::clamp(title_volume, 0.0f, 1.0f) * std::max(user_gain, 0.0f);
+    const f32 user_level = std::max(user_gain, 0.0f);
+    // A title that renders the captured music mixes it at its own level: the stream is silent.
+    const f32 target_gain =
+        title_renders ? 0.0f : std::clamp(title_volume, 0.0f, 1.0f) * user_level;
     if (!gain_set) {
       applied_gain = target_gain;
       gain_set = true;
@@ -612,14 +633,36 @@ void XMPPlayer::WorkerMain() {
           applied_gain + (target_gain - applied_gain) * static_cast<f32>(i + 1) / kFrameSamples;
       left[i] = in[i * 2] * gain;
       right[i] = in[i * 2 + 1] * gain;
-      const f64 l = left[i];
-      const f64 r = right[i];
+    }
+    if (capture) {
+      // The captured music has the user's level but not the title's volume (xenia-edge: titles
+      // that capture set the XMP volume to 0 and play the frames through their own mixer).
+      captured.fill(0.0f);
+      for (size_t i = 0; i < count; ++i) {
+        captured[i * 2] = in[i * 2] * user_level;
+        captured[i * 2 + 1] = in[i * 2 + 1] * user_level;
+      }
+    }
+    // The level log measures what is heard: the captured music when the title renders it.
+    for (size_t i = 0; i < count; ++i) {
+      const f64 l = title_renders ? captured[i * 2] : left[i];
+      const f64 r = title_renders ? captured[i * 2 + 1] : right[i];
       song_peak = std::max({song_peak, std::abs(l), std::abs(r)});
       song_square_sum += l * l + r * r;
     }
     applied_gain = target_gain;
     ready_pos += count * 2;
     ++song_frames;
+    if (capture) {
+      config_.capture(captured);
+      std::lock_guard lock(mutex_);
+      ++stats_.frames_captured;
+    }
+    if (capture != song_captured && song_frames > 1) {
+      REXXAM_INFO("XMP: {} {} the title", song_label,
+                  capture ? "is now captured by" : "is no longer captured by");
+    }
+    song_captured = capture;
 
     if (output_open) {
       {

@@ -31,7 +31,7 @@ bool IsPerTitle(const rex::InterfaceType& type) {
   static const rex::InterfaceType kPerTitle[] = {
       rex::kernel::IObjectTable::kInterface, rex::kernel::IThreadRegistry::kInterface,
       rex::kernel::IModuleRegistry::kInterface, rex::kernel::INotificationBroadcaster::kInterface,
-      rex::kernel::IOverlappedDispatcher::kInterface};
+      rex::kernel::IOverlappedDispatcher::kInterface, rex::kernel::ITitleAudio::kInterface};
   for (const rex::InterfaceType& per_title : kPerTitle) {
     if (per_title.version == type.version && std::string_view(per_title.name) == type.name) {
       return true;

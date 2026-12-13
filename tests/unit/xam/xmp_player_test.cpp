@@ -25,6 +25,7 @@
 #include <map>
 #include <mutex>
 #include <numbers>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -389,6 +390,10 @@ struct TonePlayer {
     config.make_output = [this] { return std::make_unique<RecordingOutput>(output); };
     config.user_gain = [this] { return user_gain.load(); };
     config.on_state_changed = [this](XMPPlayer::State s) { notes.Add(s); };
+    config.capture = [this](std::span<const f32, XMPPlayer::kCaptureFrameSamples> frame) {
+      std::lock_guard lock(capture_mutex);
+      captured.emplace_back(frame.begin(), frame.end());
+    };
     player = std::make_unique<XMPPlayer>(std::move(config));
   }
 
@@ -396,6 +401,14 @@ struct TonePlayer {
     std::lock_guard lock(output->mutex);
     return output->frames;
   }
+
+  std::vector<std::vector<f32>> Captured() {
+    std::lock_guard lock(capture_mutex);
+    return captured;
+  }
+
+  std::mutex capture_mutex;
+  std::vector<std::vector<f32>> captured;  // Frames handed to the capture hook.
 };
 
 bool WaitUntil(const std::function<bool()>& done,
@@ -685,6 +698,90 @@ REX_TEST_CASE("xmp: the title and user volumes scale the music", "[xam][xmp]") {
     }
   }
   CHECK(peak == Catch::Approx(0.5 * 0.25).epsilon(0.02));
+}
+
+namespace {
+
+/** The largest front channel sample of the stream frames. */
+f32 FrontPeak(const std::vector<std::vector<f32>>& frames) {
+  f32 peak = 0.0f;
+  for (const auto& frame : frames) {
+    for (u32 i = 0; i < kFrame * 2; ++i) {
+      peak = std::max(peak, std::abs(frame[i]));
+    }
+  }
+  return peak;
+}
+
+/** The captured frames joined into one interleaved stereo signal. */
+std::vector<f32> JoinCaptured(const std::vector<std::vector<f32>>& frames) {
+  std::vector<f32> joined;
+  for (const auto& frame : frames) {
+    REQUIRE(frame.size() == XMPPlayer::kCaptureFrameSamples);
+    joined.insert(joined.end(), frame.begin(), frame.end());
+  }
+  return joined;
+}
+
+}  // namespace
+
+REX_TEST_CASE("xmp: a captured song the title renders goes to it before its volume, the stream "
+              "is silent",
+              "[xam][xmp]") {
+  TonePlayer p;
+  p.files["a"] = "tone 1000 9600 48000";  // 0.2 s.
+  p.player->AddPlaylist(MakePlaylist(5, {u"a"}));
+  p.player->SetBehavior(XMPPlayer::PlaybackMode::kInOrder, XMPPlayer::RepeatMode::kNoRepeat, 0);
+  // As a title that captures the music: XMP volume 0, the title renders the frames.
+  p.player->SetVolume(0.0f);
+  p.user_gain = 0.5f;
+  p.player->SetCapture(true, true);
+  CHECK(p.player->IsCapturing());
+  REQUIRE(p.player->Play(5, 0));
+  REQUIRE(p.notes.WaitFor(XMPPlayer::State::kIdle));
+
+  const auto frames = p.Frames();
+  const auto captured = p.Captured();
+  CHECK(frames.size() >= 37);
+  CHECK(captured.size() == frames.size());
+  CHECK(p.player->GetStats().frames_captured == captured.size());
+  // The stream still runs (it paces the frames) but plays nothing.
+  CHECK(FrontPeak(frames) == 0.0f);
+  // The title gets the tone, interleaved, with the user's level and not the XMP volume of 0.
+  const auto joined = JoinCaptured(captured);
+  CHECK(Peak(joined, 0, 100) == Catch::Approx(0.5 * 0.5).epsilon(0.02));
+  CHECK(Peak(joined, 1, 100) == Catch::Approx(0.5 * 0.5).epsilon(0.02));
+  CHECK(MeasureFrequency(joined, 0, 48000, 100) == Catch::Approx(1000.0).epsilon(0.005));
+  CHECK(MeasureFrequency(joined, 1, 48000, 100) == Catch::Approx(1000.0).epsilon(0.005));
+}
+
+REX_TEST_CASE("xmp: a captured song the title does not render also plays on the stream",
+              "[xam][xmp]") {
+  TonePlayer p;
+  p.files["a"] = "tone 1000 9600 48000";
+  p.player->AddPlaylist(MakePlaylist(5, {u"a"}));
+  p.player->SetBehavior(XMPPlayer::PlaybackMode::kInOrder, XMPPlayer::RepeatMode::kNoRepeat, 0);
+  p.player->SetVolume(0.5f);
+  p.player->SetCapture(true, false);
+  REQUIRE(p.player->Play(5, 0));
+  REQUIRE(p.notes.WaitFor(XMPPlayer::State::kIdle));
+  CHECK(FrontPeak(p.Frames()) == Catch::Approx(0.5 * 0.5).epsilon(0.02));
+  CHECK(Peak(JoinCaptured(p.Captured()), 0, 100) == Catch::Approx(0.5).epsilon(0.02));
+}
+
+REX_TEST_CASE("xmp: without a capture, nothing goes to the capture hook", "[xam][xmp]") {
+  TonePlayer p;
+  p.files["a"] = "tone 1000 4800 48000";
+  p.player->AddPlaylist(MakePlaylist(5, {u"a"}));
+  p.player->SetBehavior(XMPPlayer::PlaybackMode::kInOrder, XMPPlayer::RepeatMode::kNoRepeat, 0);
+  p.player->SetVolume(1.0f);
+  p.player->SetCapture(true, true);
+  p.player->SetCapture(false, true);  // Ended again before playing.
+  CHECK_FALSE(p.player->IsCapturing());
+  REQUIRE(p.player->Play(5, 0));
+  REQUIRE(p.notes.WaitFor(XMPPlayer::State::kIdle));
+  CHECK(p.Captured().empty());
+  CHECK(FrontPeak(p.Frames()) == Catch::Approx(0.5).epsilon(0.02));
 }
 
 REX_TEST_CASE("xmp: pause closes the stream and continue goes on with the same song",

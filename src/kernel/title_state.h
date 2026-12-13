@@ -47,6 +47,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/title_exit.h>
+#include <rex/kernel/title_audio.h>
 #include <rex/kernel/title_debug_output.h>
 #include <rex/kernel/types/content.h>
 #include <rex/title.h>
@@ -114,7 +115,7 @@ namespace kernel {
 class TitleState : public ITitleExit,
                    public ITitleDebugOutput,
                    public ITitleWorkspace,
-                   public rex::NonCopyable {
+                   public ITitleAudio {  // ITitleAudio makes it NonCopyable
  public:
   /**
    * Creates an unloaded state for a title image.
@@ -229,6 +230,9 @@ class TitleState : public ITitleExit,
 
   /** Returns the APU the XAudio and XMA exports reach, null before Launch. */
   kernel::APU* GetAPU() const { return apu_.get(); }
+
+  /** ITitleAudio: forwards to the APU; with no APU the hook is dropped. */
+  void SetFrameHook(AudioFrameHook hook) override;
 
   /** Parks or resumes the audio worker and the XMA decoder. */
   void SetAudioPaused(bool paused);

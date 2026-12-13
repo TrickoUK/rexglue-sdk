@@ -18,6 +18,7 @@
 #include <rex/kernel/object/notification_broadcaster.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/thread_registry.h>
+#include <rex/kernel/title_audio.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/module.h>
@@ -75,7 +76,8 @@ class KernelModule final : public IModule, public IKernelControl {
  public:
   REX_MODULE_SERVES(::rex::kernel::IKernelControl, ::rex::kernel::IObjectTable,
                     ::rex::kernel::IThreadRegistry, ::rex::kernel::IModuleRegistry,
-                    ::rex::kernel::INotificationBroadcaster, ::rex::kernel::IOverlappedDispatcher)
+                    ::rex::kernel::INotificationBroadcaster, ::rex::kernel::IOverlappedDispatcher,
+                    ::rex::kernel::ITitleAudio)
 
   std::string_view GetName() const override;
   std::span<const InterfaceType> GetRequiredInterfaces() const override;

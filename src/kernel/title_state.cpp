@@ -158,7 +158,16 @@ IInterface* TitleState::FindServedInterface(std::string_view name, u32 version) 
   if (is(IOverlappedDispatcher::kInterface)) {
     return static_cast<IOverlappedDispatcher*>(state->dispatcher_.get());
   }
+  if (is(ITitleAudio::kInterface)) {
+    return static_cast<ITitleAudio*>(state);
+  }
   return nullptr;
+}
+
+void TitleState::SetFrameHook(AudioFrameHook hook) {
+  if (apu_) {
+    apu_->SetFrameHook(std::move(hook));
+  }
 }
 
 void TitleState::BeginServing() {

@@ -115,6 +115,9 @@ class XMPPlayer {
     kNoRepeat = 1, /**< XMP_REPEATMODE_NOREPEAT: stop. */
   };
 
+  /** Samples in a captured frame: 256 stereo sample pairs, interleaved. */
+  static constexpr u32 kCaptureFrameSamples = apu::kAudioChannelSamples * 2;
+
   /** Reads a whole file of the guest file system. */
   using SongLoader = std::function<Result<std::vector<u8>>(std::string_view guest_path)>;
   /** Opens a decoder on a loaded file. */
@@ -133,6 +136,12 @@ class XMPPlayer {
     std::function<f32()> user_gain;
     /** Called after each change of the state, outside the player's lock. */
     std::function<void(State)> on_state_changed;
+    /**
+     * Receives every music frame while the title captures the output (SetCapture): 256 samples of
+     * interleaved stereo at 48 kHz, with the user's level but not the title's volume. Called on the
+     * worker thread, it must not block.
+     */
+    std::function<void(std::span<const f32, kCaptureFrameSamples>)> capture;
   };
 
   static constexpr f32 kDefaultVolume = 0.251189f;
@@ -177,6 +186,14 @@ class XMPPlayer {
   [[nodiscard]] RepeatMode GetRepeatMode() const;
   [[nodiscard]] u32 GetPlaybackFlags() const;
 
+  /**
+   * Hands the music to the title (XMPCaptureOutput): while on, every frame also goes to
+   * Config::capture. When the title renders it, the music stream plays silence in its place (it
+   * still runs, so the frames keep their pace); otherwise the stream plays it as usual.
+   */
+  void SetCapture(bool capture, bool title_renders);
+  [[nodiscard]] bool IsCapturing() const;
+
   [[nodiscard]] State GetState() const;
   /** The current song, empty when no playlist with songs is active. */
   [[nodiscard]] std::shared_ptr<const XMPSong> GetCurrentSong() const;
@@ -190,6 +207,7 @@ class XMPPlayer {
     u64 songs_finished = 0; /**< Songs decoded to their end. */
     u64 songs_failed = 0;   /**< Songs that did not load or decode. */
     u64 frames_submitted = 0;
+    u64 frames_captured = 0; /**< Frames handed to Config::capture. */
   };
   [[nodiscard]] Stats GetStats() const;
 
@@ -230,6 +248,8 @@ class XMPPlayer {
   u32 failures_in_row_ = 0;
   u32 credits_ = 0; /**< Frames the output can still take. */
   bool quit_ = false;
+  bool capture_ = false;
+  bool capture_title_renders_ = false;
   Stats stats_;
   std::minstd_rand random_{0x584D50u};
   std::thread worker_;

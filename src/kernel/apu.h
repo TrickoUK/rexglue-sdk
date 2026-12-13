@@ -26,6 +26,7 @@
 #include <rex/platform/sync.h>
 #include <rex/result.h>
 #include <rex/kernel/types/status.h>
+#include <rex/kernel/title_audio.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
@@ -127,6 +128,12 @@ class APU : public NonCopyable {
    */
   bool TakeCredit(u32 index);
 
+  /**
+   * Sets the hook the worker runs before each render client callback (ITitleAudio::SetFrameHook).
+   * Replacing or clearing it waits up to 2 s for a call in progress, unless called from the hook.
+   */
+  void SetFrameHook(AudioFrameHook hook);
+
   /** Stops the worker without freeing the clients. Used by tests. */
   void StopWorkerForTests() { StopWorker(); }
 
@@ -163,6 +170,8 @@ class APU : public NonCopyable {
   };
 
   void WorkerMain();
+  /** Runs the frame hook, if one is set, before client `index`'s callback. */
+  void RunFrameHook(u32 index);
   /** Runs client `index`'s render callback on the worker thread. */
   /** @return False when the credit was taken for a client that is gone or closing. */
   bool CallClient(u32 index, u32 closes);
@@ -173,6 +182,12 @@ class APU : public NonCopyable {
 
   TitleRuntime& runtime_;
   rex::apu::IAudioSystem* audio_;
+
+  std::mutex hook_mutex_;
+  std::condition_variable hook_idle_;
+  std::shared_ptr<AudioFrameHook> frame_hook_;
+  bool hook_in_call_ = false;
+  std::thread::id hook_thread_{};
   u32 queued_frames_;
   std::unique_ptr<XMADecoder> xma_decoder_;
   std::atomic<bool> worker_running_{false};
