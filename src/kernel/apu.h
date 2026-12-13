@@ -151,6 +151,8 @@ class APU : public NonCopyable {
   };
 
   void WorkerMain();
+  /** Runs client `index`'s render callback on the worker thread. */
+  void CallClient(u32 index);
   void RecordFrame(u32 index, const std::array<f32, rex::apu::kAudioFrameSamples>& frame);
   void LogDiagnostics();
 
@@ -162,6 +164,8 @@ class APU : public NonCopyable {
   X_HANDLE worker_thread_ = 0;
   platform::RankedMutex mutex_{rex::platform::lock_rank::kObjectState};
   std::array<Client, kMaxClients> clients_{};
+  /** Bumped at every register and unregister, so the worker drops a credit held across them. */
+  std::array<u32, kMaxClients> client_generation_{};
   std::array<std::unique_ptr<platform::Semaphore>, kMaxClients> semaphores_;
   std::unique_ptr<platform::Event> shutdown_event_;
   std::array<platform::WaitHandle*, kMaxClients + 1> wait_handles_{};

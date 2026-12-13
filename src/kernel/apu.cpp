@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <thread>
 
 #include <rex/platform/perf.h>
@@ -105,72 +106,121 @@ Result<void> APU::Setup() {
   return Ok();
 }
 
+void APU::CallClient(u32 index) {
+  u32 client_callback;
+  u32 client_callback_arg;
+  {
+    std::lock_guard lock(mutex_);
+    client_callback = clients_[index].callback;
+    client_callback_arg = clients_[index].wrapped_callback_arg;
+  }
+  if (!client_callback) {
+    return;
+  }
+  REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
+  u64 args[] = {client_callback_arg};
+  const auto start = std::chrono::steady_clock::now();
+  StateOf(runtime_).GetFunctionDispatcher()->Execute(
+      KernelThread::GetCallingThread()->GetThreadState(), client_callback, args, std::size(args));
+  if (diag_stats_) {
+    // A callback that blocks waits on the title's mixer thread; one that returns at once
+    // while the frames repeat (APU client ... repeats) hands over buffers it did not refill.
+    const u64 us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                              start)
+            .count());
+    std::lock_guard lock(mutex_);
+    ClientDiagnostics& diag = client_diag_[index];
+    ++diag.callbacks;
+    diag.callback_us += us;
+    diag.callback_max_us = std::max(diag.callback_max_us, us);
+  }
+}
+
 void APU::WorkerMain() {
+  using Clock = RenderCallbackPacer::Clock;
+  // apu.pace_render_callbacks: a client whose credit came before its next call is due holds that
+  // one credit (`held`) until then, while the worker goes on serving the other clients. Sleeping
+  // in place for one client starved the others: with two clients the second got about half its
+  // calls, and a title whose mixer advances once per call played at half speed.
+  std::array<bool, kMaxClients> held{};
+  std::array<u32, kMaxClients> held_generation{};
+  std::array<platform::WaitHandle*, kMaxClients + 1> handles{};
+  std::array<u32, kMaxClients + 1> handle_client{};
   while (worker_running_) {
-    auto result = platform::WaitAny(wait_handles_.data(), wait_handles_.size(), true,
-                                    std::chrono::milliseconds(500));
+    const bool pace = audio_ && audio_->GetSettings().pace_render_callbacks.Get();
+
+    // 1. Call every held client whose time has come (all of them when pacing is off).
+    for (u32 i = 0; i < kMaxClients && worker_running_; ++i) {
+      if (!held[i]) {
+        continue;
+      }
+      const auto now = Clock::now();
+      if (pace && pacers_[i].Due(now) > now) {
+        continue;
+      }
+      held[i] = false;
+      {
+        std::lock_guard lock(mutex_);
+        if (client_generation_[i] != held_generation[i]) {
+          continue;  // unregistered (and maybe reused) since the credit was taken
+        }
+      }
+      pacers_[i].OnCall(now);
+      CallClient(i);
+    }
+    if (!worker_running_) {
+      break;
+    }
+
+    // 2. Wait for a credit of a client that holds none, or for the shutdown event, at most
+    // until the earliest held call is due.
+    size_t count = 0;
+    std::optional<Clock::time_point> earliest;
+    for (u32 i = 0; i < kMaxClients; ++i) {
+      if (held[i]) {
+        const auto due = pacers_[i].Due(Clock::now());
+        earliest = earliest ? std::min(*earliest, due) : due;
+        continue;
+      }
+      handle_client[count] = i;
+      handles[count++] = semaphores_[i].get();
+    }
+    handle_client[count] = kMaxClients;
+    handles[count++] = shutdown_event_.get();
+    auto timeout = std::chrono::milliseconds(500);
+    if (earliest) {
+      const auto left = *earliest - Clock::now();
+      if (left < std::chrono::milliseconds(1)) {
+        // The wait counts whole milliseconds; finish a short one exactly.
+        if (left > Clock::duration::zero()) {
+          std::this_thread::sleep_until(*earliest);
+        }
+        continue;
+      }
+      timeout = std::chrono::duration_cast<std::chrono::milliseconds>(left);
+    }
+    auto result = platform::WaitAny(handles.data(), count, true, timeout);
     if (result.first == platform::WaitResult::kFailed) {
       REXAPU_WARN("Audio worker: WaitAny failed");
       continue;
     }
-
-    if (result.first == platform::WaitResult::kSuccess && result.second == kMaxClients) {
+    if (result.first != platform::WaitResult::kSuccess) {
+      continue;  // timeout: a held call may be due
+    }
+    const u32 index = handle_client[result.second];
+    if (index == kMaxClients) {
       if (paused_) {
         pause_fence_.Signal();
         platform::Wait(resume_event_.get(), false);
       }
       continue;
     }
-
-    bool pumped = false;
-    if (result.first == platform::WaitResult::kSuccess) {
-      const auto index = result.second;
-      u32 client_callback;
-      u32 client_callback_arg;
-      {
-        std::lock_guard lock(mutex_);
-        client_callback = clients_[index].callback;
-        client_callback_arg = clients_[index].wrapped_callback_arg;
-      }
-      if (client_callback) {
-        REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
-        u64 args[] = {client_callback_arg};
-        if (audio_ && audio_->GetSettings().pace_render_callbacks.Get()) {
-          // Credits come in bursts of a host device buffer; the console calls once per frame.
-          const auto due = pacers_[index].Due(RenderCallbackPacer::Clock::now());
-          if (due > RenderCallbackPacer::Clock::now()) {
-            std::this_thread::sleep_until(due);
-          }
-          pacers_[index].OnCall(RenderCallbackPacer::Clock::now());
-        }
-        const auto start = std::chrono::steady_clock::now();
-        StateOf(runtime_).GetFunctionDispatcher()->Execute(
-            KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
-            std::size(args));
-        if (diag_stats_) {
-          // A callback that blocks waits on the title's mixer thread; one that returns at once
-          // while the frames repeat (APU client ... repeats) hands over buffers it did not refill.
-          const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                              std::chrono::steady_clock::now() - start)
-                                              .count());
-          std::lock_guard lock(mutex_);
-          ClientDiagnostics& diag = client_diag_[index];
-          ++diag.callbacks;
-          diag.callback_us += us;
-          diag.callback_max_us = std::max(diag.callback_max_us, us);
-        }
-      }
-      pumped = true;
+    {
+      std::lock_guard lock(mutex_);
+      held_generation[index] = client_generation_[index];
     }
-
-    if (!worker_running_) {
-      break;
-    }
-
-    if (!pumped) {
-      REX_PROFILE_SCOPE_TEXT("apu", "Sleep");
-      platform::SleepFor(std::chrono::milliseconds(500));
-    }
+    held[index] = true;  // called in step 1, now or when its pacing allows
   }
   worker_running_ = false;
 }
@@ -240,6 +290,7 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
   const u32 ptr = StateOf(runtime_).GetAddressSpace()->SystemHeapAlloc(0x4);
   *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(ptr) = callback_arg;
   *free = {*stream, callback, callback_arg, ptr, true};
+  ++client_generation_[index];
   return index;
 }
 
@@ -252,6 +303,7 @@ void APU::UnregisterClient(u32 index) {
   audio_->CloseStream(clients_[index].stream);
   StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   clients_[index] = {};
+  ++client_generation_[index];
   if (client_diag_[index].wav) {
     client_diag_[index].wav.reset();
   }

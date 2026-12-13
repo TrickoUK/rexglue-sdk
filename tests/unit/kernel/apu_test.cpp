@@ -394,3 +394,58 @@ REX_TEST_CASE("APU calls a render client about once per frame, not in bursts", "
   }
   CHECK(total < rex::kernel::RenderCallbackPacer::kSpacing * burst.size() / 2);
 }
+
+namespace {
+
+std::vector<int> g_call_clients;
+
+void FirstClientCallback(PPCContext&, rex::u8*) {
+  std::lock_guard lock(g_call_mutex);
+  g_call_clients.push_back(0);
+}
+
+void SecondClientCallback(PPCContext&, rex::u8*) {
+  std::lock_guard lock(g_call_mutex);
+  g_call_clients.push_back(1);
+}
+
+}  // namespace
+
+REX_TEST_CASE("APU paces each render client without holding up the others", "[kernel][apu]") {
+  // Two clients get their whole queue of credits at registration. Each must still be called about
+  // once per frame, side by side: the worker used to sleep out one client's spacing in place, so
+  // the second client was called only once the first had no credit left (about half its rate
+  // in play, and a title whose mixer advances once per call played at half speed).
+  {
+    std::lock_guard lock(g_call_mutex);
+    g_call_clients.clear();
+  }
+  rex::test::KernelFixture fixture;
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  REQUIRE(audio->GetSettings().pace_render_callbacks.Set(true));
+  auto* dispatcher = StateOf(fixture.GetRuntime()).GetFunctionDispatcher();
+  const rex::u32 first = dispatcher->AllocateThunk(&FirstClientCallback, 0);
+  const rex::u32 second = dispatcher->AllocateThunk(&SecondClientCallback, 0);
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  REQUIRE(apu.RegisterClient(first, 0));
+  REQUIRE(apu.RegisterClient(second, 0));
+  const size_t full = audio->GetSettings().max_queued_frames.Get();
+  REQUIRE(WaitFor([&] {
+    std::lock_guard lock(g_call_mutex);
+    return g_call_clients.size() >= 2 * full;
+  }));
+  apu.Shutdown();
+  std::lock_guard lock(g_call_mutex);
+  // Calls of the second client made before the first client's last call: about full - 1 when
+  // they alternate, 0 when one client's burst runs out before the other is served.
+  size_t last_first = 0;
+  for (size_t i = 0; i < g_call_clients.size(); ++i) {
+    if (g_call_clients[i] == 0) {
+      last_first = i;
+    }
+  }
+  const auto interleaved = std::count(g_call_clients.begin(),
+                                      g_call_clients.begin() + static_cast<long>(last_first), 1);
+  CHECK(interleaved >= static_cast<long>(full / 2));
+}
