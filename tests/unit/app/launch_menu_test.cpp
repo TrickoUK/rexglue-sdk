@@ -453,11 +453,11 @@ REX_TEST_CASE("launch menu state: a changed restart row asks for a restart",
   CHECK(state.NeedsRestart());
   const auto args = rex::launch::RestartArguments({"--a=1", "--launch.skip=false", "--b"});
   CHECK(args == std::vector<std::string>{"--a=1", "--b", "--launch.skip=true"});
-  // The value as its own token goes too; a token that is not a value stays.
-  CHECK(rex::launch::RestartArguments({"--launch.skip", "false", "--c", "--no-launch.skip"}) ==
+  // The value as its own token goes too, as the command-line parser reads it.
+  CHECK(rex::launch::RestartArguments({"--launch.skip", "FALSE", "--c", "--no-launch.skip"}) ==
         std::vector<std::string>{"--c", "--launch.skip=true"});
-  CHECK(rex::launch::RestartArguments({"--launch.skip", "game.iso"}) ==
-        std::vector<std::string>{"game.iso", "--launch.skip=true"});
+  CHECK(rex::launch::RestartArguments({"--no-launch.skip", "x", "--d"}) ==
+        std::vector<std::string>{"--d", "--launch.skip=true"});
 }
 
 REX_TEST_CASE("launch menu state: describes the values it closed with", "[app][launch_menu]") {

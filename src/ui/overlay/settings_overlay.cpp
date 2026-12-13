@@ -32,11 +32,13 @@ SettingsOverlayDialog::SettingsOverlayDialog(const ModuleOverlayContext& context
       input_(context.base.input),
       input_settings_(context.base.input_settings) {
   config_path_ = REX_PATHS().config_file.Get();
-  // With the launch menu on, the player's file is read at the file layer too: a full save to the
-  // shipped config file would copy the player's choices into it, so save to the player's file.
+  // With the launch menu on, the shipped config file and the player's file are both read at the
+  // file layer, so a full save to either would copy the other's values into it. Save only what was
+  // changed here (the runtime layer) into the player's file; its other entries stay.
   if (rex::launch::GetLaunchMenu().GetSettings().menu.Get() &&
       !REX_PATHS().user_config_file.Get().empty()) {
     config_path_ = REX_PATHS().user_config_file.Get();
+    save_changed_only_ = true;
   }
 }
 
@@ -557,7 +559,19 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
 
   ImGui::Separator();
   if (ImGui::Button("Save to config")) {
-    if (auto status = settings_.Save(config_path_); status) {
+    rex::Result<void> status = rex::Ok();
+    if (save_changed_only_) {
+      rex::SaveSelection selection;
+      for (const rex::SettingBase* setting : settings_.Enumerate()) {
+        if (setting->GetEntry().layer == rex::SettingLayer::kRuntime) {
+          selection.write.push_back(setting->GetName());
+        }
+      }
+      status = settings_.Save(config_path_, selection);
+    } else {
+      status = settings_.Save(config_path_);
+    }
+    if (status) {
       save_result_ = "Saved";
       save_failed_ = false;
     } else {

@@ -593,19 +593,13 @@ std::vector<std::string> RestartArguments(const std::vector<std::string>& origin
   std::vector<std::string> args;
   for (size_t i = 0; i < original.size(); ++i) {
     const std::string& arg = original[i];
-    if (arg.starts_with("--launch.skip=") || arg == "--no-launch.skip") {
+    if (arg.starts_with("--launch.skip=") || arg.starts_with("--no-launch.skip=")) {
       continue;
     }
-    if (arg == "--launch.skip") {
-      // The value may follow as its own token (--launch.skip false).
-      if (i + 1 < original.size()) {
-        const std::string& next = original[i + 1];
-        for (const char* word : {"true", "false", "1", "0", "yes", "no", "on", "off"}) {
-          if (next == word) {
-            ++i;
-            break;
-          }
-        }
+    if (arg == "--launch.skip" || arg == "--no-launch.skip") {
+      // As the command-line parser: a next token without "--" is the option's value.
+      if (i + 1 < original.size() && !original[i + 1].starts_with("--")) {
+        ++i;
       }
       continue;
     }

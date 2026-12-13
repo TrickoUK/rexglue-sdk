@@ -45,6 +45,7 @@ class SettingsOverlayDialog : public DialogBase {
   const rex::hid::IInputSystem* input_;
   const rex::hid::InputSettings* input_settings_;
   std::filesystem::path config_path_;
+  bool save_changed_only_ = false;  // launch menu on: only runtime changes, into the player's file
   std::string save_result_;
   bool save_failed_ = false;
   char search_buf_[128] = {};

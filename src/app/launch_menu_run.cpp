@@ -358,8 +358,9 @@ bool TitleApp::RunLaunchMenu() {
   if (!settings.show_at_start.Get()) {
     // Hidden by the player: a pad button held during boot brings it back.
     // The window counts from the first real pad seen: a pad may enumerate late at boot, so with
-    // none yet it waits up to kPadWait longer for one. hold_check_ms 0 turns the check off.
-    constexpr f64 kPadWait = 2.0;
+    // none yet it waits up to kPadWait longer for one (a boot with no pad is that much slower).
+    // hold_check_ms 0 turns the check off.
+    constexpr f64 kPadWait = 1.0;
     const f64 window = settings.hold_check_ms.Get() / 1000.0;
     const f64 start = Now();
     f64 until = start + window;
@@ -421,7 +422,9 @@ bool TitleApp::RunLaunchMenu() {
   while (state.IsOpen()) {
     const f64 now = Now();
     const PadSample pads = ReadPads(input);
-    if (pads.any_pad && first_sample) {
+    // A real pad seen (it may come with no connection event, as with a keyboard on user 0);
+    // PadConnected acts on the first one only.
+    if (pads.any_pad) {
       state.PadConnected(now);
     }
     if (connected.exchange(false, std::memory_order_relaxed)) {
