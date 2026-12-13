@@ -213,13 +213,15 @@ XMPApp::~XMPApp() {
   // Stops the worker before the title's state goes away.
   player_.reset();
   StopCapture(true);
+  // Read before the capture lock: hook_mutex_ is never taken inside it.
+  const bool has_hook = HasFrameHook();
   std::lock_guard lock(capture_->mutex);
   if (capture_->calls || capture_->dropped) {
     REXXAM_INFO("XMP: {} music frames went to the title's capture callback, {} dropped, {} "
                 "underruns",
                 capture_->calls, capture_->dropped, capture_->underruns);
   }
-  if (capture_->buffer && !capture_->in_call && !HasFrameHook()) {
+  if (capture_->buffer && !capture_->in_call && !has_hook) {
     title_.heap.SystemHeapFree(capture_->buffer);
     capture_->buffer = 0;
   }

@@ -502,3 +502,44 @@ REX_TEST_CASE("xmp: captured music plays on the stream again once the title no l
   std::lock_guard lock(level->mutex);
   CHECK(level->peak == Catch::Approx(0.5).epsilon(0.02));
 }
+
+REX_TEST_CASE("xmp: a paused capture hands the title none of the frames it had queued",
+              "[kernel][xmp]") {
+  KernelFixture fixture;
+  CaptureSeen seen;
+  g_capture_seen = &seen;
+  auto& state = StateOf(fixture.GetRuntime());
+  rex::kernel::APU apu(fixture.GetRuntime(), &fixture.GetAudio());
+  REQUIRE(apu.Setup());
+  TitleAudio title_audio(apu);
+  const u32 callback = state.GetFunctionDispatcher()->AllocateThunk(&CaptureCallback, 0);
+  const u32 render = state.GetFunctionDispatcher()->AllocateThunk(&RenderCallback, 0);
+  seen.apu = &apu;
+  seen.frame = state.GetAddressSpace()->SystemHeapAlloc(rex::apu::kAudioFrameSamples * 4);
+  auto client = apu.RegisterClient(render, 0);
+  REQUIRE(client);
+  seen.client = *client;
+  auto level = std::make_shared<StreamLevel>();
+  u64 at_pause = 0;
+  u64 after_pause = 0;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    rex::xam::apps::XMPApp app(rex::xam::CurrentTitle(), ConstantSongs(level));
+    app.UseTitleAudio(&title_audio);
+    REQUIRE(CaptureOutput(c, app, callback, 0, 1) == rex::kernel::X_E_SUCCESS);
+    const u32 storage = CreateOneSongPlaylist(c, app, "A made-up song");
+    REQUIRE(app.XMPPlayTitlePlaylist(c.Load32(storage), 0) == rex::kernel::X_E_SUCCESS);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (CaptureCalls() < 10 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(app.XMPPause() == rex::kernel::X_E_SUCCESS);
+    at_pause = CaptureCalls();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    after_pause = CaptureCalls();
+  });
+  apu.Shutdown();
+  g_capture_seen = nullptr;
+  CHECK(at_pause >= 10);
+  // At most the call already under way; the queue held about 8 frames (the stream's burst).
+  CHECK(after_pause <= at_pause + 1);
+}
