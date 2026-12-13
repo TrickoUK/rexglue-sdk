@@ -121,6 +121,22 @@ bool APU::CallClient(u32 index, u32 closes) {
     client.in_call = true;
     client.call_thread = std::this_thread::get_id();
   }
+  // Also runs when a thread stop is thrown through the callback: a waiting UnregisterClient
+  // must not hang.
+  struct CallEnd {
+    APU& apu;
+    u32 index;
+    ~CallEnd() {
+      std::lock_guard lock(apu.mutex_);
+      Client& client = apu.clients_[index];
+      client.in_call = false;
+      if (client.defer_finish) {
+        // The callback unregistered its own client: the close waited for this return.
+        apu.FinishCloseLocked(index);
+      }
+      apu.call_done_.notify_all();
+    }
+  } call_end{*this, index};
   if (client_callback) {
     REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
     u64 args[] = {client_callback_arg};
@@ -142,14 +158,6 @@ bool APU::CallClient(u32 index, u32 closes) {
       diag.callback_max_us = std::max(diag.callback_max_us, us);
     }
   }
-  std::lock_guard lock(mutex_);
-  Client& client = clients_[index];
-  client.in_call = false;
-  if (client.defer_finish) {
-    // The callback unregistered its own client: the close waited for this return.
-    FinishCloseLocked(index);
-  }
-  call_done_.notify_all();
   return true;
 }
 
@@ -301,6 +309,7 @@ void APU::Shutdown() {
     }
     client = {};
   }
+  call_done_.notify_all();
 }
 
 Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {

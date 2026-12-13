@@ -319,6 +319,38 @@ REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[ker
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
 }
 
+REX_TEST_CASE("APU shutdown releases an unregister waiting on a stopped callback",
+              "[kernel][shutdown]") {
+  rex::test::KernelFixture fixture;
+  g_in_callback.store(false);
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    const rex::u32 handle_ptr = c.Alloc(4);
+    CHECKED_ELSE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    g_callback_event.store(c.Load32(handle_ptr));
+  });
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&WaitingClientCallback, 0);
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  REQUIRE(apu.Setup());
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  REQUIRE(WaitFor([&] { return g_in_callback.load(); }));
+  std::atomic<bool> returned{false};
+  std::thread unregister([&] {
+    apu.UnregisterClient(*client);
+    returned = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  apu.Shutdown();
+  CHECK(WaitFor([&] { return returned.load(); }, 5000));
+  unregister.join();
+}
+
 TEST_CASE("Render callback pacer spaces a burst of credits by about a frame", "[kernel][apu]") {
   using rex::kernel::RenderCallbackPacer;
   using Clock = RenderCallbackPacer::Clock;
