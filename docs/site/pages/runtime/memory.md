@@ -165,8 +165,12 @@ See `GuestMemory` in the API reference for the signatures.
 Use `GuestMemory` in project code. The heap classes in `rex/kernel/heap.h` and `GuestAddressSpace` are the layer below it, and their calls check less. The facts below are for code that manages memory for the game, such as a replacement for a memory export of the kernel.
 
 - The allocation flags are `kMemoryAllocationReserve`, `kMemoryAllocationCommit` and `kMemoryAllocationTitle`.
-- `BaseHeap::AllocFixed` fails a reserve when any page of the range is reserved.
-- A commit may cover pages that are reserved or committed.
+- `BaseHeap::AllocFixed` fails a reserve (`kMemoryAllocationReserve`, alone or with `kMemoryAllocationCommit`) when any page of the range is reserved or committed, as the console's `NtAllocateVirtualMemory` does (`NtAllocateVirtualMemory` then returns `STATUS_CONFLICTING_ADDRESSES`). It never takes over the pages of another allocation, and logs a warning that names the range and the base of the allocation in the way.
+- A commit alone may cover pages that are reserved or committed, in one allocation or several, and keeps their allocations. On a range where no page is reserved it reserves the range too. On a range that is partly reserved it fails.
+- `AllocFixed` checks the range and allocates under one heap lock, so check a range by calling it, not with `QueryRegionInfo` first. Its optional `FixedAllocation` result says whether it failed on such a conflict, the base of the allocation in the way, and the pages it committed (`NtAllocateVirtualMemory` zeroes only those).
+- `BaseHeap::GrowFixed` grows an allocation in place under one lock when the pages after it are free; its contents are lost.
+- In a physical view, a reserve and commit over physical pages that another view allocated commits them in the `physical` heap and leaves that allocation as it is. A reserve alone over them fails.
+- `REX_HEAP_FIXED_TAKEOVER=1` brings back the old takeover by a commit (for a title that turns out to need it; the warning then says "taking over").
 - `GuestAddressSpace::LookupHeap` returns null for the `0x7F000000` range and for the last 3 MiB of the address space.
 - `GuestAddressSpace::TranslateVirtual` does not check the address.
 - `GuestAddressSpace::TryTranslateVirtual` returns null for address 0, a misaligned address, an unmapped address or a page without the required access.

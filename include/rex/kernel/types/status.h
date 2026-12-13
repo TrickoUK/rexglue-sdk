@@ -59,6 +59,8 @@ inline constexpr X_STATUS X_STATUS_NO_SUCH_FILE = 0xC000000F;
 inline constexpr X_STATUS X_STATUS_INVALID_DEVICE_REQUEST = 0xC0000010;
 inline constexpr X_STATUS X_STATUS_END_OF_FILE = 0xC0000011;
 inline constexpr X_STATUS X_STATUS_NO_MEMORY = 0xC0000017;
+/** A reserve at a fixed address met pages another allocation holds. */
+inline constexpr X_STATUS X_STATUS_CONFLICTING_ADDRESSES = 0xC0000018;
 inline constexpr X_STATUS X_STATUS_ALREADY_COMMITTED = 0xC0000021;
 inline constexpr X_STATUS X_STATUS_ACCESS_DENIED = 0xC0000022;
 inline constexpr X_STATUS X_STATUS_BUFFER_TOO_SMALL = 0xC0000023;

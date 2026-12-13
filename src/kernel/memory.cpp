@@ -1249,19 +1249,98 @@ bool BaseHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32
 }
 
 bool BaseHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                          u32 protect) {
+                          u32 protect, FixedAllocation* out_result) {
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
-  if (!AllocFixedLocked(base_address, size, alignment, allocation_type, protect)) {
+  if (!AllocFixedLocked(base_address, size, alignment, allocation_type, protect, out_result)) {
     return false;
   }
   scribble.Add(*this, base_address, size);
   return true;
 }
 
+bool BaseHeap::GrowFixed(u32 base_address, u32 new_size, u32 allocation_type, u32 protect,
+                         bool* out_restored) {
+  if (out_restored) {
+    *out_restored = true;
+  }
+  if (heap_type_ == kernel::HeapType::kGuestPhysical) {
+    DeferLog(rex::log::Level::kError, "BaseHeap::GrowFixed is not for a physical view");
+    return false;
+  }
+  PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
+  auto reconcile_lock = AcquireHostPageReconcileLock();
+  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+
+  const u32 base_page_number = (base_address - heap_base_) >> page_size_shift_;
+  if (base_address < heap_base_ || base_page_number >= page_table_.size()) {
+    DeferLog(rex::log::Level::kError, "BaseHeap::GrowFixed {:08X} is outside the heap",
+             base_address);
+    return false;
+  }
+  const PageEntry base_entry = page_table_[base_page_number];
+  if (!base_entry.state || base_entry.base_address != base_page_number) {
+    DeferLog(rex::log::Level::kError, "BaseHeap::GrowFixed {:08X} is not an allocation start",
+             base_address);
+    return false;
+  }
+  const u32 old_page_count = base_entry.region_page_count;
+  const u32 new_page_count = GetPageCount(new_size, page_size_, page_size_shift_);
+  if (new_page_count <= old_page_count) {
+    return true;
+  }
+  const u32 end_page_number = base_page_number + new_page_count;
+  if (end_page_number > page_table_.size() ||
+      !std::ranges::all_of(
+          std::span(page_table_)
+              .subspan(base_page_number + old_page_count, new_page_count - old_page_count),
+          [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
+    DeferLog(rex::log::Level::kWarn,
+             "BaseHeap::GrowFixed refused to grow {:08X} from {:08X} to {:08X} bytes: the pages "
+             "after it are not free",
+             base_address, old_page_count << page_size_shift_, new_page_count << page_size_shift_);
+    return false;
+  }
+  const u32 old_size = old_page_count << page_size_shift_;
+  const u32 grown_size = new_page_count << page_size_shift_;
+  if (!ReleaseLocked(base_address, nullptr)) {
+    return false;
+  }
+  if (AllocFixedLocked(base_address, grown_size, page_size_, allocation_type, protect)) {
+    scribble.Add(*this, base_address, grown_size);
+    return true;
+  }
+  // The heap lock was held throughout, so the old pages are still free; only the budget or the
+  // host can refuse them now.
+  if (!AllocFixedLocked(base_address, old_size, page_size_, allocation_type, protect)) {
+    if (out_restored) {
+      *out_restored = false;
+    }
+    DeferLog(rex::log::Level::kError,
+             "BaseHeap::GrowFixed could not allocate {:08X} ({:08X} bytes) again after a failed "
+             "grow",
+             base_address, old_size);
+  }
+  return false;
+}
+
+namespace {
+
+/** The kill switch of the fixed allocation conflict check: REX_HEAP_FIXED_TAKEOVER=1. */
+bool FixedTakeoverAllowed() {
+  const char* value = std::getenv("REX_HEAP_FIXED_TAKEOVER");
+  return value && value[0] == '1';
+}
+
+}  // namespace
+
 bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                                u32 protect) {
+                                u32 protect, FixedAllocation* out_result) {
+  if (out_result) {
+    *out_result = FixedAllocation{};
+  }
   const bool title_memory = (allocation_type & kernel::kMemoryAllocationTitle) != 0;
   allocation_type &= ~static_cast<u32>(kernel::kMemoryAllocationTitle);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
@@ -1291,20 +1370,50 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
-  // A reserve needs the whole range unreserved, a commit may overlap committed pages.
-  for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
-    u32 state = page_table_[page_number].state;
-    if ((allocation_type == kernel::kMemoryAllocationReserve) && state) {
-      DeferLog(rex::log::Level::kError,
-               "BaseHeap::AllocFixed attempting to reserve an already reserved "
-               "range");
-      return false;
-    }
-    if ((allocation_type == kernel::kMemoryAllocationCommit) &&
-        !(state & kernel::kMemoryAllocationReserve)) {
+  // A reserve (Reserve or Reserve|Commit) needs every page free, as NtAllocateVirtualMemory does
+  // (STATUS_CONFLICTING_ADDRESSES): it must not take over pages of another allocation. A commit
+  // alone may cover reserved or committed pages; on a range with no page reserved it reserves
+  // too (lenient, as Xenia), on a range partly reserved it would take the reserved pages over.
+  const auto range_pages = std::span(page_table_).subspan(start_page_number, page_count);
+  const auto first_used = std::ranges::find_if(
+      range_pages, [](const PageEntry& page_entry) { return page_entry.state != 0; });
+  const bool any_used = first_used != range_pages.end();
+  const bool any_free = std::ranges::any_of(
+      range_pages, [](const PageEntry& page_entry) { return page_entry.state == 0; });
+  bool conflict = false;
+  if (allocation_type & kernel::kMemoryAllocationReserve) {
+    conflict = any_used;
+  } else if (any_free) {
+    if (!any_used) {
       DeferLog(rex::log::Level::kWarn, "BaseHeap::AllocFixed attempting commit on unreserved page");
       allocation_type |= kernel::kMemoryAllocationReserve;
-      break;
+    } else {
+      conflict = true;
+    }
+  }
+  if (conflict) {
+    const u32 used_page = start_page_number + static_cast<u32>(first_used - range_pages.begin());
+    const u32 used_address = heap_base_ + (used_page << page_size_shift_);
+    const u32 owner = heap_base_ + (first_used->base_address << page_size_shift_);
+    const u32 range_last = heap_base_ + ((end_page_number + 1) << page_size_shift_) - 1;
+    // A reserve alone was always refused; the kill switch restores only the takeover by a
+    // commit.
+    if (allocation_type != kernel::kMemoryAllocationReserve && FixedTakeoverAllowed()) {
+      DeferLog(rex::log::Level::kWarn,
+               "BaseHeap::AllocFixed taking over {:08X}-{:08X} (type {:X}): page {:08X} belongs "
+               "to the allocation at {:08X} (REX_HEAP_FIXED_TAKEOVER)",
+               base_address, range_last, allocation_type, used_address, owner);
+      allocation_type |= kernel::kMemoryAllocationReserve;
+    } else {
+      DeferLog(rex::log::Level::kWarn,
+               "BaseHeap::AllocFixed refused {:08X}-{:08X} (type {:X}): page {:08X} belongs to "
+               "the allocation at {:08X}; REX_HEAP_FIXED_TAKEOVER=1 allows the takeover",
+               base_address, range_last, allocation_type, used_address, owner);
+      if (out_result) {
+        out_result->conflict = true;
+        out_result->conflict_base = owner;
+      }
+      return false;
     }
   }
 
@@ -1336,6 +1445,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     }
   }
 
+  u32 committed_run_region = 0;
   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
     PageEntry page_entry = page_table_[page_number];
     if (title_pages && (page_entry.state & kernel::kMemoryAllocationCommit) == 0) {
@@ -1344,6 +1454,21 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     if ((allocation_type & kernel::kMemoryAllocationCommit) &&
         !(page_entry.state & kernel::kMemoryAllocationCommit)) {
       OnPageCommitted(page_number);
+      if (out_result) {
+        // A run stays inside one allocation, so a caller can protect it in one call.
+        const u32 address = heap_base_ + (page_number << page_size_shift_);
+        const u32 region = (allocation_type & kernel::kMemoryAllocationReserve)
+                               ? start_page_number
+                               : page_entry.base_address;
+        auto& runs = out_result->committed;
+        if (!runs.empty() && runs.back().first + runs.back().second == address &&
+            region == committed_run_region) {
+          runs.back().second += page_size_;
+        } else {
+          runs.emplace_back(address, page_size_);
+        }
+        committed_run_region = region;
+      }
     }
     if (allocation_type & kernel::kMemoryAllocationReserve) {
       if (!page_entry.state) {
@@ -2017,7 +2142,10 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
 }
 
 bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                              u32 protect) {
+                              u32 protect, FixedAllocation* out_result) {
+  if (out_result) {
+    *out_result = FixedAllocation{};
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2052,12 +2180,35 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
                             [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
       DeferLog(rex::log::Level::kError, "PhysicalHeap::AllocFixed range at {:08X} is partly in use",
                base_address);
+      if (out_result) {
+        const auto used = std::ranges::find_if(
+            parent_pages, [](const PageEntry& page_entry) { return page_entry.state != 0; });
+        out_result->conflict = true;
+        out_result->conflict_base =
+            heap_base_ +
+            (parent_heap_->heap_base_ + (used->base_address << parent_heap_->page_size_shift_)) -
+            GetPhysicalAddress(heap_base_);
+      }
       return false;
     }
-    if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, allocation_type,
-                                        protect)) {
+    // Physical pages that another view already allocated are shared, not taken over: a reserve
+    // and commit through this view commits them in the parent and leaves their allocation as it
+    // is (REX_HEAP_FIXED_TAKEOVER=1 restores the old re-reserve). A reserve alone still fails.
+    u32 parent_type = allocation_type;
+    if (!parent_was_free && (allocation_type & kernel::kMemoryAllocationCommit) &&
+        !FixedTakeoverAllowed()) {
+      parent_type &= ~static_cast<u32>(kernel::kMemoryAllocationReserve);
+    }
+    FixedAllocation parent_result;
+    if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, parent_type,
+                                        protect, &parent_result)) {
       DeferLog(rex::log::Level::kError,
                "PhysicalHeap::AllocFixed unable to alloc physical memory in parent heap");
+      if (out_result && parent_result.conflict) {
+        out_result->conflict = true;
+        out_result->conflict_base =
+            heap_base_ + parent_result.conflict_base - GetPhysicalAddress(heap_base_);
+      }
       return false;
     }
   }
@@ -2068,7 +2219,8 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     if (!BaseHeap::AllocFixedLocked(
             address, size, page_size_,
-            allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
+            allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect,
+            out_result)) {
       DeferLog(rex::log::Level::kError,
                "PhysicalHeap::AllocFixed unable to pin physical memory in physical heap");
       if (parent_was_free) {

@@ -155,6 +155,19 @@ struct HeapAllocation {
   u32 protect; /**< Current protection, MemoryProtectFlag bits. */
 };
 
+/** What BaseHeap::AllocFixed found in its range, read under the heap lock it allocates under. */
+struct FixedAllocation {
+  /**
+   * True when the call was refused because a reserve met pages that are not free (they belong to
+   * another allocation). The kernel returns STATUS_CONFLICTING_ADDRESSES for it.
+   */
+  bool conflict = false;
+  /** Allocation base of the first page in the way when conflict is true. */
+  u32 conflict_base = 0;
+  /** The runs of pages this call committed (guest address, size in bytes), in address order. */
+  std::vector<std::pair<u32, u32>> committed;
+};
+
 union PageEntry {
   u64 qword; /**< The whole entry read or written as one 64 bit value. */
   struct {
@@ -227,14 +240,36 @@ class REX_KERNEL_API BaseHeap {
                      u32* out_address);
 
   /**
-   * Allocates pages at an address. Fails when the pages are allocated.
+   * Allocates pages at an address, checking the range and allocating under one heap lock.
+   *
+   * A reserve (Reserve, or Reserve|Commit) needs every page of the range free, as the kernel's
+   * NtAllocateVirtualMemory does (STATUS_CONFLICTING_ADDRESSES); it never takes over pages of
+   * another allocation. A commit alone may cover reserved or committed pages of any region; on a
+   * range with no page reserved it reserves too, and on a range partly reserved it fails.
+   * REX_HEAP_FIXED_TAKEOVER=1 restores the old takeover of reserved pages (a warning names each).
    *
    * @param base_address Guest address to allocate at.
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
+   * @param out_result Receives what the call found and committed, or nullptr.
    */
   virtual bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                          u32 protect);
+                          u32 protect, FixedAllocation* out_result = nullptr);
+
+  /**
+   * Grows the allocation starting at base_address in place to new_size bytes, under one heap
+   * lock: the pages after it must be free. The allocation is released and allocated again at the
+   * new size, so its contents are lost; on failure the old size is allocated again.
+   * Not for a physical view (its parent heap is not grown).
+   *
+   * @param allocation_type MemoryAllocationFlag bits of the new allocation.
+   * @param protect MemoryProtectFlag bits of the new allocation.
+   * @param out_restored Receives false when a failure could not allocate the old size again (the
+   *        caller then holds nothing), or nullptr.
+   * @return True when the allocation is at least new_size bytes.
+   */
+  bool GrowFixed(u32 base_address, u32 new_size, u32 allocation_type, u32 protect,
+                 bool* out_restored = nullptr);
 
   /**
    * Allocates pages within an address range. Fails when not enough contiguous pages are found.
@@ -375,7 +410,7 @@ class REX_KERNEL_API BaseHeap {
   u32 GetSystemRangeBase() const;
 
   bool AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                        u32 protect);
+                        u32 protect, FixedAllocation* out_result = nullptr);
 
   bool AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32 alignment,
                         u32 allocation_type, u32 protect, bool top_down, u32* out_address);
@@ -498,7 +533,7 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param protect MemoryProtectFlag bits.
    */
   bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                  u32 protect) override;
+                  u32 protect, FixedAllocation* out_result = nullptr) override;
   /**
    * Allocates pages within an address range in the parent heap and in this heap.
    *

@@ -314,3 +314,49 @@ REX_TEST_CASE("memory: NtProtectVirtualMemory reports the old protection as page
     CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
   });
 }
+
+REX_TEST_CASE("memory: a reserve over an allocation conflicts and a commit keeps committed pages",
+              "[kernel][memory]") {
+  // As the console's kernel: a reserve at an address another allocation holds returns
+  // STATUS_CONFLICTING_ADDRESSES and leaves it alone; a commit into the reservation zeroes only
+  // the pages it commits.
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, 3 * kSmallPageSize);
+    CHECKED_ELSE(c.Kernel("NtAllocateVirtualMemory",
+                          {base_ptr, size_ptr, kMemReserve, kPageReadWrite, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base = c.Load32(base_ptr);
+    const u32 last = base + 2 * kSmallPageSize;
+    c.Store32(base_ptr, last);
+    c.Store32(size_ptr, kSmallPageSize);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit, kPageReadWrite, 0}) == 0);
+    c.Store32(last, 0x5EED1234);
+
+    c.Store32(base_ptr, base + kSmallPageSize);
+    c.Store32(size_ptr, 2 * kSmallPageSize);
+    CHECK(c.Kernel("NtAllocateVirtualMemory",
+                   {base_ptr, size_ptr, kMemCommit | kMemReserve, kPageReadWrite, 0}) ==
+          rex::kernel::X_STATUS_CONFLICTING_ADDRESSES);
+    CHECK(c.Load32(last) == 0x5EED1234);
+
+    c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 3 * kSmallPageSize);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit, kPageReadWrite, 0}) == 0);
+    CHECK(c.Load32(base_ptr) == base);
+    CHECK(c.Load32(last) == 0x5EED1234);
+    CHECK(c.Load32(base) == 0);
+
+    c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}

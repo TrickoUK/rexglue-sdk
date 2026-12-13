@@ -24,6 +24,7 @@ add_executable(
   hid/key_chord_test.cpp
   hid/virtual_key_test.cpp
   kernel/heap_allocation_test.cpp
+  kernel/heap_fixed_test.cpp
   kernel/access_violation_test.cpp
   kernel/memory_budget_test.cpp
   kernel/kernel_pool_test.cpp

@@ -155,37 +155,25 @@ int XEXModule::ApplyPatch(XEXModule* module) {
     const u32 page_size = heap->GetPageSize();
     const u32 grown_size = rex::RoundUp(new_image_size, page_size);
     if (grown_size > region.allocation_size) {
-      // The pages after the image must be free for the growth; otherwise fail before touching
-      // the image allocation.
+      // The heap checks that the pages after the image are free and grows it under one lock, so
+      // nothing can take the range in between; when they are in use the image is left as it is.
       const u32 old_size = region.allocation_size;
-      const u32 tail = base + old_size;
-      HeapAllocation after{};
-      if (!heap->QueryRegionInfo(tail, &after) || after.state != 0 ||
-          after.region_size < grown_size - old_size) {
-        REXSYS_FAIL(6,
-                    "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes (image "
-                    "{:08X}): {:08X}-{:08X} is in use.",
-                    base, old_size, grown_size, new_image_size, tail, base + grown_size);
-      }
-      heap->Release(base);
-      const u32 flags =
-          kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle;
-      if (!heap->AllocFixed(base, grown_size, 4096, flags,
-                            kMemoryProtectRead | kMemoryProtectWrite)) {
-        // Restore only into pages that are still free, so the restore cannot take over a range
-        // something else allocated meanwhile.
-        HeapAllocation freed{};
-        const bool restorable = heap->QueryRegionInfo(base, &freed) && freed.state == 0 &&
-                                freed.region_size >= old_size;
-        if (!restorable || !heap->AllocFixed(base, old_size, 4096, flags,
-                                             kMemoryProtectRead | kMemoryProtectWrite)) {
+      bool restored = true;
+      if (!heap->GrowFixed(base, grown_size,
+                           kMemoryAllocationReserve | kMemoryAllocationCommit |
+                               kMemoryAllocationTitle,
+                           kMemoryProtectRead | kMemoryProtectWrite, &restored)) {
+        if (!restored) {
           module->owns_image_region_ = false;
           REXSYS_ERROR("XEX memory at {:08X} ({:08X} bytes) could not be restored after a failed "
                        "grow; the module no longer holds it.",
                        base, old_size);
         }
-        REXSYS_FAIL(6, "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes.", base,
-                    old_size, grown_size);
+        REXSYS_FAIL(6,
+                    "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes (image "
+                    "{:08X}): {:08X}-{:08X} is in use or memory ran out.",
+                    base, old_size, grown_size, new_image_size, base + old_size,
+                    base + grown_size);
       }
     }
   }
@@ -255,17 +243,17 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
                              : GetImageSize();
 
   auto* heap = GetAddressSpace()->LookupHeap(base_address_);
-  HeapAllocation occupant{};
-  if (!heap->QueryRegionInfo(base_address_, &occupant) || occupant.state != 0 ||
-      occupant.region_size < rex::RoundUpPow2(alloc_size, heap->GetPageSize())) {
-    REXSYS_FAIL(false,
-                "XEX image range {:08X}-{:08X} is in use, the module holding it must be "
-                "unloaded first.",
-                base_address_, base_address_ + alloc_size);
-  }
+  // AllocFixed refuses a range that is not free, checking under the lock it allocates under.
+  FixedAllocation fixed;
   if (!heap->AllocFixed(base_address_, alloc_size, 4096,
                         kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle,
-                        kMemoryProtectRead | kMemoryProtectWrite)) {
+                        kMemoryProtectRead | kMemoryProtectWrite, &fixed)) {
+    if (fixed.conflict) {
+      REXSYS_FAIL(false,
+                  "XEX image range {:08X}-{:08X} is in use (allocation at {:08X}), the module "
+                  "holding it must be unloaded first.",
+                  base_address_, base_address_ + alloc_size, fixed.conflict_base);
+    }
     REXSYS_FAIL(false, "Unable to allocate XEX memory at {:08X} with size {:08X}.", base_address_,
                 alloc_size);
   }

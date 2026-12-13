@@ -186,8 +186,9 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 protect = FromXdkProtectFlags(protect_bits);
   u32 address = 0;
   kernel::BaseHeap* heap;
-  kernel::HeapAllocation prev_alloc_info = {};
-  bool was_committed = false;
+  // The pages this call commits, found under the heap lock that commits them: only these are
+  // zeroed, pages committed before keep their contents.
+  kernel::FixedAllocation fixed;
 
   if (adjusted_base != 0) {
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(adjusted_base);
@@ -195,33 +196,34 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     if (heap->GetPageSize() != page_size) {
       return X_STATUS_ACCESS_DENIED;
     }
-    was_committed = heap->QueryRegionInfo(adjusted_base, &prev_alloc_info) &&
-                    (prev_alloc_info.state & kernel::kMemoryAllocationCommit) != 0;
-
-    if (heap->AllocFixed(adjusted_base, adjusted_size, page_size, allocation_type, protect)) {
+    if (heap->AllocFixed(adjusted_base, adjusted_size, page_size, allocation_type, protect,
+                         &fixed)) {
       address = adjusted_base;
+    } else if (fixed.conflict) {
+      return X_STATUS_CONFLICTING_ADDRESSES;
     }
   } else {
     bool top_down = !!(alloc_type & kXMemTopDown);
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
-    heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
-                &address);
+    if (heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
+                    &address) &&
+        (alloc_type & kXMemCommit)) {
+      fixed.committed.emplace_back(address, adjusted_size);
+    }
   }
   if (!address) {
     return X_STATUS_NO_MEMORY;
   }
 
-  if (address && !(alloc_type & kXMemNoZero)) {
-    if (alloc_type & kXMemCommit) {
+  if (!(alloc_type & kXMemNoZero) && (alloc_type & kXMemCommit)) {
+    for (const auto& [run_address, run_size] : fixed.committed) {
       if (!(protect & kernel::kMemoryProtectWrite)) {
-        heap->Protect(address, adjusted_size,
+        heap->Protect(run_address, run_size,
                       kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite);
       }
-      if (!was_committed) {
-        kernel::GetCurrentState().GetAddressSpace()->Zero(address, adjusted_size);
-      }
+      kernel::GetCurrentState().GetAddressSpace()->Zero(run_address, run_size);
       if (!(protect & kernel::kMemoryProtectWrite)) {
-        heap->Protect(address, adjusted_size, protect);
+        heap->Protect(run_address, run_size, protect);
       }
     }
   }
