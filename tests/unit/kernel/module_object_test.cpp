@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -29,6 +30,7 @@
 #include <rex/kernel/object/module_object.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/heap.h>
+#include <rex/utility.h>
 #include <rex/filesystem/mount.h>
 #include <rex/kernel/guest_allocator.h>
 
@@ -434,6 +436,34 @@ REX_TEST_CASE("Unloading a module whose load found its range in use leaves the r
   REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
   CHECK(info.state != 0);
   CHECK(info.allocation_base == kExportImageBase);
+  heap->Release(kExportImageBase);
+}
+
+REX_TEST_CASE("A module load never takes over a range in use, even with the heap takeover switch",
+              "[kernel][module][xex]") {
+  // REX_HEAP_FIXED_TAKEOVER=1 brings back AllocFixed's takeover for the guest; the loader checked
+  // its range itself before and must still refuse.
+  setenv("REX_HEAP_FIXED_TAKEOVER", "1", 1);
+  rex::ScopeGuard switch_off([] { unsetenv("REX_HEAP_FIXED_TAKEOVER"); });
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  auto* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(kExportImageBase);
+  REQUIRE(heap->AllocFixed(kExportImageBase, kGrowPage, kGrowPage,
+                           rex::kernel::kMemoryAllocationReserve |
+                               rex::kernel::kMemoryAllocationCommit,
+                           rex::kernel::kMemoryProtectRead));
+  rex::test::XEXSpec spec;
+  spec.load_address = kExportImageBase;
+  spec.image = BuildExportImage();
+  const auto file = rex::test::BuildXEX(spec);
+  rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
+  REQUIRE_FALSE(module.Load("taken", "game:\\taken.xex", file.data(), file.size()));
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap->QueryRegionInfo(kExportImageBase, &info));
+  CHECK(info.allocation_base == kExportImageBase);
+  CHECK(info.allocation_size == kGrowPage);
+  CHECK(info.protect == rex::kernel::kMemoryProtectRead);
+  REQUIRE(module.Unload());
   heap->Release(kExportImageBase);
 }
 

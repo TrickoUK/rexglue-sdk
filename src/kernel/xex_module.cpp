@@ -173,7 +173,7 @@ int XEXModule::ApplyPatch(XEXModule* module) {
                     "Unable to grow XEX memory at {:08X} from {:08X} to {:08X} bytes (image "
                     "{:08X}): {:08X}-{:08X} is in use or memory ran out.",
                     base, old_size, grown_size, new_image_size, base + old_size,
-                    base + grown_size);
+                    base + grown_size - 1);
       }
     }
   }
@@ -245,6 +245,7 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
   auto* heap = GetAddressSpace()->LookupHeap(base_address_);
   // AllocFixed refuses a range that is not free, checking under the lock it allocates under.
   FixedAllocation fixed;
+  fixed.never_take_over = true;
   if (!heap->AllocFixed(base_address_, alloc_size, 4096,
                         kMemoryAllocationReserve | kMemoryAllocationCommit | kMemoryAllocationTitle,
                         kMemoryProtectRead | kMemoryProtectWrite, &fixed)) {
@@ -252,7 +253,7 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
       REXSYS_FAIL(false,
                   "XEX image range {:08X}-{:08X} is in use (allocation at {:08X}), the module "
                   "holding it must be unloaded first.",
-                  base_address_, base_address_ + alloc_size, fixed.conflict_base);
+                  base_address_, base_address_ + alloc_size - 1, fixed.conflict_base);
     }
     REXSYS_FAIL(false, "Unable to allocate XEX memory at {:08X} with size {:08X}.", base_address_,
                 alloc_size);

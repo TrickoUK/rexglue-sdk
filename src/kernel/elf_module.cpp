@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/module.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/types.h>
@@ -144,12 +145,33 @@ bool ELFModule::Load(const std::string_view name, const std::string_view path, c
       u32 virtual_addr = phdr[i].p_vaddr & ~(alignment - 1);
       u32 virtual_size =
           rex::RoundUpNonZero(phdr[i].p_vaddr + phdr[i].p_memsz, alignment) - virtual_addr;
-      if (!GetAddressSpace()
-               ->LookupHeap(virtual_addr)
-               ->AllocFixed(
-                   virtual_addr, virtual_size, alignment,
-                   rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
-                   rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite)) {
+      constexpr u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+      auto* heap = GetAddressSpace()->LookupHeap(virtual_addr);
+      rex::kernel::FixedAllocation fixed;
+      bool allocated = heap->AllocFixed(
+          virtual_addr, virtual_size, alignment,
+          rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit, kReadWrite,
+          &fixed);
+      if (!allocated && fixed.conflict) {
+        // Segments may share pages (a PT_DYNAMIC lies inside a PT_LOAD, neighbours share a
+        // rounded page): commit the pages an earlier segment holds and reserve the free ones,
+        // region by region. Nothing else allocates while the module loads.
+        allocated = true;
+        for (u32 address = virtual_addr; allocated && address < virtual_addr + virtual_size;) {
+          rex::kernel::HeapAllocation region{};
+          allocated = heap->QueryRegionInfo(address, &region) && region.region_size != 0;
+          if (!allocated) {
+            break;
+          }
+          const u32 chunk = std::min(region.region_size, virtual_addr + virtual_size - address);
+          const u32 type = region.state ? rex::kernel::kMemoryAllocationCommit
+                                        : rex::kernel::kMemoryAllocationReserve |
+                                              rex::kernel::kMemoryAllocationCommit;
+          allocated = heap->AllocFixed(address, chunk, heap->GetPageSize(), type, kReadWrite);
+          address += chunk;
+        }
+      }
+      if (!allocated) {
         REXSYS_ERROR("ELF: Could not allocate memory!");
       }
 

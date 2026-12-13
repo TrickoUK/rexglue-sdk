@@ -57,14 +57,23 @@ HeapAllocation Query(BaseHeap* heap, u32 address) {
   return info;
 }
 
-/** Sets the kill switch for one scope. */
+/** Sets the kill switch for one scope, then restores its previous value. */
 rex::ScopeGuard TakeoverSwitch(const char* value) {
+  const char* previous = std::getenv(kTakeoverSwitch);
+  std::string saved = previous ? previous : "";
+  const bool had = previous != nullptr;
   if (value) {
     setenv(kTakeoverSwitch, value, 1);
   } else {
     unsetenv(kTakeoverSwitch);
   }
-  return rex::ScopeGuard([] { unsetenv(kTakeoverSwitch); });
+  return rex::ScopeGuard([saved, had] {
+    if (had) {
+      setenv(kTakeoverSwitch, saved.c_str(), 1);
+    } else {
+      unsetenv(kTakeoverSwitch);
+    }
+  });
 }
 
 bool Logged(const rex::log::LogCaptureSink& sink, const std::string& a, const std::string& b) {
@@ -179,13 +188,22 @@ REX_TEST_CASE("REX_HEAP_FIXED_TAKEOVER=1 restores the takeover and warns",
   CHECK(taken.allocation_base == kOwner + kPage);
   CHECK(taken.allocation_size == 2 * kPage);
 
-  // A reserve alone stays refused with the switch on.
+  // A reserve alone stays refused with the switch on, and so does a caller that never relied on
+  // the takeover.
   CHECK_FALSE(heap->AllocFixed(kOwner, kPage, kPage, kReserve, kRW));
+  FixedAllocation strict;
+  strict.never_take_over = true;
+  CHECK_FALSE(heap->AllocFixed(kOwner + 2 * kPage, kPage, kPage, kReserveCommit, kRW, &strict));
+  CHECK(strict.conflict);
+  CHECK(strict.never_take_over);
   CHECK(heap->Release(kOwner + kPage));
 }
 
-REX_TEST_CASE("AllocFixed checks and allocates under one lock", "[kernel][heap][fixed]") {
-  // Two threads reserve the same free range at once, many times: exactly one may win each time.
+REX_TEST_CASE("Two threads reserving one range at once: exactly one wins",
+              "[kernel][heap][fixed]") {
+  // AllocFixed is the check: callers no longer query the range first (a query then an
+  // allocation, under separate locks). Two threads reserve the same free range at once, many
+  // times; with the takeover both won.
   const auto takeover = TakeoverSwitch(nullptr);
   BaseHeap* heap = SmallHeap();
   constexpr u32 kBase = 0x23500000;
@@ -261,7 +279,43 @@ REX_TEST_CASE("A reserve and commit through a second physical view shares the pa
                                                                   small->GetHeapBase());
 
   CHECK(small->AllocFixed(small_address, kPage, kPage, kReserveCommit, kRW));
-  const HeapAllocation info = Query(parent, physical);
+  HeapAllocation info = Query(parent, physical);
   CHECK(info.allocation_base == physical);
   CHECK(info.allocation_size == 0x10000);
+
+  // Releasing the second view's allocation leaves the physical pages to the first view, whose
+  // own release then frees them.
+  CHECK(small->Release(small_address));
+  CHECK(Query(small, small_address).state == 0);
+  info = Query(parent, physical);
+  CHECK(info.state != 0);
+  CHECK(info.allocation_size == 0x10000);
+  CHECK(large->Release(address));
+  CHECK(Query(parent, physical).state == 0);
+}
+
+REX_TEST_CASE("A physical view range in use fails before the shared parent pages are committed",
+              "[kernel][heap][fixed][physical]") {
+  const auto takeover = TakeoverSwitch(nullptr);
+  auto& memory = GetTestMemory();
+  BaseHeap* large = memory.LookupHeapByType(true, 0x10000);
+  BaseHeap* small = memory.LookupHeapByType(true, 0x1000);
+  BaseHeap* parent = memory.GetPhysicalHeap();
+  u32 address = 0;
+  REQUIRE(large->Alloc(0x10000, 0x10000, kReserve, kRW, false, &address));
+  const u32 physical = memory.GetPhysicalAddress(address);
+  const u32 small_address = small->GetHeapBase() + physical - memory.GetPhysicalAddress(
+                                                                  small->GetHeapBase());
+  REQUIRE(small->AllocFixed(small_address, kPage, kPage, kReserveCommit, kRW));
+  REQUIRE((Query(parent, physical + kPage).state & kCommit) == 0);
+
+  // The first view page is in use in this view: refused, and the parent's second page stays
+  // uncommitted.
+  FixedAllocation result;
+  CHECK_FALSE(small->AllocFixed(small_address, 2 * kPage, kPage, kReserveCommit, kRW, &result));
+  CHECK(result.conflict);
+  CHECK(result.conflict_base == small_address);
+  CHECK((Query(parent, physical + kPage).state & kCommit) == 0);
+  CHECK(small->Release(small_address));
+  CHECK(large->Release(address));
 }

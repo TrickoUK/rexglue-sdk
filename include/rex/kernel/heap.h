@@ -158,6 +158,11 @@ struct HeapAllocation {
 /** What BaseHeap::AllocFixed found in its range, read under the heap lock it allocates under. */
 struct FixedAllocation {
   /**
+   * Input: refuse a conflict even with REX_HEAP_FIXED_TAKEOVER=1, for a caller that never relied
+   * on the takeover (it checked the range itself before). AllocFixed leaves it as it is.
+   */
+  bool never_take_over = false;
+  /**
    * True when the call was refused because a reserve met pages that are not free (they belong to
    * another allocation). The kernel returns STATUS_CONFLICTING_ADDRESSES for it.
    */
@@ -166,6 +171,13 @@ struct FixedAllocation {
   u32 conflict_base = 0;
   /** The runs of pages this call committed (guest address, size in bytes), in address order. */
   std::vector<std::pair<u32, u32>> committed;
+
+  /** Clears the results, keeping the inputs. */
+  void ResetResults() {
+    conflict = false;
+    conflict_base = 0;
+    committed.clear();
+  }
 };
 
 union PageEntry {
@@ -183,7 +195,12 @@ union PageEntry {
     u32 state : 2;
     /** Set on a committed page that counts against the title memory budget. */
     u32 title : 1;
-    u32 reserved : 13;
+    /**
+     * Set on the pages of a physical view allocation made over physical pages that another view's
+     * allocation holds: releasing it leaves the physical pages to their owner.
+     */
+    u32 shared : 1;
+    u32 reserved : 12;
   };
 };
 
@@ -260,12 +277,13 @@ class REX_KERNEL_API BaseHeap {
    * Grows the allocation starting at base_address in place to new_size bytes, under one heap
    * lock: the pages after it must be free. The allocation is released and allocated again at the
    * new size, so its contents are lost; on failure the old size is allocated again.
-   * Not for a physical view (its parent heap is not grown).
+   * Not for a physical heap or view (a view's parent heap is not grown). When the grow fails
+   * the old size is allocated again; out_restored false means even that failed.
    *
    * @param allocation_type MemoryAllocationFlag bits of the new allocation.
    * @param protect MemoryProtectFlag bits of the new allocation.
-   * @param out_restored Receives false when a failure could not allocate the old size again (the
-   *        caller then holds nothing), or nullptr.
+   * @param out_restored Receives false when a failure left the caller holding nothing at
+   *        base_address, or nullptr.
    * @return True when the allocation is at least new_size bytes.
    */
   bool GrowFixed(u32 base_address, u32 new_size, u32 allocation_type, u32 protect,
@@ -411,6 +429,13 @@ class REX_KERNEL_API BaseHeap {
 
   bool AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                         u32 protect, FixedAllocation* out_result = nullptr);
+
+  /**
+   * Returns the first page in the way of a fixed allocation of the pages, or UINT32_MAX: for a
+   * reserve any used page, for a commit alone a used page when some page is free. The heap lock
+   * is held.
+   */
+  u32 FindFixedConflictLocked(u32 start_page_number, u32 page_count, u32 allocation_type) const;
 
   bool AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32 alignment,
                         u32 allocation_type, u32 protect, bool top_down, u32* out_address);
