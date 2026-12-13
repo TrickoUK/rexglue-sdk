@@ -186,6 +186,7 @@ class APU : public NonCopyable {
   std::mutex hook_mutex_;
   std::condition_variable hook_idle_;
   std::shared_ptr<AudioFrameHook> frame_hook_;
+  std::atomic<bool> has_frame_hook_{false};
   bool hook_in_call_ = false;
   std::thread::id hook_thread_{};
   u32 queued_frames_;

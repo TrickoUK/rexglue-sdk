@@ -47,6 +47,7 @@ REX_DECLARE_INTERFACE(ITitleAudio, 1)
    * render client callback, so whatever it hands the title (an XMP capture buffer, for one) is
    * there for the title's next mix and is never written while that mix reads it. Replacing or
    * clearing it waits up to 2 s for a call in progress, except when called from the hook itself.
+   * There is one hook per title, used by XMP's capture: setting another replaces it (warned).
    * A title without audio never runs it.
    *
    * @param hook The hook, or null to remove it.

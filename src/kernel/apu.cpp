@@ -134,8 +134,12 @@ void APU::SetFrameHook(AudioFrameHook hook) {
       hook ? std::make_shared<AudioFrameHook>(std::move(hook)) : nullptr;
   std::shared_ptr<AudioFrameHook> previous;
   std::unique_lock lock(hook_mutex_);
+  if (frame_hook_ && next) {
+    REXAPU_WARN("Audio worker: a frame hook replaces the one already set");
+  }
   previous = std::move(frame_hook_);
   frame_hook_ = std::move(next);
+  has_frame_hook_.store(frame_hook_ != nullptr, std::memory_order_release);
   // The owner of the old hook may free what it uses once this returns.
   if (hook_in_call_ && hook_thread_ != std::this_thread::get_id()) {
     if (!hook_idle_.wait_for(lock, std::chrono::seconds(2), [this] { return !hook_in_call_; })) {
@@ -147,6 +151,9 @@ void APU::SetFrameHook(AudioFrameHook hook) {
 }
 
 void APU::RunFrameHook(u32 index) {
+  if (!has_frame_hook_.load(std::memory_order_acquire)) {
+    return;  // Titles with no hook pay no lock per callback.
+  }
   std::shared_ptr<AudioFrameHook> hook;
   {
     std::lock_guard lock(hook_mutex_);

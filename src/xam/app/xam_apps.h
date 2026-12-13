@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -222,6 +223,8 @@ class XMPApp : public rex::xam::XAMApplet {
   std::shared_ptr<Capture> capture_;
   /** Where the frame hook is installed, null until the first capture. */
   kernel::ITitleAudio* hook_owner_ = nullptr;
+  std::mutex hook_mutex_; /**< Guards hook_owner_; taken before capture_->mutex, never inside it. */
+  bool HasFrameHook();
   kernel::ITitleAudio* title_audio_ = nullptr;
 
   std::atomic<PlaybackController> controller_{PlaybackController::kTitle};

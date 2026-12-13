@@ -181,7 +181,14 @@ XMPApp::XMPApp(const XAMKernelInterfaces& title, XMPPlayer::Config config)
   if (!config.decode) {
     REXXAM_INFO("XMP: title playlist music is off (xmp.music=false)");
   }
-  config.on_state_changed = [this](XMPPlayer::State state) {
+  config.on_state_changed = [this, capture = capture_](XMPPlayer::State state) {
+    if (state != XMPPlayer::State::kPlaying) {
+      // Paused or stopped: the title gets no frames of the music that went before (xenia-edge
+      // calls back only while playing).
+      std::lock_guard lock(capture->mutex);
+      capture->frames.clear();
+      capture->primed = false;
+    }
     BroadcastNotification(kMsgStateChanged, static_cast<u32>(state));
   };
   config.capture = [capture = capture_](std::span<const f32, XMPPlayer::kCaptureFrameSamples> in) {
@@ -212,10 +219,15 @@ XMPApp::~XMPApp() {
                 "underruns",
                 capture_->calls, capture_->dropped, capture_->underruns);
   }
-  if (capture_->buffer && !hook_owner_ && !capture_->in_call) {
+  if (capture_->buffer && !capture_->in_call && !HasFrameHook()) {
     title_.heap.SystemHeapFree(capture_->buffer);
     capture_->buffer = 0;
   }
+}
+
+bool XMPApp::HasFrameHook() {
+  std::lock_guard lock(hook_mutex_);
+  return hook_owner_ != nullptr;
 }
 
 void XMPApp::StopTitleAudio() {
@@ -229,6 +241,7 @@ void XMPApp::StopCapture(bool remove_hook) {
     capture_->quit = true;
     capture_->frames.clear();
   }
+  std::lock_guard lock(hook_mutex_);
   if (remove_hook && hook_owner_) {
     // Waits for a call in progress, so the buffer can be freed after.
     hook_owner_->SetFrameHook(nullptr);
@@ -237,15 +250,13 @@ void XMPApp::StopCapture(bool remove_hook) {
 }
 
 void XMPApp::UpdateCaptureRouting() {
-  bool capture;
-  bool title_renders;
-  {
-    std::lock_guard lock(capture_->mutex);
-    capture = capture_->callback != 0 && !capture_->quit;
-    title_renders =
-        capture && capture_->title_render && controller_.load() == PlaybackController::kTitle;
-    capture_->title_renders = title_renders;
-  }
+  // The player is told under the capture lock, so two title threads cannot leave it with the
+  // routing of the older call. The player never takes the capture lock while it holds its own.
+  std::lock_guard lock(capture_->mutex);
+  const bool capture = capture_->callback != 0 && !capture_->quit;
+  const bool title_renders =
+      capture && capture_->title_render && controller_.load() == PlaybackController::kTitle;
+  capture_->title_renders = title_renders;
   player_->SetCapture(capture, title_renders);
 }
 
@@ -348,12 +359,16 @@ kernel::X_HRESULT XMPApp::XMPCaptureOutput(u32 callback, u32 context, bool title
       }
     }
   }
-  if (callback && !hook_owner_) {
-    hook_owner_ = title_audio_ ? title_audio_ : REX_INTERFACE(kernel::ITitleAudio);
-    if (hook_owner_) {
-      hook_owner_->SetFrameHook(MakeCaptureHook());
-    } else {
-      REXXAM_WARN("XMPCaptureOutput: no title audio, the captured music is not heard");
+  if (callback) {
+    // Installed once; the lock keeps two first calls from installing it twice.
+    std::lock_guard lock(hook_mutex_);
+    if (!hook_owner_) {
+      hook_owner_ = title_audio_ ? title_audio_ : REX_INTERFACE(kernel::ITitleAudio);
+      if (hook_owner_) {
+        hook_owner_->SetFrameHook(MakeCaptureHook());
+      } else {
+        REXXAM_WARN("XMPCaptureOutput: no title audio, the captured music is not heard");
+      }
     }
   }
   UpdateCaptureRouting();

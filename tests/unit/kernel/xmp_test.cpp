@@ -10,6 +10,8 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -445,9 +447,58 @@ REX_TEST_CASE("xmp: REX_XMP_CAPTURE=0 refuses XMPCaptureOutput", "[kernel][xmp]"
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     rex::xam::apps::XMPApp app(rex::xam::CurrentTitle(), NoDecoding());
+    const char* old = std::getenv("REX_XMP_CAPTURE");
+    const std::string saved = old ? old : "";
     ::setenv("REX_XMP_CAPTURE", "0", 1);
     CHECK(CaptureOutput(c, app, 0x82000000, 0, 1) == rex::kernel::X_E_FAIL);
-    ::unsetenv("REX_XMP_CAPTURE");
+    if (old) {
+      ::setenv("REX_XMP_CAPTURE", saved.c_str(), 1);
+    } else {
+      ::unsetenv("REX_XMP_CAPTURE");
+    }
     CHECK(CaptureOutput(c, app, 0, 0, 0) == rex::kernel::X_E_SUCCESS);
   });
+}
+
+REX_TEST_CASE("xmp: captured music plays on the stream again once the title no longer controls "
+              "playback",
+              "[kernel][xmp]") {
+  KernelFixture fixture;
+  auto level = std::make_shared<StreamLevel>();
+  fixture.RunOnGuestThread([&](Caller& c) {
+    rex::xam::apps::XMPApp app(rex::xam::CurrentTitle(), ConstantSongs(level));
+    // No title audio: only the routing to the stream is looked at.
+    const u32 volume = c.Alloc(8);
+    c.Store32(volume, 2);
+    c.Store32(volume + 4, 0x3F800000);  // 1.0f
+    REQUIRE(app.DispatchMessageSync(0x0007000C, volume, 8) == rex::kernel::X_E_SUCCESS);
+    REQUIRE(CaptureOutput(c, app, 0x82000000, 0, 1) == rex::kernel::X_E_SUCCESS);
+    const u32 storage = CreateOneSongPlaylist(c, app, "A made-up song");
+    REQUIRE(app.XMPPlayTitlePlaylist(c.Load32(storage), 0) == rex::kernel::X_E_SUCCESS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    {
+      std::lock_guard lock(level->mutex);
+      CHECK(level->frames > 0);
+      CHECK(level->peak == 0.0f);  // The title renders it.
+    }
+    // XMPSetPlaybackController(client 2, controller 1: the user's music).
+    const u32 controller = c.Alloc(12);
+    c.Store32(controller, 2);
+    c.Store32(controller + 4, 1);
+    c.Store32(controller + 8, 0);
+    REQUIRE(app.DispatchMessageSync(0x0007001A, controller, 12) == rex::kernel::X_E_SUCCESS);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+      {
+        std::lock_guard lock(level->mutex);
+        if (level->peak > 0.0f || std::chrono::steady_clock::now() > until) {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(app.GetPlayer().IsCapturing());
+  });
+  std::lock_guard lock(level->mutex);
+  CHECK(level->peak == Catch::Approx(0.5).epsilon(0.02));
 }
