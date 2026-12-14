@@ -1,6 +1,7 @@
 #include <atomic>
 #include <bit>
 #include <format>
+#include <set>
 #include <system_error>
 
 #include <rex/chrono.h>
@@ -795,6 +796,13 @@ Result<void> TitleState::Launch() {
   if (const std::filesystem::path folder = GetTitlePaths().content_install_dir.Get();
       !folder.empty()) {
     (void)xam_managers_->GetContentManager().InstallContentFolder(folder);
+  }
+  // Once per process: a restart of the title must not put the save back over the progress made
+  // since. Launch runs on the UI thread only.
+  static std::set<std::filesystem::path> imported_sources;
+  if (const std::filesystem::path source = GetTitlePaths().import_save.Get();
+      !source.empty() && imported_sources.insert(source).second) {
+    (void)xam_managers_->GetContentManager().ImportSaves(source, /*consume=*/false);
   }
 
   const X_HANDLE main_thread = PrepareModuleLaunch();

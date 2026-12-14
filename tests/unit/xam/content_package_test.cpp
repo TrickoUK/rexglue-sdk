@@ -1154,3 +1154,246 @@ REX_TEST_CASE("InstallContentFolder keeps the install of a file it cannot open n
     CHECK(open[0].outcome == Outcome::kAlreadyInstalled);
   });
 }
+
+namespace {
+
+// Copies the fixture package to path as a save of the fixture title owned by a made-up profile.
+void WriteSavePackage(const std::filesystem::path& path,
+                      rex::kernel::XContentType content_type = rex::kernel::XContentType::kSavedGame,
+                      rex::u32 title_id = kPackageTitleId) {
+  WritePackage(path, title_id, content_type, 1);
+  std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+  rex::filesystem::XContentPackageHeader header;
+  stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+  header.metadata.profile_id = 0xE000000011112222;
+  stream.seekp(0);
+  stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+  REQUIRE(stream);
+}
+
+std::string ReadText(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void WriteText(const std::filesystem::path& path, std::string_view text) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream(path, std::ios::binary) << text;
+}
+
+using Outcome = rex::xam::SaveImportEntry::Outcome;
+
+}  // namespace
+
+REX_TEST_CASE("ImportSaves puts a save of another profile in the signed in profile's tree",
+              "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = fixture.GetRoot() / "source" / "SLOT1";
+    WriteSavePackage(package);
+
+    const auto result = manager.ImportSaves(package, false, kPackageTitleId);
+    REQUIRE(result.size() == 1);
+    CHECK(result[0].outcome == Outcome::kImported);
+    CHECK(result[0].info.profile_id == 0xE000000011112222);
+    CHECK(result[0].backup.empty());
+    CHECK(std::filesystem::exists(package));
+
+    const std::filesystem::path folder = FindTreeFolder(fixture, "SLOT1");
+    REQUIRE_FALSE(folder.empty());
+    CHECK(folder.parent_path().filename() == "00000001");
+    CHECK_FALSE(folder.parent_path().parent_path().parent_path().filename() == "E000000011112222");
+    CHECK(CountEntries(folder) > 0);
+
+    const auto listed = manager.ListContent(1, 0xB13EBABEBABEBABE,
+                                            rex::kernel::XContentType::kSavedGame, kPackageTitleId);
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].GetFileName() == "SLOT1");
+    CHECK(manager.HasContent(0xB13EBABEBABEBABE, listed[0]));
+  });
+}
+
+REX_TEST_CASE("ImportSaves backs up the save it replaces", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = fixture.GetRoot() / "source" / "SLOT1";
+    WriteSavePackage(package);
+    REQUIRE(manager.ImportSaves(package, false, kPackageTitleId).size() == 1);
+    const std::filesystem::path folder = FindTreeFolder(fixture, "SLOT1");
+    WriteText(folder / "progress.txt", "played here");
+
+    const auto result = manager.ImportSaves(package, false, kPackageTitleId);
+    REQUIRE(result.size() == 1);
+    CHECK(result[0].outcome == Outcome::kImported);
+    CHECK_FALSE(std::filesystem::exists(folder / "progress.txt"));
+    REQUIRE_FALSE(result[0].backup.empty());
+    CHECK(ReadText(result[0].backup / "progress.txt") == "played here");
+    CHECK(std::filesystem::exists(result[0].backup.parent_path().parent_path() / "Headers" /
+                                  "00000001" / "SLOT1.header"));
+  });
+}
+
+REX_TEST_CASE("ImportSaves keeps the newest ten backups", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = fixture.GetRoot() / "source" / "SLOT1";
+    WriteSavePackage(package);
+    std::filesystem::path backup;
+    for (int i = 0; i < 13; ++i) {
+      const auto result = manager.ImportSaves(package, false, kPackageTitleId);
+      REQUIRE(result.size() == 1);
+      backup = result[0].backup;
+    }
+    // backup is <title backups>/<time>/00000001/<name>.
+    const std::filesystem::path title_backups = backup.parent_path().parent_path().parent_path();
+    CHECK(std::distance(std::filesystem::directory_iterator(title_backups),
+                        std::filesystem::directory_iterator()) == 10);
+    CHECK(std::filesystem::exists(backup));
+  });
+}
+
+REX_TEST_CASE("ImportSaves leaves the old save when the package is damaged",
+              "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path drop = fixture.GetRoot() / "drop";
+    WriteSavePackage(drop / "SLOT1");
+    REQUIRE(manager.ImportSaves(drop / "SLOT1", false, kPackageTitleId).size() == 1);
+    const std::filesystem::path folder = FindTreeFolder(fixture, "SLOT1");
+    WriteText(folder / "progress.txt", "played here");
+    // Cut off after the header: the files cannot be read.
+    std::filesystem::resize_file(drop / "SLOT1", sizeof(rex::filesystem::XContentPackageHeader));
+
+    const auto result = manager.ImportSaves(drop, true, kPackageTitleId);
+    REQUIRE(result.size() == 1);
+    CHECK(result[0].outcome == Outcome::kFailed);
+    CHECK(ReadText(folder / "progress.txt") == "played here");
+    CHECK(std::filesystem::exists(drop / "SLOT1"));
+    const std::filesystem::path staging = FindTreeFolder(fixture, "staging");
+    CHECK((staging.empty() || std::filesystem::is_empty(staging)));
+  });
+}
+
+REX_TEST_CASE("ImportSaves skips what is not a save of the title", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path drop = fixture.GetRoot() / "drop";
+    WriteSavePackage(drop / "a" / "OTHER", rex::kernel::XContentType::kSavedGame, 0x52455832);
+    WriteSavePackage(drop / "b" / "ADDON", rex::kernel::XContentType::kMarketplaceContent);
+    WriteText(drop / "c" / "note.txt", "not a package");
+
+    const auto result = manager.ImportSaves(drop, true, kPackageTitleId);
+    REQUIRE(result.size() == 2);
+    CHECK(result[0].outcome == Outcome::kSkipped);
+    CHECK(result[1].outcome == Outcome::kSkipped);
+    CHECK(std::filesystem::exists(drop / "a" / "OTHER"));
+    CHECK(std::filesystem::exists(drop / "b" / "ADDON"));
+    CHECK_FALSE(std::filesystem::exists(drop / "done"));
+  });
+}
+
+REX_TEST_CASE("ImportSaves takes a drop folder package once", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path drop = fixture.GetRoot() / "drop";
+    WriteSavePackage(drop / "one" / "SLOT1");
+    WriteSavePackage(drop / "two" / "slot1");
+
+    const auto result = manager.ImportSaves(drop, true, kPackageTitleId);
+    REQUIRE(result.size() == 2);
+    CHECK(result[0].outcome == Outcome::kImported);
+    CHECK(result[1].outcome == Outcome::kSkipped);
+    // The second copy goes too: left, it would replace the save at the next launch.
+    CHECK_FALSE(std::filesystem::exists(drop / "one" / "SLOT1"));
+    CHECK_FALSE(std::filesystem::exists(drop / "two" / "slot1"));
+    CHECK(HasFileNamed(drop / "done", "SLOT1"));
+    CHECK(HasFileNamed(drop / "done", "slot1"));
+
+    CHECK(manager.ImportSaves(drop, true, kPackageTitleId).empty());
+    CHECK(manager.ImportSaves(fixture.GetRoot() / "no such folder", true, kPackageTitleId).empty());
+  });
+}
+
+REX_TEST_CASE("ImportSaves never prunes the backup it has just made", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = fixture.GetRoot() / "source" / "SLOT1";
+    WriteSavePackage(package);
+    REQUIRE(manager.ImportSaves(package, false, kPackageTitleId).size() == 1);
+    // Backups stamped later than now, as a clock that has gone back leaves them.
+    const std::filesystem::path first =
+        manager.ImportSaves(package, false, kPackageTitleId)[0].backup;
+    const std::filesystem::path title_backups = first.parent_path().parent_path().parent_path();
+    for (int i = 0; i < 12; ++i) {
+      std::filesystem::create_directories(title_backups / std::format("29990101-0000{:02}", i));
+    }
+    std::filesystem::create_directories(title_backups / "mine");
+
+    const auto result = manager.ImportSaves(package, false, kPackageTitleId);
+    REQUIRE(result.size() == 1);
+    CHECK(std::filesystem::exists(result[0].backup));
+    CHECK(std::filesystem::exists(title_backups / "mine"));
+  });
+}
+
+REX_TEST_CASE("ImportSaves puts the old save back when it fails part way", "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = fixture.GetRoot() / "source" / "SLOT1";
+    WriteSavePackage(package);
+    REQUIRE(manager.ImportSaves(package, false, kPackageTitleId).size() == 1);
+    const std::filesystem::path folder = FindTreeFolder(fixture, "SLOT1");
+    WriteText(folder / "progress.txt", "played here");
+    const std::filesystem::path headers =
+        folder.parent_path().parent_path() / "Headers" / "00000001";
+    const std::filesystem::path header = headers / "SLOT1.header";
+    REQUIRE(std::filesystem::exists(header));
+
+    // A header folder that takes no change fails the import after the old save has moved: at the
+    // old header's move, then, without an old header, at the new header's write.
+    for (const bool with_header : {true, false}) {
+      if (!with_header) {
+        std::filesystem::remove(header);
+      }
+      std::filesystem::permissions(headers, std::filesystem::perms::owner_write,
+                                   std::filesystem::perm_options::remove);
+      const auto result = manager.ImportSaves(package, false, kPackageTitleId);
+      std::filesystem::permissions(headers, std::filesystem::perms::owner_write,
+                                   std::filesystem::perm_options::add);
+      REQUIRE(result.size() == 1);
+      CHECK(result[0].outcome == Outcome::kFailed);
+      CHECK(result[0].backup.empty());
+      CHECK(ReadText(folder / "progress.txt") == "played here");
+      CHECK(std::filesystem::exists(header) == with_header);
+    }
+  });
+}
+
+REX_TEST_CASE("ImportSaves does not retry a failed package once its save is in",
+              "[xam][content][save]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path drop = fixture.GetRoot() / "drop";
+    WriteSavePackage(drop / "a" / "SLOT1");
+    std::filesystem::resize_file(drop / "a" / "SLOT1",
+                                 sizeof(rex::filesystem::XContentPackageHeader));
+    WriteSavePackage(drop / "b" / "SLOT1");
+
+    const auto result = manager.ImportSaves(drop, true, kPackageTitleId);
+    REQUIRE(result.size() == 2);
+    CHECK(result[0].outcome == Outcome::kFailed);
+    CHECK(result[1].outcome == Outcome::kImported);
+    CHECK_FALSE(std::filesystem::exists(drop / "a" / "SLOT1"));
+    CHECK(manager.ImportSaves(drop, true, kPackageTitleId).empty());
+  });
+}
+

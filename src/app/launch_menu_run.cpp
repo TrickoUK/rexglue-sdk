@@ -19,6 +19,8 @@
 #include <filesystem>
 #include <fstream>
 #include <format>
+#include <fstream>
+#include <optional>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -28,6 +30,13 @@
 
 #include <rex/hid/input_system.h>
 #include <rex/kernel/title_paths.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/kernel/types/xex.h>
+#include <rex/platform/file.h>
+#include <rex/filesystem/file_system_factory.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/kernel/types/content.h>
+#include <rex/module.h>
 #include <rex/launch_menu.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
@@ -301,6 +310,109 @@ std::string CountPacks(const std::filesystem::path& folder) {
                     : std::format("{} installed", count);
 }
 
+constexpr u32 kXex2Magic = 0x58455832;  // 'XEX2'
+
+// The title ID in the header of an XEX2 file, before anything loads it.
+std::optional<u32> ReadXexTitleId(const std::filesystem::path& file) {
+  std::ifstream stream(file, std::ios::binary);
+  kernel::XEXHeader header;
+  if (!stream.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
+      header.magic != kXex2Magic || header.header_count > 1024) {
+    return std::nullopt;
+  }
+  stream.seekg(offsetof(kernel::XEXHeader, headers));
+  for (u32 i = 0; i < header.header_count; ++i) {
+    kernel::XEXOptHeader entry;
+    if (!stream.read(reinterpret_cast<char*>(&entry), sizeof(entry))) {
+      break;
+    }
+    if (entry.key == kernel::kXEXHeaderExecutionInfo) {
+      kernel::XEXOptExecutionInfo info;
+      stream.seekg(static_cast<std::streamoff>(u32(entry.offset)));
+      if (!stream.read(reinterpret_cast<char*>(&info), sizeof(info))) {
+        break;
+      }
+      return info.title_id;
+    }
+  }
+  return std::nullopt;
+}
+
+// The save names ImportSaves would take from the drop folder: saved games of the title, done/ not
+// searched. Read with the package headers alone, before the title and its content manager exist.
+size_t CountWaitingSaves(const std::filesystem::path& folder, u32 title_id) {
+  auto* files = REX_INTERFACE(rex::filesystem::IFileSystemFactory);
+  if (!files) {
+    return 0;
+  }
+  std::vector<std::string> names;
+  std::error_code ec;
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(
+           folder, std::filesystem::directory_options::skip_permission_denied, ec);
+       !ec && it != end; it.increment(ec)) {
+    std::error_code file_ec;
+    if (it->path() == folder / "done") {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file(file_ec)) {
+      continue;
+    }
+    const auto header = files->ReadPackageHeader(it->path());
+    const std::string name = rex::string::PathToUTF8(it->path().filename());
+    if (header && header->metadata.execution_info.title_id == title_id &&
+        static_cast<kernel::XContentType>(header->metadata.content_type) ==
+            kernel::XContentType::kSavedGame &&
+        name.size() <= sizeof(kernel::XCONTENT_AGGREGATE_DATA::file_name_raw) &&
+        std::ranges::none_of(names, [&](const std::string& other) {
+          return rex::string::utf8_equal_case(other, name);
+        })) {
+      names.push_back(name);
+    }
+  }
+  return names.size();
+}
+
+// Offers the saves waiting in title.save_import_dir, so that they are imported only when the player
+// asks. The row is there only when there is something to import.
+void AddSaveImportRow(launch::LaunchMenu& menu, rex::kernel::TitleRuntime& title) {
+  menu.RemoveOption("import_saves");
+  const auto& paths = title.GetTitlePaths();
+  const std::filesystem::path game_root = paths.game_root.Get();
+  const std::filesystem::path folder = paths.save_import_dir.Get();
+  std::error_code ec;
+  if (folder.empty() || game_root.empty() || !std::filesystem::is_directory(folder, ec)) {
+    return;
+  }
+  std::string entry = paths.entry.Get();
+  std::ranges::replace(entry, '\\', '/');
+  const std::optional<u32> title_id =
+      ReadXexTitleId(rex::platform::ResolveEntryCase(game_root, entry));
+  if (!title_id) {
+    // A package or disc image game source, for one.
+    REXLOG_INFO("launch menu: no Import saves row, the game's title ID cannot be read from {}",
+                rex::string::PathToUTF8(game_root));
+    return;
+  }
+  const size_t count = CountWaitingSaves(folder, *title_id);
+  if (count == 0) {
+    return;
+  }
+  REXLOG_INFO("launch menu: {} save(s) waiting to be imported", count);
+  (void)menu.AddOption({
+      .id = "import_saves",
+      .label = "Import saves",
+      .group = "Saves",
+      .order = 800,
+      .help = "Console saves waiting to be imported. A save that is replaced is backed up first.",
+      .choices = {{.label = "No", .values = {{"title.import_saves", "false"}}},
+                  {.label = std::format("Yes, {}", count),
+                   .values = {{"title.import_saves", "true"}},
+                   .note = "replaces the current save"}},
+  });
+}
+
 }  // namespace
 
 void TitleApp::RegisterLaunchMenuDefaults() {
@@ -391,6 +503,7 @@ bool TitleApp::RunLaunchMenu() {
     REXLOG_INFO("launch menu: shown, a pad button was held during boot");
   }
 
+  AddSaveImportRow(menu, GetTitleRuntime());
   const std::vector<launch::LaunchOption> options = menu.GetOptions();
   menu.RefreshBase(REX_SETTINGS());
   const auto base = menu.GetBase();
@@ -511,6 +624,10 @@ bool TitleApp::RunLaunchMenu() {
     std::vector<std::string> args(GetCommandLine().GetAll().begin(),
                                   GetCommandLine().GetAll().end());
     REXLOG_INFO("launch menu: a changed setting applies on the next start, restarting");
+    // Not saved to the player's file, so the next process is told on its command line.
+    if (GetTitleRuntime().GetTitlePaths().import_saves.Get()) {
+      args.push_back("--title.import_saves=true");
+    }
     ::rex::app::RequestRestart(launch::RestartArguments(args));
     return false;
   }

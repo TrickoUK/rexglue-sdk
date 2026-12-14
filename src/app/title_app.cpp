@@ -19,6 +19,7 @@
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
 #include <rex/ui/ui_system.h>
+#include <rex/xam/content_manager.h>
 
 #include "app/lifecycle.h"
 #include "ui/ui_control.h"
@@ -91,6 +92,7 @@ struct TitleApp::State {
   bool unloading = false;
   bool stopped = false;
   bool menu_done = false; /**< The launch menu ran or was skipped; a restart goes straight in. */
+  bool saves_imported = false; /**< title.import_saves was acted on; a restart does not again. */
 };
 
 TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
@@ -176,6 +178,7 @@ Result<void> TitleApp::LaunchTitle() {
     state_->exit_guard = title.OnTitleExit([this](rex::kernel::TitleExitReason reason) {
       GetUI().PostTask([this, reason] { OnTitleExit(reason); });
     });
+    ImportWaitingSaves(title);
     if (auto hooked = OnTitleLaunch(title); !hooked) {
       title.Unload();
       return Fail("OnTitleLaunch", hooked.error());
@@ -188,6 +191,35 @@ Result<void> TitleApp::LaunchTitle() {
   }();
   SetPhase(launched ? AppPhase::kTitleRunning : AppPhase::kRunning);
   return launched;
+}
+
+void TitleApp::ImportWaitingSaves(rex::kernel::TitleRuntime& title) {
+  if (state_->saves_imported || !title.GetTitlePaths().import_saves.Get()) {
+    return;
+  }
+  state_->saves_imported = true;
+  const std::filesystem::path folder = title.GetTitlePaths().save_import_dir.Get();
+  if (folder.empty()) {
+    return;
+  }
+  size_t failed = 0;
+  bool left_in_backups = false;  // An old save that could not be put back.
+  for (const rex::xam::SaveImportEntry& entry :
+       title.GetContentManager().ImportSaves(folder, /*consume=*/true)) {
+    if (entry.outcome == rex::xam::SaveImportEntry::Outcome::kFailed) {
+      ++failed;
+      left_in_backups = left_in_backups || !entry.backup.empty();
+    }
+  }
+  if (failed == 0) {
+    return;
+  }
+  if (rex::ui::IUISystem* ui = FindUI(); ui && ui->HasWindow()) {
+    ui->ShowMessage(MessageType::kWarning, GetName(),
+                    std::format("{} save(s) could not be imported; {}. See the log.", failed,
+                                left_in_backups ? "an old save is left in the backups folder"
+                                                : "your saves are as they were"));
+  }
 }
 
 void TitleApp::UnloadTitle() {

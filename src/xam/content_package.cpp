@@ -113,6 +113,7 @@ PackageInfo BuildPackageInfo(const filesystem::XContentPackageHeader& header) {
   std::copy(std::begin(header.header.content_id), std::end(header.header.content_id),
             info.content_id.begin());
   info.license_mask = detail::PackageLicenseMask(header.header);
+  info.profile_id = metadata.profile_id;
   const u32 thumbnail_size =
       std::min<u32>(metadata.thumbnail_size, static_cast<u32>(sizeof(metadata.thumbnail)));
   info.thumbnail.assign(metadata.thumbnail, metadata.thumbnail + thumbnail_size);
@@ -220,6 +221,107 @@ std::string ContentIdName(const std::array<u8, 20>& content_id) {
     name += std::format("{:02X}", byte);
   }
   return name;
+}
+
+constexpr std::string_view kBackupsDirName = "backups";
+constexpr std::string_view kImportDoneDirName = "done";
+constexpr size_t kBackupsKept = 10;
+
+// To the millisecond: a name freed by pruning must not be taken again, it would sort as the oldest.
+std::string TimeStamp() {
+  return std::format("{:%Y%m%d-%H%M%S}", std::chrono::floor<std::chrono::milliseconds>(
+                                             std::chrono::system_clock::now()));
+}
+
+// parent/stamp, with a number added when it is taken.
+std::filesystem::path NewStampedPath(const std::filesystem::path& parent) {
+  const std::string stamp = TimeStamp();
+  std::filesystem::path path = parent / stamp;
+  std::error_code ec;
+  for (int i = 2; std::filesystem::exists(path, ec); ++i) {
+    path = parent / std::format("{}-{:03}", stamp, i);
+  }
+  return path;
+}
+
+std::error_code Rename(const std::filesystem::path& from, const std::filesystem::path& to) {
+  std::error_code ec;
+  std::filesystem::create_directories(to.parent_path(), ec);
+  if (ec) {
+    return ec;
+  }
+  return RetryWhileHeld([&] {
+    std::error_code moved;
+    std::filesystem::rename(from, to, moved);
+    return moved;
+  });
+}
+
+// Removes the oldest of a title's backup folders, whose names sort by time. `keep`, the folder of
+// this run, stays whatever the clock said when it was named, and so does anything not named as a
+// stamp.
+void PruneBackups(const std::filesystem::path& title_backups, const std::filesystem::path& keep) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> folders;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(title_backups, ec); !ec && it != end;
+       it.increment(ec)) {
+    const std::string name = rex::string::PathToUTF8(it->path().filename());
+    if (it->path() != keep && name.size() > 8 && name[8] == '-' &&
+        std::ranges::all_of(name.substr(0, 8), [](char c) { return c >= '0' && c <= '9'; })) {
+      folders.push_back(it->path());
+    }
+  }
+  if (folders.size() < kBackupsKept) {
+    return;
+  }
+  std::ranges::sort(folders);
+  for (size_t i = 0; i <= folders.size() - kBackupsKept; ++i) {
+    std::filesystem::remove_all(folders[i], ec);
+  }
+}
+
+// Removes what imports cut off part way (a crash, a kill) left behind. An hour old, so another
+// process's import is not taken from under it.
+void RemoveStaleStaging(const std::filesystem::path& staging_root) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> stale;
+  const auto limit = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(staging_root, ec); !ec && it != end;
+       it.increment(ec)) {
+    std::error_code time_ec;
+    if (it->last_write_time(time_ec) < limit && !time_ec) {
+      stale.push_back(it->path());
+    }
+  }
+  for (const std::filesystem::path& path : stale) {
+    std::filesystem::remove_all(path, ec);
+  }
+}
+
+// Every file of a folder of save packages but those in its done/, sorted.
+std::vector<std::filesystem::path> ListDropFiles(const std::filesystem::path& folder) {
+  const std::filesystem::path done_root = folder / kImportDoneDirName;
+  std::vector<std::filesystem::path> files;
+  std::error_code ec;
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(
+           folder, std::filesystem::directory_options::skip_permission_denied, ec);
+       !ec && it != end; it.increment(ec)) {
+    std::error_code file_ec;
+    if (it->path() == done_root) {
+      it.disable_recursion_pending();
+    } else if (it->is_regular_file(file_ec)) {
+      files.push_back(it->path());
+    }
+  }
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    REXSYS_WARN("save import: listing of '{}' stopped, {}", rex::string::PathToUTF8(folder),
+                ec.message());
+  }
+  std::ranges::sort(files);
+  return files;
 }
 
 }  // namespace
@@ -969,6 +1071,266 @@ void ContentManager::SaveEnableEntriesLocked(std::vector<std::string>& warnings)
     warnings.push_back(
         std::format("the content state is not saved, {}", written.error().GetDescription()));
   }
+}
+
+Result<void> ContentManager::ImportSavePackage(const std::filesystem::path& package_path,
+                                               const PackageInfo& info,
+                                               kernel::XCONTENT_AGGREGATE_DATA data,
+                                               const std::filesystem::path& backup_dir,
+                                               std::filesystem::path& backup) {
+  const u64 xuid = user_profile_.GetXUID();
+  const std::filesystem::path save_path = ResolvePackagePath(xuid, data);
+  const std::filesystem::path header_path = ResolveHeaderPathFor(xuid, data);
+  {
+    std::unique_lock lock(mutex_);
+    install_done_.wait(lock, [&] { return !IsInstalling(save_path); });
+    if (IsContentOpen(data)) {
+      return Err(filesystem::BuildError(filesystem::FileSystemError::kExists, "the save is open"));
+    }
+    installing_.push_back(save_path);
+  }
+  const rex::ScopeGuard finish_import([this, &save_path] {
+    {
+      std::lock_guard lock(mutex_);
+      std::erase(installing_, save_path);
+    }
+    install_done_.notify_all();
+  });
+  const auto failed = [](std::string_view what, const std::error_code& ec) {
+    return Err(filesystem::BuildError(filesystem::FileSystemError::kIO,
+                                      std::format("{}, {}", what, ec.message())));
+  };
+
+  // Extracted outside the save tree, so a half written folder is never listed as a save.
+  const std::filesystem::path staging = NewStampedPath(root_path_ / kBackupsDirName / "staging");
+  std::error_code ec;
+  const rex::ScopeGuard remove_staging([&staging] {
+    std::error_code removed;
+    std::filesystem::remove_all(staging, removed);
+  });
+  REX_TRY(std::unique_ptr<filesystem::IContainerImage> container,
+          title_.file_system_factory.OpenContainer(package_path));
+  std::filesystem::create_directories(staging.parent_path(), ec);
+  REX_TRY_VOID(container->Extract(staging));
+  if (!info.thumbnail.empty()) {
+    if (auto written =
+            platform::WriteHostFile(staging / detail::kThumbnailFileName, info.thumbnail);
+        !written) {
+      REXSYS_WARN("the thumbnail write failed, {}", written.error().GetDescription());
+    }
+  }
+
+  const std::filesystem::path old_save = backup_dir / "00000001" / save_path.filename();
+  const std::filesystem::path old_header = backup_dir / detail::kGameContentHeaderDirName /
+                                           "00000001" / header_path.filename();
+  bool save_moved = false;
+  bool header_moved = false;
+  bool placed = false;
+  bool complete = false;
+  const rex::ScopeGuard restore([&] {
+    if (complete) {
+      return;
+    }
+    std::error_code undo_ec;
+    if (placed) {
+      std::filesystem::remove_all(save_path, undo_ec);
+      std::filesystem::remove(header_path, undo_ec);
+    }
+    if (save_moved && !Rename(old_save, save_path)) {
+      backup.clear();
+    }
+    if (header_moved) {
+      (void)Rename(old_header, header_path);
+    }
+  });
+  if (std::filesystem::exists(save_path, ec)) {
+    if (const auto moved = Rename(save_path, old_save)) {
+      return failed("the old save cannot be moved to the backups", moved);
+    }
+    save_moved = true;
+    backup = old_save;
+  }
+  if (std::filesystem::exists(header_path, ec)) {
+    if (const auto moved = Rename(header_path, old_header)) {
+      return failed("the old save's header cannot be moved to the backups", moved);
+    }
+    header_moved = true;
+  }
+  if (const auto moved = Rename(staging, save_path)) {
+    return failed("the save cannot be moved into place", moved);
+  }
+  placed = true;
+  if (auto written = WriteContentHeaderFile(xuid, data); !written) {
+    return Err(filesystem::BuildError(filesystem::FileSystemError::kIO,
+                                      "cannot write the save's header file"));
+  }
+  complete = true;
+  return Ok();
+}
+
+std::vector<SaveImportEntry> ContentManager::ImportSaves(const std::filesystem::path& source,
+                                                         bool consume, u32 title_id) {
+  using Outcome = SaveImportEntry::Outcome;
+  std::vector<SaveImportEntry> result;
+  std::error_code ec;
+  const std::filesystem::file_status status = std::filesystem::status(source, ec);
+  if (!std::filesystem::exists(status)) {
+    if (!consume) {
+      REXSYS_WARN("save import: '{}' does not exist", rex::string::PathToUTF8(source));
+    }
+    return result;
+  }
+  if (title_id == kernel::kRunningTitleID) {
+    const std::optional<u32> running = FindRunningTitleID();
+    if (!running) {
+      REXSYS_WARN("save import: '{}' is not imported, no title is running",
+                  rex::string::PathToUTF8(source));
+      return result;
+    }
+    title_id = *running;
+  }
+
+  const bool is_folder = std::filesystem::is_directory(status);
+  const std::filesystem::path base = is_folder ? source : source.parent_path();
+  const std::filesystem::path done_root = base / kImportDoneDirName;
+  const std::vector<std::filesystem::path> files =
+      is_folder ? ListDropFiles(source) : std::vector<std::filesystem::path>{source};
+
+  const std::filesystem::path title_backups =
+      root_path_ / kBackupsDirName / std::format("{:08X}", title_id);
+  std::optional<std::filesystem::path> backup_dir;
+  std::optional<std::filesystem::path> done_dir;
+  RemoveStaleStaging(root_path_ / kBackupsDirName / "staging");
+  // The saves imported in this run, name and file: two profiles' saves share a name.
+  std::vector<std::pair<std::string, std::filesystem::path>> taken;
+  bool changed = false;
+  for (const std::filesystem::path& file : files) {
+    auto inspected = InspectPackage(file);
+    if (!inspected) {
+      continue;
+    }
+    SaveImportEntry entry;
+    entry.path = file;
+    entry.info = std::move(*inspected);
+    const std::string name = rex::string::PathToUTF8(file.filename());
+    const auto first = std::ranges::find_if(taken, [&](const auto& save) {
+      return rex::string::utf8_equal_case(save.first, name);
+    });
+
+    // Moves a package of the drop folder into done/, so that no later launch imports it.
+    std::filesystem::path package = file;
+    const auto consume_package = [&] {
+      if (!consume) {
+        return std::error_code();
+      }
+      if (!done_dir) {
+        done_dir = NewStampedPath(done_root);
+      }
+      package = *done_dir / (is_folder ? file.lexically_relative(source) : file.filename());
+      return Rename(file, package);
+    };
+
+    if (entry.info.title_id != title_id) {
+      entry.reason = std::format("it belongs to title {:08X}", entry.info.title_id);
+    } else if (entry.info.content_type != kernel::XContentType::kSavedGame) {
+      entry.reason = std::format("type {:08X} is not a saved game",
+                                 static_cast<u32>(entry.info.content_type));
+    } else if (name.size() > sizeof(kernel::XCONTENT_AGGREGATE_DATA::file_name_raw)) {
+      entry.reason = "its file name is longer than a save name";
+    } else if (first != taken.end()) {
+      // Left in the drop folder it would be imported next launch, over the progress made since.
+      entry.reason = std::format("'{}' has the same save name and was imported",
+                                 rex::string::PathToUTF8(first->second));
+      (void)consume_package();
+    } else {
+      kernel::XCONTENT_AGGREGATE_DATA data;
+      data.device_id = std::to_underlying(rex::xam::DummyDeviceID::kHDD);
+      data.content_type = kernel::XContentType::kSavedGame;
+      data.title_id = title_id;
+      data.xuid = 0;
+      data.SetFileName(name);
+      const auto english = entry.info.display_names.find(kernel::XLanguage::kEnglish);
+      data.SetDisplayName(english != entry.info.display_names.end() && !english->second.empty()
+                              ? english->second
+                              : rex::string::PathToUTF16(file.filename()));
+
+      // Moved out of the drop folder first: a file that cannot be moved would be imported again
+      // at every launch, over the progress made since.
+      if (const std::error_code moved = consume_package()) {
+        entry.reason = std::format("it cannot be moved to '{}', {}",
+                                   rex::string::PathToUTF8(done_root), moved.message());
+      } else {
+        if (!backup_dir) {
+          backup_dir = NewStampedPath(title_backups);
+        }
+        if (auto imported =
+                ImportSavePackage(package, entry.info, data, *backup_dir, entry.backup)) {
+          entry.outcome = Outcome::kImported;
+          taken.emplace_back(name, file);
+          changed = true;
+        } else {
+          entry.outcome = Outcome::kFailed;
+          entry.reason = imported.error().GetDescription();
+          // Set only when the old save could not be put back.
+          if (!entry.backup.empty()) {
+            entry.reason += std::format("; the old save is in '{}'",
+                                        rex::string::PathToUTF8(entry.backup));
+          }
+          if (consume) {
+            (void)Rename(package, file);
+          }
+        }
+      }
+    }
+
+    const std::string line = std::format(
+        "save import: '{}' title {:08X} profile {:016X}", rex::string::PathToUTF8(file),
+        entry.info.title_id, entry.info.profile_id);
+    switch (entry.outcome) {
+      case Outcome::kImported:
+        REXSYS_INFO("{} imported{}", line,
+                    entry.backup.empty()
+                        ? ""
+                        : std::format(", the old save is in '{}'",
+                                      rex::string::PathToUTF8(entry.backup)));
+        break;
+      case Outcome::kSkipped:
+        REXSYS_INFO("{} skipped, {}", line, entry.reason);
+        break;
+      case Outcome::kFailed:
+        REXSYS_WARN("{} failed, {}", line, entry.reason);
+        break;
+    }
+    result.push_back(std::move(entry));
+  }
+  // A package that failed goes too once another of its name is in: retried at a later launch, it
+  // would replace the save with the progress made since.
+  for (SaveImportEntry& entry : result) {
+    if (!consume || entry.outcome != Outcome::kFailed) {
+      continue;
+    }
+    const std::string name = rex::string::PathToUTF8(entry.path.filename());
+    if (std::ranges::any_of(taken, [&](const auto& save) {
+          return rex::string::utf8_equal_case(save.first, name);
+        })) {
+      if (!done_dir) {
+        done_dir = NewStampedPath(done_root);
+      }
+      const std::filesystem::path to =
+          *done_dir / (is_folder ? entry.path.lexically_relative(source) : entry.path.filename());
+      if (const std::error_code moved = Rename(entry.path, to)) {
+        REXSYS_WARN("save import: '{}' cannot be moved away, {}",
+                    rex::string::PathToUTF8(entry.path), moved.message());
+      }
+    }
+  }
+  if (changed) {
+    if (std::error_code ec_backup; std::filesystem::exists(*backup_dir, ec_backup)) {
+      PruneBackups(title_backups, *backup_dir);
+    }
+    NotifyContentChanged();
+  }
+  return result;
 }
 
 }  // namespace rex::xam

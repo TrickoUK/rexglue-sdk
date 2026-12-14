@@ -178,6 +178,8 @@ class REX_APP_API TitleApp : public App {
    * the next start.
    */
   bool RunLaunchMenu();
+  /** Imports the waiting saves of the loaded title when title.import_saves asks for it, once. */
+  void ImportWaitingSaves(rex::kernel::TitleRuntime& title);
 
   /**
    * Installs or updates the title's files when install.dir is set, showing progress and errors.

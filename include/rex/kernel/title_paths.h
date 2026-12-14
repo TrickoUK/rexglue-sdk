@@ -42,6 +42,19 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               "launch, its subfolders included. A package deleted in game comes back at the next "
               "launch. Title updates go through update_root. Empty installs nothing",
               kLockedInGame);
+  REX_SETTING(std::filesystem::path, save_import_dir, "{app.user_root}/import",
+              "Folder for console save packages waiting to be imported. Nothing is imported "
+              "until the player asks (the launch menu's Import saves, or title.import_saves)",
+              kLockedInGame);
+  REX_SETTING(bool, import_saves, false,
+              "Import this title's saves waiting in title.save_import_dir at this start, and move "
+              "their packages to done/ inside it",
+              kNoSave);
+  REX_SETTING(std::filesystem::path, import_save, "",
+              "A console save package, or a folder of them, imported at this launch and left "
+              "where it is. For the command line: in a config file it would replace the save at "
+              "every launch",
+              kLockedInGame);
   REX_SETTING(std::filesystem::path, metadata_root, "",
               "Achievement icons and other title metadata. When empty, the runtime searches near "
               "title.game_root",

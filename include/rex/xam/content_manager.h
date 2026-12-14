@@ -52,6 +52,7 @@ struct PackageInfo {
   std::array<u8, 20> content_id{}; /**< The SHA1 of the metadata that names the package. */
   u32 license_mask = 0;            /**< The OR of the license bits of every license entry. */
   std::vector<u8> thumbnail;       /**< A PNG, empty when the package has none. */
+  u64 profile_id = 0;              /**< The XUID of the profile that owns the package. */
 };
 
 /** How InstallContent places a package. */
@@ -85,6 +86,20 @@ struct FolderInstallEntry {
   Outcome outcome = Outcome::kSkipped;
   std::string reason;
   PackageInfo info; /**< The header facts, empty when the file is not a content package. */
+};
+
+/** What ImportSaves did with one content package. */
+struct SaveImportEntry {
+  enum class Outcome {
+    kImported, /**< Extracted into the save tree. */
+    kSkipped,  /**< Not imported, see reason. */
+    kFailed,   /**< Not imported after an error, see reason. The old save is as it was. */
+  };
+  std::filesystem::path path; /**< The package file as found. */
+  Outcome outcome = Outcome::kSkipped;
+  std::string reason;
+  std::filesystem::path backup; /**< Where the replaced save went, empty when there was none. */
+  PackageInfo info;
 };
 
 class IContentManager : public NonCopyable {
@@ -233,6 +248,30 @@ class IContentManager : public NonCopyable {
    */
   virtual std::vector<FolderInstallEntry> InstallContentFolder(
       const std::filesystem::path& folder, u32 title_id = kernel::kRunningTitleID) = 0;
+
+  /**
+   * Imports the saved games of the running title from console save packages (STFS "CON" files)
+   * into the signed in profile's save tree, keeping each package's file name, which is the name
+   * the title opens it by. The package's owner, console and signature are not checked. Call it
+   * before the title runs.
+   *
+   * A save that is already there is moved to backups/<title ID>/<time>/ under the user data root,
+   * laid out as the title's folder of a profile is, so copying it back restores it. The newest 10
+   * of those folders are kept. A package that fails leaves the old save as it was. Saves of other
+   * titles and other content are skipped with a reason, and files that are not content packages
+   * are passed over.
+   *
+   * @param source A package file, or a folder searched with its subfolders.
+   * @param consume For a drop folder: each package of this title is moved to done/<time>/ inside
+   *        the folder before it is imported, so it is imported once; it is moved back when the
+   *        import fails, and the done folder is not searched. A source that does not exist is
+   *        then quiet.
+   * @param title_id The title, 0xFFFFFFFF for the running title.
+   * @return One entry per content package found, sorted by path.
+   */
+  virtual std::vector<SaveImportEntry> ImportSaves(const std::filesystem::path& source,
+                                                   bool consume,
+                                                   u32 title_id = kernel::kRunningTitleID) = 0;
 
   /**
    * Enables or disables an installed package. A disabled package is absent from ListContent,

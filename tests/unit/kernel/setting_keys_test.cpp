@@ -61,6 +61,8 @@ constexpr Expected kSettings[] = {
     {"title.game_root", ""},
     {"title.game_writable", "false"},
     {"title.update_root", ""},
+    {"title.save_import_dir", "{app.user_root}/import"},
+    {"title.import_save", ""},
     {"title.metadata_root", ""},
     {"title.entry", "default.xex"},
     {"title.imports", ""},

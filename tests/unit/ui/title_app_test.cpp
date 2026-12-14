@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 #include "object_app.h"
+#include "fixture_dir.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,10 +31,12 @@
 #include <rex/app/app.h>
 #include <rex/path_settings.h>
 #include <rex/cli.h>
+#include <rex/filesystem/stfs.h>
 #include <rex/platform/thread.h>
 #include <rex/app_info.h>
 #include <rex/platform/sync.h>
 #include <rex/ui/ui_system.h>
+#include <rex/xam/content_manager.h>
 #include <rex/app/title_app.h>
 #include <rex/launch_menu.h>
 #include <rex/logging/logger.h>
@@ -790,3 +793,59 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: a shutdown during the menu loads
   app.Run();
   CHECK(app.Shutdown() == 0);
 }
+
+namespace {
+
+// A made-up save of the test title, waiting in the app's default drop folder.
+std::filesystem::path DropSave(const MenuStepApp& app) {
+  const std::filesystem::path package = app.Folder() / "user" / "import" / "SLOT1";
+  std::filesystem::create_directories(package.parent_path());
+  std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", package);
+  std::fstream stream(package, std::ios::in | std::ios::out | std::ios::binary);
+  rex::filesystem::XContentPackageHeader header;
+  stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+  header.metadata.execution_info.title_id = rex::test::kTitleId;
+  header.metadata.content_type = rex::kernel::XContentType::kSavedGame;
+  stream.seekp(0);
+  stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+  REQUIRE(stream);
+  return package;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "a waiting save is not imported unless the player asks",
+                     "[ui][title_app][save]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=1"}));
+  const std::filesystem::path package = DropSave(app);
+  const auto lines = LaunchAndCaptureLog(app);
+  // Offered in the menu, and the countdown leaves it where it is.
+  CHECK(AnyLine(lines, "launch menu: 1 save(s) waiting to be imported"));
+  CHECK(AnyLine(lines, "Import saves No"));
+  // A "Yes" picked in the menu must not end up in the player's settings file.
+  const auto setting = REX_SETTINGS().Find("title.import_saves");
+  REQUIRE(setting);
+  CHECK((*setting)->GetConstraints().no_save);
+  CHECK(std::filesystem::exists(package));
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "title.import_saves imports the waiting save once",
+                     "[ui][title_app][save]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--title.import_saves=true"}));
+  const std::filesystem::path package = DropSave(app);
+  REQUIRE(app.LaunchTitle());
+  CHECK_FALSE(std::filesystem::exists(package));
+  const auto saves = app.GetTitleRuntime().GetContentManager().ListContent(
+      1, 0xB13EBABEBABEBABE, rex::kernel::XContentType::kSavedGame, rex::test::kTitleId);
+  REQUIRE(saves.size() == 1);
+  CHECK(saves[0].GetFileName() == "SLOT1");
+
+  const std::filesystem::path again = DropSave(app);
+  app.Restart();
+  CHECK(std::filesystem::exists(again));
+  CHECK(app.Shutdown() == 0);
+}
+

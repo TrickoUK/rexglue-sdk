@@ -77,6 +77,7 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::string audio_driver = "count";
   std::filesystem::path content_install_dir;
+  std::filesystem::path import_save;
 
   rex::test::BodyFailure failure;
 
@@ -113,6 +114,10 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
     if (!content_install_dir.empty()) {
       REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.content_install_dir",
                                     content_install_dir.string()));
+    }
+    if (!import_save.empty()) {
+      REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.import_save",
+                                    import_save.string()));
     }
     return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
   }
@@ -465,3 +470,40 @@ REX_TEST_CASE_METHOD(Fixture, "launch installs the add-ons of title.content_inst
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "launch imports title.import_save once per process",
+                     "[kernel][title][content][save]") {
+  rex::test::TempFolder source{"rex_save_once_"};
+  LaunchApp app;
+  app.import_save = source.path / "SLOT1";
+  app.body = [&](LaunchApp&) {
+    for (const bool first : {true, false}) {
+      rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+      REQUIRE(title.Load());
+      if (first) {
+        // A made-up save of the test title.
+        std::filesystem::copy_file(rex::test::GetFixtureFolder() / "stfs_con.bin", app.import_save);
+        std::fstream stream(app.import_save, std::ios::in | std::ios::out | std::ios::binary);
+        rex::filesystem::XContentPackageHeader header;
+        stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+        header.metadata.execution_info.title_id = title.GetTitleID();
+        header.metadata.content_type = rex::kernel::XContentType::kSavedGame;
+        stream.seekp(0);
+        stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        REQUIRE(stream);
+      }
+      REQUIRE(title.Launch());
+      const auto saves = title.GetContentManager().ListContent(
+          1, 0xB13EBABEBABEBABE, rex::kernel::XContentType::kSavedGame, title.GetTitleID());
+      // The second launch finds the save deleted and does not bring it back.
+      CHECK(saves.size() == (first ? 1u : 0u));
+      if (first) {
+        REQUIRE(title.GetContentManager().DeleteContent(0xB13EBABEBABEBABE, saves.at(0)));
+      }
+      title.Unload();
+    }
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
