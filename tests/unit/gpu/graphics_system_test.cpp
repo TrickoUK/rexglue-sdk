@@ -508,9 +508,11 @@ struct NullVblankRun {
   double seconds = 0.0;
 };
 
-NullVblankRun RunNullVblanks(GraphicsApp& app, std::chrono::milliseconds duration) {
+NullVblankRun RunNullVblanks(GraphicsApp& app, rex::codegen::ToolRuntime& tool,
+                             std::chrono::milliseconds duration) {
   NullVblankRun run;
-  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  // The opened title's address space: only one may exist at a time.
+  rex::test::FakeTitleContext title(*StateOf(tool.GetRuntime()).GetAddressSpace());
   rex::gpu::IGraphicsControl* control = app.GetGraphicsControl();
   REQUIRE(control != nullptr);
   rex::TitleInfo info;
@@ -539,7 +541,7 @@ REX_TEST_CASE("with no driver the title still gets vblank interrupts at the refr
   auto tool = app.OpenTitle();
   REQUIRE(tool);
   CHECK_FALSE(app.GetGraphics().HasDriver());
-  const NullVblankRun run = RunNullVblanks(app, 500ms);
+  const NullVblankRun run = RunNullVblanks(app, *tool, 500ms);
   CAPTURE(run.vblanks, run.seconds);
   // 60 Hz with slack for a loaded machine; never more than the clock allows plus one catch-up.
   CHECK(run.vblanks >= static_cast<rex::u32>(run.seconds * 60.0 * 0.5));
@@ -554,7 +556,7 @@ REX_TEST_CASE("gpu.null_vblank=false turns the no-driver vblank interrupts off",
   REQUIRE(tool);
   REQUIRE(app.GetGraphics().GetSettings().null_vblank.SetText(rex::SettingLayer::kRuntime,
                                                               "false"));
-  const NullVblankRun run = RunNullVblanks(app, 200ms);
+  const NullVblankRun run = RunNullVblanks(app, *tool, 200ms);
   CHECK(run.vblanks == 0);
 }
 
@@ -563,7 +565,7 @@ REX_TEST_CASE("gpu.vblank_rate sets the no-driver vblank rate", "[gpu]") {
   auto tool = app.OpenTitle();
   REQUIRE(tool);
   REQUIRE(app.GetGraphics().GetSettings().vblank_rate.SetText(rex::SettingLayer::kRuntime, "20"));
-  const NullVblankRun run = RunNullVblanks(app, 500ms);
+  const NullVblankRun run = RunNullVblanks(app, *tool, 500ms);
   CAPTURE(run.vblanks, run.seconds);
   CHECK(run.vblanks >= static_cast<rex::u32>(run.seconds * 20.0 * 0.5));
   CHECK(run.vblanks <= static_cast<rex::u32>(run.seconds * 20.0) + 5);
