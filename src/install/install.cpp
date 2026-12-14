@@ -41,8 +41,10 @@ constexpr size_t kChunk = size_t{4} << 20;
 constexpr size_t kHeaderSize = sizeof(fs::XContentPackageHeader);
 constexpr std::string_view kWork = ".installing";
 constexpr std::string_view kMarker = "install.txt";
+/** Failures of one add-on source before it is left alone: a drive may fail once. */
+constexpr std::ptrdiff_t kTries = 3;
 constexpr std::string_view kSystemUpdate = "$SystemUpdate";
-/** Add-ons whose source could not be read, so they are not tried again at every start. */
+/** Add-ons whose source could not be read, a line per failure. */
 constexpr std::string_view kFailed = "failed-addons.txt";
 /** The marker of an install that is moving its folders into place. */
 constexpr std::string_view kUnfinished = "rexinstall 1 unfinished\n";
@@ -478,11 +480,11 @@ std::string FailedLine(const Package& addon) {
                      addon.path.string());
 }
 
-std::set<std::string> ReadLines(const stdfs::path& path) {
-  std::set<std::string> lines;
+std::vector<std::string> ReadLines(const stdfs::path& path) {
+  std::vector<std::string> lines;
   std::ifstream stream(path, std::ios::binary);
   for (std::string line; std::getline(stream, line);) {
-    lines.insert(line);
+    lines.push_back(line);
   }
   return lines;
 }
@@ -651,10 +653,10 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
       present.insert(package.content_id);
     }
   }
-  const std::set<std::string> failed = ReadLines(dest / kFailed);
+  const std::vector<std::string> failed = ReadLines(dest / kFailed);
   std::vector<Package> addons;
   for (const Package& addon : selection.addons) {
-    if (!present.contains(addon.content_id) && !failed.contains(FailedLine(addon))) {
+    if (!present.contains(addon.content_id) && std::ranges::count(failed, FailedLine(addon)) < kTries) {
       addons.push_back(addon);
     }
   }
@@ -749,7 +751,7 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
     } else if (!meter.stopped) {
       // A bad add-on does not stop the game from being played.
       report.notes.push_back(std::format("{}: {}", addon.name, added.error().message));
-      // A source that cannot be read will not read next time either; a full or failing disk might.
+      // Counted only for the source: a full or failing install disk is another matter.
       if (added.error().category == ErrorCategory::kIO) {
         std::ofstream(dest / kFailed, std::ios::binary | std::ios::app) << FailedLine(addon) << '\n';
       }

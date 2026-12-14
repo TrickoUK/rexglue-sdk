@@ -361,7 +361,8 @@ REX_TEST_CASE("Install stops when asked and finishes the next time", "[install]"
   CHECK(IsInstalled(spec, dest));
 }
 
-REX_TEST_CASE("A bad add-on leaves the game playable and is not retried", "[install]") {
+REX_TEST_CASE("A bad add-on leaves the game playable and is given up after three tries",
+              "[install]") {
   Factory factory;
   rex::test::TempFolder temp;
   const auto source = temp.path / "original";
@@ -382,6 +383,11 @@ REX_TEST_CASE("A bad add-on leaves the game playable and is not retried", "[inst
   CHECK_FALSE(stdfs::exists(dest / ".installing"));
   CHECK(ReadAll(source / "bad.zip") == zip);
 
+  for (int i = 0; i < 2; ++i) {
+    report = Install(spec, Select(spec, ScanOne(source)), *factory.files, dest);
+    REQUIRE(report);
+    CHECK(report->notes.size() == 1);
+  }
   report = Install(spec, Select(spec, ScanOne(source)), *factory.files, dest);
   REQUIRE(report);
   CHECK(report->notes.empty());

@@ -323,11 +323,11 @@ bool TitleApp::RunInstall() {
 
   rex::kernel::TitlePaths& paths = GetTitleRuntime().GetTitlePaths();
   // The installed folder is what was checked, so it replaces whatever another layer set, a folder
-  // it lacks included.
+  // it lacks included. Locked, so that saving the settings never writes these paths to a file.
   const auto point = [&](auto& setting, const stdfs::path& path) {
     const std::string text =
         stdfs::is_directory(path, ec) ? rex::string::PathToUTF8(path) : std::string();
-    if (auto set = setting.SetText(SettingLayer::kRuntime, text); !set) {
+    if (auto set = setting.SetText(SettingLayer::kLock, text); !set) {
       REXLOG_WARN("install: {}", set.error().message);
     }
   };
