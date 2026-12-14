@@ -4,6 +4,7 @@
 #include <format>
 #include <set>
 #include <system_error>
+#include <utility>
 
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
@@ -806,6 +807,37 @@ void TitleState::ReportTitleExit(TitleExitReason reason) {
   }
 }
 
+namespace {
+
+/**
+ * A guest path with its file name as the file system has it, for the game files check's log line
+ * and screen: the title's paths may name a file in another case than the disc (default.xex for
+ * DEFAULT.XEX). The path as given when the file is not there.
+ */
+std::string NameAsFound(filesystem::IFileSystem& files, const std::string& path) {
+  auto found = files.Stat(path);
+  if (!found || found->name.empty()) {
+    return path;
+  }
+  const size_t slash = path.find_last_of("\\/:");
+  return path.substr(0, slash == std::string::npos ? 0 : slash + 1) + found->name;
+}
+
+/**
+ * The module and patch paths of a mismatch as found on disk. A patch that is not there is named
+ * after its module as found, with p appended, the way title updates name it (DEFAULT.XEXp).
+ */
+std::pair<std::string, std::string> MismatchNames(filesystem::IFileSystem& files,
+                                                  const std::string& path,
+                                                  const std::string& patch_path,
+                                                  bool patch_present) {
+  std::string module = NameAsFound(files, path);
+  std::string patch = patch_present ? NameAsFound(files, patch_path) : module + "p";
+  return {std::move(module), std::move(patch)};
+}
+
+}  // namespace
+
 Result<void> TitleState::CheckModuleDigests() {
   // The DLL modules load later, from guest code (XexLoadImage), which refuses one whose digest
   // differs. Checking them here stops the launch before any guest code runs, so the app can tell
@@ -821,9 +853,12 @@ Result<void> TitleState::CheckModuleDigests() {
     if (found && *found == module.digest) {
       continue;
     }
-    image_mismatch_ = ImageMismatch{.path = path,
-                                    .patch_path = path + "p",
-                                    .patch_present = GetFileSystem()->Stat(path + "p").has_value(),
+    const bool patch_present = GetFileSystem()->Stat(path + "p").has_value();
+    auto [found_path, found_patch] =
+        MismatchNames(*GetFileSystem(), path, path + "p", patch_present);
+    image_mismatch_ = ImageMismatch{.path = std::move(found_path),
+                                    .patch_path = std::move(found_patch),
+                                    .patch_present = patch_present,
                                     .executable = false,
                                     .file_digest = found ? *found : std::array<u8, 0x14>{},
                                     .code_digest = module.digest,
@@ -888,10 +923,13 @@ Result<void> TitleState::Load() {
       if (!digest_error.empty() || query.section_digest != code_digest) {
         // Kept for the app, which tells the player which title update is needed.
         const std::string patch_path = digest_path + "p";
+        const bool patch_present = GetFileSystem()->Stat(patch_path).has_value();
+        auto [found_path, found_patch] =
+            MismatchNames(*GetFileSystem(), digest_path, patch_path, patch_present);
         image_mismatch_ = ImageMismatch{
-            .path = digest_path,
-            .patch_path = patch_path,
-            .patch_present = GetFileSystem()->Stat(patch_path).has_value(),
+            .path = std::move(found_path),
+            .patch_path = std::move(found_patch),
+            .patch_present = patch_present,
             .executable = true,
             .file_digest = digest_error.empty() ? query.section_digest : std::array<u8, 0x14>{},
             .code_digest = code_digest,

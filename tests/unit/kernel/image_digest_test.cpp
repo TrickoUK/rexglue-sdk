@@ -191,6 +191,32 @@ REX_TEST_CASE_METHOD(DigestTitle,
 }
 
 REX_TEST_CASE_METHOD(DigestTitle,
+                     "The mismatch names the executable and its patch in the case found on disk",
+                     "[kernel]") {
+  const Digest updated = DigestFrom(0x61);
+  WriteImage(DigestFrom(0x01));
+  std::filesystem::rename(folder.path / "game" / "default.xex",
+                          folder.path / "game" / "DEFAULT.XEX");
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->path == "game:\\DEFAULT.XEX");
+  // Not there: named after the executable, as title updates are.
+  CHECK(title.GetImageMismatch()->patch_path == "game:\\DEFAULT.XEXp");
+
+  rex::test::WriteDigestPatch(folder.path / "game" / "DEFAULT.XEX", DigestFrom(0x81));
+  std::filesystem::rename(folder.path / "game" / "DEFAULT.XEXp",
+                          folder.path / "game" / "Default.Xexp");
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->patch_present);
+  CHECK(title.GetImageMismatch()->patch_path == "game:\\Default.Xexp");
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
                      "The title update patch makes the executable match, and clears the mismatch",
                      "[kernel]") {
   const Digest base = DigestFrom(0x01);
