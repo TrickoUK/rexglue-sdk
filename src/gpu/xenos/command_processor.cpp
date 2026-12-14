@@ -13,6 +13,7 @@
 #include <bit>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
@@ -150,7 +151,7 @@ CommandProcessor::CommandProcessor(XenosGraphicsDriverBase* graphics_system, con
       register_file_(graphics_system_->GetRegisterFile()),
       worker_running_(true),
       write_ptr_index_event_(rex::platform::Event::CreateAutoResetEvent(false)),
-      write_ptr_index_(0) {
+      write_ptr_state_(0) {
   REX_ASSERT(write_ptr_index_event_ != nullptr);
 }
 
@@ -333,7 +334,7 @@ void CommandProcessor::WorkerThreadMain() {
   while (worker_running_) {
     RunPendingFns();
 
-    u32 write_ptr_index = write_ptr_index_.load();
+    u32 write_ptr_index = LoadWritePointer();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -344,7 +345,7 @@ void CommandProcessor::WorkerThreadMain() {
         const int wait_time_ms = 5;
         rex::platform::Wait(write_ptr_index_event_.get(), true,
                             std::chrono::milliseconds(wait_time_ms));
-        write_ptr_index = write_ptr_index_.load();
+        write_ptr_index = LoadWritePointer();
       } while (worker_running_ && !HasPendingFns() &&
                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
       ReturnFromWait();
@@ -377,16 +378,40 @@ bool CommandProcessor::SetupContext() {
 
 void CommandProcessor::ShutdownContext() {}
 
+namespace {
+
+bool RingResetByValue() {
+  static const bool by_value = [] {
+    const char* value = std::getenv("REX_RING_RESET_BY_VALUE");
+    return value && value[0] == '1';
+  }();
+  return by_value;
+}
+
+}  // namespace
+
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
   // A title can shut its D3D device down and initialize a new ring buffer (e.g. a loader
   // DLL with its own device, then the game DLL). The write pointer from the old ring is
   // stale for the new one: with read reset to 0 it would make the CP execute
   // uninitialized memory as packets. Reset it too, unless the title already wrote a
   // new write pointer before this runs on the CP thread.
-  const u32 stale_write_ptr = write_ptr_index_.load();
+  //
+  // The title's write is told from the stale pointer by the count of writes, not by the value:
+  // a new pointer may equal the old one. The count is read here, on the thread that sets up the
+  // ring, before the title can write a pointer for the new ring. REX_RING_RESET_BY_VALUE=1 tells
+  // them apart by the value alone, as before.
+  const u64 stale_write_ptr = write_ptr_state_.load();
   CallInThreadNoWait([this, ptr, size_log2, stale_write_ptr]() {
-    u32 expected = stale_write_ptr;
-    write_ptr_index_.compare_exchange_strong(expected, 0);
+    u64 expected = stale_write_ptr;
+    if (RingResetByValue()) {
+      // Any write that left the value as it was counts as stale.
+      const u64 now = write_ptr_state_.load();
+      if (static_cast<u32>(now) == static_cast<u32>(stale_write_ptr)) {
+        expected = now;
+      }
+    }
+    write_ptr_state_.compare_exchange_strong(expected, expected & ~u64{0xFFFFFFFF});
     read_ptr_index_ = 0;
     read_ptr_published_ = 0;
     primary_buffer_ptr_ = ptr;
@@ -413,7 +438,12 @@ void CommandProcessor::PublishReadPointer(u32 index) {
 }
 
 void CommandProcessor::UpdateWritePointer(u32 value) {
-  write_ptr_index_ = value;
+  // The upper half counts the writes, so that a ring reset can tell a new pointer from the stale
+  // one when the two are equal.
+  u64 state = write_ptr_state_.load(std::memory_order_relaxed);
+  while (!write_ptr_state_.compare_exchange_weak(state,
+                                                 ((state >> 32) + 1) << 32 | value)) {
+  }
   write_ptr_index_event_->Set();
 }
 

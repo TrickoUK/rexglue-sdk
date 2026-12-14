@@ -669,6 +669,46 @@ REX_TEST_CASE_METHOD(Fixture,
   driver.Shutdown();
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "a write pointer equal to the old one, written for a new ring before the "
+                     "processor sets the ring up, runs the new ring",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+  // The processor waits inside the first ring, so the new ring is set up only after the title has
+  // written its pointer, the first ring's dword count again.
+  const WaitRings rings = BuildWaitRings(memory);
+  driver.InitializeRingBuffer(rings.first, 9);
+  driver.WriteRegister(kWritePointerRegister, rings.first_count);
+  REQUIRE(WaitFor([&] { return Get(memory, rings.reached_marker) == kReachedValue; }));
+
+  // A second ring as long as the first, its last packet stores the second marker.
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  for (rex::u32 i = 0; i < rings.first_count / 3; ++i) {
+    const bool last = i + 1 == rings.first_count / 3;
+    const rex::u32 packet[] = {rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+                               (last ? rings.second_marker : rings.reached_marker) | swap,
+                               last ? 0x22222222u : kReachedValue};
+    for (rex::u32 j = 0; j < 3; ++j) {
+      Put(memory, rings.second + (i * 3 + j) * 4, packet[j]);
+    }
+  }
+  driver.InitializeRingBuffer(rings.second, 9);
+  driver.WriteRegister(kWritePointerRegister, rings.first_count);
+  Put(memory, rings.gate, 1);
+
+  CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
+  CHECK(WaitFor([&] { return Get(memory, rings.second_marker) == 0x22222222; }));
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}
+
 REX_TEST_CASE_METHOD(Fixture, "IsRangeValid is false for a requested range after a CPU write",
                      "[gpu][xenos][shared_memory]") {
   auto& memory = rex::test::GetTestMemory();
@@ -1035,20 +1075,19 @@ REX_TEST_CASE_METHOD(Fixture, "a new ring buffer restarts the read pointer write
   const size_t first_stores = WritebackValues(title, first.writeback).size();
 
   // A new ring resets the old ring's write pointer, which is stale for it, so the title writes a
-  // new one, as D3D does. It differs from the old one (39 packets, not 40): the reset keeps a
-  // pointer the title wrote before the reset ran, and tells it from the stale one by its value.
-  // Write-back stays enabled at the same address.
+  // new one, as D3D does; here the same value as the old one. Write-back stays enabled at the same
+  // address.
   const WritebackRing second = AllocateWritebackRing(memory, 9);
   PutMemWrites(memory, second, 0, 40);
   driver.InitializeRingBuffer(second.base, 9);
-  driver.WriteRegister(kWritePointerRegister, 117);
+  driver.WriteRegister(kWritePointerRegister, 120);
   CHECK(
       WaitFor([&] { return WritebackValues(title, first.writeback).size() >= first_stores + 4; }));
   driver.DetachTitle();
   driver.Shutdown();
   const std::vector<rex::u32> values = WritebackValues(title, first.writeback);
   CHECK(std::vector<rex::u32>(values.begin() + static_cast<std::ptrdiff_t>(first_stores),
-                              values.end()) == std::vector<rex::u32>{33, 66, 99, 117});
+                              values.end()) == std::vector<rex::u32>{33, 66, 99, 120});
 }
 
 namespace {

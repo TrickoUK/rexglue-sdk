@@ -446,7 +446,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u32 read_ptr_published_ = 0;
 
   std::unique_ptr<rex::platform::Event> write_ptr_index_event_;
-  std::atomic<u32> write_ptr_index_;
+  /** The write pointer in the lower half, the count of title writes of it in the upper half. */
+  std::atomic<u64> write_ptr_state_;
+  u32 LoadWritePointer() const { return static_cast<u32>(write_ptr_state_.load()); }
 
   /** Register writes beyond the emulated register file range, kept for dependent packet logic. */
   std::unordered_map<u32, u32> extended_register_values_;
