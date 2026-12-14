@@ -810,17 +810,35 @@ void TitleState::ReportTitleExit(TitleExitReason reason) {
 namespace {
 
 /**
- * A guest path with its file name as the file system has it, for the game files check's log line
- * and screen: the title's paths may name a file in another case than the disc (default.xex for
- * DEFAULT.XEX). The path as given when the file is not there.
+ * A guest path with each of its names as the file system has it, for the game files check's log
+ * line and screen: the title's paths may name a file or folder in another case than the disc
+ * (media\default.xex for MEDIA\DEFAULT.XEX). A name that is not there, and every name after
+ * it, stays as given. Only a mismatch calls it: one Stat per name.
  */
 std::string NameAsFound(filesystem::IFileSystem& files, const std::string& path) {
-  auto found = files.Stat(path);
-  if (!found || found->name.empty()) {
-    return path;
+  const size_t device = path.find(':');
+  size_t start = device == std::string::npos ? 0 : device + 1;
+  while (start < path.size() && (path[start] == '\\' || path[start] == '/')) {
+    ++start;
   }
-  const size_t slash = path.find_last_of("\\/:");
-  return path.substr(0, slash == std::string::npos ? 0 : slash + 1) + found->name;
+  std::string found = path.substr(0, start);
+  while (start < path.size()) {
+    size_t end = path.find_first_of("\\/", start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    const std::string given = path.substr(start, end - start);
+    auto stat = files.Stat(found + given);
+    if (!stat || stat->name.empty()) {
+      return found + path.substr(start);
+    }
+    found += stat->name;
+    if (end < path.size()) {
+      found += path[end];
+    }
+    start = end + 1;
+  }
+  return found;
 }
 
 /**

@@ -218,6 +218,24 @@ REX_TEST_CASE_METHOD(DigestTitle,
 }
 
 REX_TEST_CASE_METHOD(DigestTitle,
+                     "The mismatch names the folders of the executable in the case found on disk",
+                     "[kernel]") {
+  const Digest updated = DigestFrom(0x61);
+  REQUIRE(rex::kernel::GetTitlePaths().entry.Set(std::string("media\\bin\\default.xex")));
+  rex::test::WriteTitle(folder.path / "game" / "MEDIA" / "Bin", DigestFrom(0x01));
+  std::filesystem::rename(folder.path / "game" / "MEDIA" / "Bin" / "default.xex",
+                          folder.path / "game" / "MEDIA" / "Bin" / "DEFAULT.XEX");
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->path == "game:\\MEDIA\\Bin\\DEFAULT.XEX");
+  CHECK(title.GetImageMismatch()->patch_path == "game:\\MEDIA\\Bin\\DEFAULT.XEXp");
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
                      "The title update patch makes the executable match, and clears the mismatch",
                      "[kernel]") {
   const Digest base = DigestFrom(0x01);
