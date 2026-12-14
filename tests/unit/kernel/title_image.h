@@ -151,6 +151,21 @@ inline void WriteDigestPatch(const std::filesystem::path& executable,
       .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
+/**
+ * Writes a file beside an executable, named as its title update patch, that is a delta patch with
+ * no delta descriptor: it cannot be applied.
+ */
+inline void WriteDescriptorlessPatch(const std::filesystem::path& executable) {
+  XEXSpec spec;
+  spec.module_flags = kernel::kXEXModulePatchDelta;
+  spec.image = std::vector<u8>(0x100, 0);
+  const auto file = BuildXEX(spec);
+  std::filesystem::path patch = executable;
+  patch += "p";
+  std::ofstream(patch, std::ios::binary)
+      .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+}
+
 /** Holds a module over an image, as a base class that builds before the app that takes it. */
 class CodeHolder {
  public:

@@ -474,6 +474,13 @@ bool XEXImage::IsPatchFor(const XEXImage& patch) const {
              0;
 }
 
+bool XEXImage::HasDeltaDescriptor() const {
+  return IsPatch() &&
+         GetOptHeader<kernel::XEXOptDeltaPatchDescriptor>(
+             kernel::kXEXHeaderDeltaPatchDescriptor) != nullptr &&
+         GetOptHeader<kernel::XEXOptFileFormatInfo>(kernel::kXEXHeaderFileFormatInfo) != nullptr;
+}
+
 Result<XEXImage> XEXImage::ApplyHeaderDeltaTo(const XEXImage& patch) const {
   if (!patch.IsPatch()) {
     return FormatError<XEXImage>("XEX is not a patch");

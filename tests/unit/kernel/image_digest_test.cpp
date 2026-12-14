@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -257,27 +258,126 @@ REX_TEST_CASE_METHOD(DigestTitle, "Another title update patch is kept as a prese
   CHECK(mismatch->code_digest == updated);
 }
 
+namespace {
+
+/** Sets REX_PATCH_BASE_CHECK for a scope. */
+struct PatchBaseCheck {
+  explicit PatchBaseCheck(const char* value) {
+#ifdef _WIN32
+    _putenv_s("REX_PATCH_BASE_CHECK", value);
+#else
+    setenv("REX_PATCH_BASE_CHECK", value, 1);
+#endif
+  }
+  ~PatchBaseCheck() {
+#ifdef _WIN32
+    _putenv_s("REX_PATCH_BASE_CHECK", "");
+#else
+    unsetenv("REX_PATCH_BASE_CHECK");
+#endif
+  }
+};
+
+}  // namespace
+
 REX_TEST_CASE_METHOD(DigestTitle,
-                     "A title update patch made for another release is a read error, not another "
-                     "update",
+                     "A title update patch made for another base loads when the digest matches",
                      "[kernel]") {
   const Digest base = DigestFrom(0x01);
   const Digest updated = DigestFrom(0x61);
   WriteImage(base);
-  // The patch would give the right digest, but names another executable as its base.
+  // A re-signed base with the same code: the patch names another signature, as the loader only
+  // warns about, and still gives the digest the code was built from.
   rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", updated, /*other_base=*/true);
   rex::kernel::RecompiledModule title_code("test_code",
                                            rex::test::MakeTitleImage(nullptr, updated));
   rex::kernel::TitleRuntime title;
   rex::test::UseImage(title, title_code);
   const auto loaded = title.Load();
-  REQUIRE_FALSE(loaded);
-  const auto& mismatch = title.GetImageMismatch();
-  REQUIRE(mismatch);
-  CHECK(mismatch->patch_present);
-  CHECK(mismatch->read_error ==
-        "the title update default.xexp was made for another release of default.xex");
-  CHECK(loaded.error().message.find("made for another release") != std::string::npos);
+  INFO((loaded ? std::string() : loaded.error().message));
+  REQUIRE(loaded);
+  CHECK_FALSE(title.GetImageMismatch());
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "A title update patch made for another base that does not match blames the "
+                     "base",
+                     "[kernel]") {
+  const Digest base = DigestFrom(0x01);
+  const Digest updated = DigestFrom(0x61);
+  const Digest other = DigestFrom(0x81);
+  WriteImage(base);
+  rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", other, /*other_base=*/true);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  {
+    const auto loaded = title.Load();
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().message.find(HexOf(other)) != std::string::npos);
+    const auto& mismatch = title.GetImageMismatch();
+    REQUIRE(mismatch);
+    CHECK(mismatch->patch_present);
+    CHECK(mismatch->read_error.empty());
+    CHECK(mismatch->file_digest == other);
+    CHECK(mismatch->patch_base == rex::filesystem::PatchBase::kOtherBase);
+  }
+  {
+    // REX_PATCH_BASE_CHECK=0: no base compared, the same mismatch as another update.
+    PatchBaseCheck off("0");
+    REQUIRE_FALSE(title.Load());
+    REQUIRE(title.GetImageMismatch());
+    CHECK(title.GetImageMismatch()->patch_base == rex::filesystem::PatchBase::kNotChecked);
+    CHECK(title.GetImageMismatch()->file_digest == other);
+  }
+  // A patch for this base names it.
+  rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", other);
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->patch_base == rex::filesystem::PatchBase::kThisBase);
+}
+
+REX_TEST_CASE_METHOD(DigestTitle, "Each unreadable file of a digest read is named as the one that "
+                                  "stopped it",
+                     "[kernel]") {
+  const Digest updated = DigestFrom(0x61);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  const auto game = folder.path / "game";
+
+  // A patch with no delta descriptor: applying it fails, and it is no patch.
+  WriteImage(DigestFrom(0x01));
+  rex::test::WriteDescriptorlessPatch(game / "default.xex");
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->read_failure == rex::filesystem::ImageReadFailure::kApply);
+  CHECK(title.GetImageMismatch()->patch_base == rex::filesystem::PatchBase::kNotAPatch);
+  CHECK(title.GetImageMismatch()->read_error.find("no delta descriptor") != std::string::npos);
+
+  // A patch too short to hold an XEX header: the patch is unreadable.
+  std::ofstream(game / "default.xexp", std::ios::binary | std::ios::trunc) << "XEX2";
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->read_failure == rex::filesystem::ImageReadFailure::kPatch);
+  CHECK(title.GetImageMismatch()->patch_present);
+
+  // A damaged executable with a good patch beside it: the executable is to blame.
+  WriteImage(DigestFrom(0x01));
+  rex::test::WriteDigestPatch(game / "default.xex", updated);
+  {
+    std::fstream damaged(game / "default.xex", std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekp(0x8);  // The header size: past the end of the file.
+    damaged.write("\x7F\xFF\xFF\xFF", 4);
+  }
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->read_failure == rex::filesystem::ImageReadFailure::kExecutable);
+  CHECK(title.GetImageMismatch()->patch_present);
+  CHECK(title.GetImageMismatch()->read_error.find("header size") != std::string::npos);
 }
 
 REX_TEST_CASE_METHOD(DigestTitle, "A Load that fails for another reason keeps no mismatch",

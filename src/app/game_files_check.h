@@ -21,10 +21,15 @@ namespace rex::app {
 
 /** Why a module of the game does not match its recompiled code. */
 enum class GameFilesProblem : u8 {
-  kUpdateMissing, /**< No patch beside the module, and the title names a required update. */
-  kOtherUpdate,   /**< A patch is beside the module, and the result is not what the code needs. */
-  kOtherRelease,  /**< No patch, and the title names no required update. */
-  kUnreadable,    /**< The module, or the patch beside it, cannot be read or applied. */
+  kUpdateMissing,    /**< No patch beside the module, and the title names a required update. */
+  kOtherUpdate,      /**< A patch made for this module is beside it, and the result is not what
+                          the code needs. */
+  kOtherRelease,     /**< No patch, and the title names no required update. */
+  kUnreadable,       /**< The module itself cannot be read. */
+  kUpdateUnreadable, /**< The patch beside the module cannot be read, or cannot be applied. */
+  kNotAPatch,        /**< The file beside the module, named as its patch, is no delta patch. */
+  kBaseOtherRelease, /**< The patch beside the module was made for another release of it: the
+                          module is of another release than the update and the code. */
 };
 
 /** The screen and the log line for a module that does not match. */

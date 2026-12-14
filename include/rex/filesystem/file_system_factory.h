@@ -19,6 +19,7 @@
 
 #include <rex/filesystem/file_system.h>
 #include <rex/filesystem/file_system_provider.h>
+#include <rex/filesystem/image_digest.h>
 #include <rex/filesystem/xdbf.h>
 #include <rex/filesystem/xex.h>
 #include <rex/kernel/types/xex.h>
@@ -119,6 +120,17 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
    */
   [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files,
                                                                      std::string_view path) = 0;
+
+  /**
+   * Reads the section digest of an executable through a mount table, as ReadImageDigest does,
+   * and says which file stopped the read and which base the patch beside it names. The named
+   * base never refuses the read: only the digest decides whether the files match.
+   *
+   * @param files The mount table.
+   * @param path The guest path of the executable, such as game:\default.xex.
+   */
+  [[nodiscard]] virtual ImageDigestRead InspectImageDigest(IFileSystem& files,
+                                                           std::string_view path) = 0;
 };
 
 }  // namespace rex::filesystem

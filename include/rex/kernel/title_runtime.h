@@ -28,6 +28,7 @@
 #include <rex/result.h>
 #include <rex/kernel/title_exit.h>
 #include <rex/kernel/title_debug_output.h>
+#include <rex/filesystem/image_digest.h>
 
 struct PPCFuncMapping;
 
@@ -112,6 +113,11 @@ struct ImageMismatch {
   std::array<u8, 0x14> code_digest{};
   /** Why the digest of the module could not be read, empty when it was read. */
   std::string read_error;
+  /** The file that stopped the read: the module, the patch, or applying the patch. */
+  filesystem::ImageReadFailure read_failure = filesystem::ImageReadFailure::kNone;
+  /** How the patch beside the module names its base, kNoPatch when there is none. A patch made
+   * for another release still loads when the digest matches; this only tells what to blame. */
+  filesystem::PatchBase patch_base = filesystem::PatchBase::kNoPatch;
 };
 
 /** Returns the recompiled code that Load loads for a game. */

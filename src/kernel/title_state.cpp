@@ -849,8 +849,9 @@ Result<void> TitleState::CheckModuleDigests() {
     if (!GetFileSystem()->Stat(path)) {
       continue;
     }
-    auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
-    if (found && *found == module.digest) {
+    const filesystem::ImageDigestRead found =
+        GetKernelServices()->file_system->InspectImageDigest(*file_system_, path);
+    if (found.ok() && found.digest == module.digest) {
       continue;
     }
     const bool patch_present = GetFileSystem()->Stat(path + "p").has_value();
@@ -860,18 +861,21 @@ Result<void> TitleState::CheckModuleDigests() {
                                     .patch_path = std::move(found_patch),
                                     .patch_present = patch_present,
                                     .executable = false,
-                                    .file_digest = found ? *found : std::array<u8, 0x14>{},
+                                    .file_digest = found.ok() ? found.digest
+                                                              : std::array<u8, 0x14>{},
                                     .code_digest = module.digest,
-                                    .read_error = found ? std::string() : found.error().message};
-    if (!found) {
+                                    .read_error = found.ok() ? std::string() : found.error.message,
+                                    .read_failure = found.failed,
+                                    .patch_base = found.patch_base};
+    if (!found.ok()) {
       return Err(ErrorCategory::kRuntime,
                  std::format("the section digest of the module {} cannot be read, {}", path,
-                             found.error().message));
+                             found.error.message));
     }
     return Err(ErrorCategory::kRuntime,
                std::format("the game module {} does not match its recompiled library '{}', its "
                            "section digest is {} and the library was built from {}",
-                           path, module.pe_name, ppc::FormatSectionDigest(*found),
+                           path, module.pe_name, ppc::FormatSectionDigest(found.digest),
                            ppc::FormatSectionDigest(module.digest)));
   }
   return Ok();
@@ -895,15 +899,16 @@ Result<void> TitleState::Load() {
     ImageQuery query;
     std::string digest_path;
     std::string digest_error;
+    filesystem::ImageDigestRead found;
     if (const std::string entry = GetTitlePaths().entry.Get(); !entry.empty()) {
       const std::string path = std::format("game:\\{}", entry);
       if (GetFileSystem()->Stat(path)) {
         digest_path = path;
-        auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
-        if (found) {
-          query.section_digest = *found;
+        found = GetKernelServices()->file_system->InspectImageDigest(*file_system_, path);
+        if (found.ok()) {
+          query.section_digest = found.digest;
         } else {
-          digest_error = found.error().message;
+          digest_error = found.error.message;
         }
       }
     }
@@ -933,7 +938,9 @@ Result<void> TitleState::Load() {
             .executable = true,
             .file_digest = digest_error.empty() ? query.section_digest : std::array<u8, 0x14>{},
             .code_digest = code_digest,
-            .read_error = digest_error};
+            .read_error = digest_error,
+            .read_failure = found.failed,
+            .patch_base = found.patch_base};
       }
       if (!digest_error.empty()) {
         return fail(

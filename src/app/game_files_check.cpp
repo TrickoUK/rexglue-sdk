@@ -41,13 +41,25 @@ std::string FileName(std::string_view path) {
 
 GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
                                           std::string_view required_update) {
+  using filesystem::ImageReadFailure;
+  using filesystem::PatchBase;
   GameFilesReport report;
   const std::string file = FileName(mismatch.path);
   const std::string patch = FileName(mismatch.patch_path);
   const bool named = !required_update.empty();
-  // An error first: a patch that cannot be read or applied (damaged, or made for another release
-  // of the module) is not a wrong update, and telling the player to replace it may be wrong.
-  if (!mismatch.read_error.empty()) {
+  const bool read = mismatch.read_error.empty();
+  // A patch whose descriptor names another base blames the module, not the update: the update
+  // may be the right one for the release the code was built from.
+  const bool other_base = mismatch.patch_present && mismatch.patch_base == PatchBase::kOtherBase;
+  // An error first: a file that cannot be read or applied is not a wrong update, and telling the
+  // player to replace an update that may be the right one is wrong.
+  if (!read && mismatch.patch_present && mismatch.patch_base == PatchBase::kNotAPatch) {
+    report.problem = GameFilesProblem::kNotAPatch;
+  } else if (other_base) {
+    report.problem = GameFilesProblem::kBaseOtherRelease;
+  } else if (!read && mismatch.patch_present) {
+    report.problem = GameFilesProblem::kUpdateUnreadable;
+  } else if (!read) {
     report.problem = GameFilesProblem::kUnreadable;
   } else if (mismatch.patch_present) {
     report.problem = GameFilesProblem::kOtherUpdate;
@@ -59,6 +71,12 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
 
   const std::string needs = named ? std::format("This game needs {}.", required_update)
                                   : std::string();
+  const std::string replace_update =
+      named ? std::format("Replace {} with the one from {}, then start the game again.", patch,
+                          required_update)
+            : std::format("Replace {} with the title update this build was made for, then start "
+                          "the game again.",
+                          patch);
   switch (report.problem) {
     case GameFilesProblem::kUpdateMissing:
       report.heading = "Title update needed";
@@ -90,18 +108,42 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
                       file),
           "Use the release this build was made for, then start the game again."};
       break;
+    case GameFilesProblem::kBaseOtherRelease:
+      report.heading = "Game files of another release";
+      report.lines = {
+          std::format("The game files ({}) are of another release than the title update {} and "
+                      "this build: the update was made for another release of {}.",
+                      file, patch, file),
+          std::format("Use the game files ({}) of the release this build was made for, then start "
+                      "the game again.",
+                      file)};
+      break;
     case GameFilesProblem::kUnreadable:
-      if (mismatch.patch_present) {
-        report.heading = "Title update cannot be used";
-        report.lines = {
-            std::format("{} with its title update {} cannot be read: {}.", file, patch,
-                        mismatch.read_error),
-            "Check the game files and the title update, then start the game again."};
-      } else {
-        report.heading = "Game files cannot be read";
-        report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
-                        "Check the game files, then start the game again."};
+      report.heading = "Game files cannot be read";
+      report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
+                      "Check the game files, then start the game again."};
+      if (named) {
+        report.lines.insert(report.lines.begin(), needs);
       }
+      break;
+    case GameFilesProblem::kUpdateUnreadable:
+      report.heading = "Title update cannot be used";
+      report.lines = {
+          mismatch.read_failure == ImageReadFailure::kApply
+              ? std::format("The title update {} cannot be applied to {}: {}.", patch, file,
+                            mismatch.read_error)
+              : std::format("The title update {} beside {} cannot be read: {}.", patch, file,
+                            mismatch.read_error),
+          replace_update};
+      if (named) {
+        report.lines.insert(report.lines.begin(), needs);
+      }
+      break;
+    case GameFilesProblem::kNotAPatch:
+      report.heading = "Title update cannot be used";
+      report.lines = {std::format("{} beside {} is not a title update for it: {}.", patch, file,
+                                  mismatch.read_error),
+                      replace_update};
       if (named) {
         report.lines.insert(report.lines.begin(), needs);
       }
@@ -124,6 +166,9 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
       named ? std::string(required_update) : "the release the code was built from", found,
       ppc::FormatSectionDigest(mismatch.code_digest),
       mismatch.read_error.empty() ? std::string() : std::format("; {}", mismatch.read_error));
+  if (other_base) {
+    report.log += std::format("; the title update was made for another release of {}", file);
+  }
   return report;
 }
 

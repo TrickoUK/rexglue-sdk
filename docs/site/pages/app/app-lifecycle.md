@@ -265,11 +265,16 @@ The app tells these cases apart:
 | Case | Heading | What the player reads |
 |---|---|---|
 | No patch beside the module, `title.required_update` set | Title update needed | The update needed, and that the patch file was not found beside the module. |
-| A patch beside the module that does not give the digest of the code | Wrong title update | The update needed, and that the one installed is another. Without `title.required_update`, that the update is not the one the build was made for. |
+| A patch made for this module beside it that does not give the digest of the code | Wrong title update | The update needed, and that the one installed is another. Without `title.required_update`, that the update is not the one the build was made for. |
+| A patch beside the module whose delta descriptor names another base, and the digest does not match | Game files of another release | The module is of another release than the update and the build: use the module of the release the build was made for. |
 | No patch, `title.required_update` empty | Game files do not match | The game files are of another release. |
-| No patch, the module cannot be read | Game files cannot be read | The file and the reason. |
+| The module cannot be read, with or without a patch beside it | Game files cannot be read | The module and the reason: copy it from the game again. |
+| The patch cannot be read, or cannot be applied | Title update cannot be used | The patch and the reason: replace it with the update needed. |
+| The file named as the patch is no delta patch | Title update cannot be used | That it is not a title update for the module: replace it. |
 
 A smaller line gives the module and both digests.
+
+Only the digest decides whether the files match. A patch whose descriptor names another base (the SHA-1 of another executable's signature) is applied all the same, as the loader does with a warning and as Xenia does, so a re-signed executable with the same code and the right update loads. The base only chooses the message when the digest does not match. `REX_PATCH_BASE_CHECK=0` turns the base comparison off: such a patch is then reported as another update.
 
 The app logs one error line that starts with `game files check:` and holds the heading, the module, whether the patch was there, the update needed and both digests. With `launch.menu` on, a window and no `--ui.driver=none`, the app then shows the message full screen, in the style of the install screen, until any pad button or key is pressed. A button that is held when the screen opens counts only after it is released and pressed again. Without the launch menu or a window, as in development and automated runs, the app does not wait. Either way the run ends with exit code 65 (`rex::ExitCode::kGameFilesMismatch`), also when the window is closed on the screen.
 

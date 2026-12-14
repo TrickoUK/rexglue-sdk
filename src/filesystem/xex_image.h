@@ -77,6 +77,12 @@ class XEXImage final : public IXEXImage, public MoveOnly {
    */
   [[nodiscard]] bool IsPatchFor(const XEXImage& patch) const;
 
+  /**
+   * Whether this image is a delta patch that ApplyHeaderDelta can take: a patch with a delta
+   * descriptor and file format header.
+   */
+  [[nodiscard]] bool HasDeltaDescriptor() const;
+
  protected:
   const void* FindOptHeader(kernel::XEXHeaderKey key) const override;
 

@@ -95,11 +95,15 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
                           }};
     };
     const std::string patch_path = std::string(entry) + "p";
-    return ReadDigest(open, entry,
-                      source.Stat(patch_path) ? std::string_view(patch_path) : std::string_view());
+    return AsResult(ReadDigest(
+        open, entry, source.Stat(patch_path) ? std::string_view(patch_path) : std::string_view()));
   }
 
   Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files, std::string_view path) override {
+    return AsResult(InspectImageDigest(files, path));
+  }
+
+  ImageDigestRead InspectImageDigest(IFileSystem& files, std::string_view path) override {
     auto open = [&files](std::string_view file_path) -> Result<HeaderSource> {
       auto opened = files.Open(file_path, OpenOptions{});
       if (!opened) {
@@ -149,51 +153,69 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     return XEXImage::Parse(header);
   }
 
+  /** REX_PATCH_BASE_CHECK=0: the patch's base is not compared. Read at each read (a few a launch). */
   static bool CheckPatchBase() {
-    static const bool check = [] {
-      const char* value = std::getenv("REX_PATCH_BASE_CHECK");
-      return !(value && value[0] == '0');
-    }();
-    return check;
+    const char* value = std::getenv("REX_PATCH_BASE_CHECK");
+    return !(value && value[0] == '0');
+  }
+
+  static Result<std::array<u8, 0x14>> AsResult(ImageDigestRead read) {
+    if (!read.ok()) {
+      return Err<std::array<u8, 0x14>>(std::move(read.error));
+    }
+    return read.digest;
+  }
+
+  /** The base a patch names, compared with the executable's signature. */
+  static PatchBase PatchBaseOf(const XEXImage& image, const XEXImage& patch) {
+    if (!patch.HasDeltaDescriptor()) {
+      return PatchBase::kNotAPatch;
+    }
+    if (!CheckPatchBase()) {
+      return PatchBase::kNotChecked;
+    }
+    return image.IsPatchFor(patch) ? PatchBase::kThisBase : PatchBase::kOtherBase;
   }
 
   template <typename Open>
-  static Result<std::array<u8, 0x14>> ReadDigest(Open& open, std::string_view path,
-                                                 std::string_view patch_path) {
+  static ImageDigestRead ReadDigest(Open& open, std::string_view path,
+                                    std::string_view patch_path) {
+    ImageDigestRead read;
+    const auto fail = [&read](ImageReadFailure failed, Error error) {
+      read.failed = failed;
+      read.error = std::move(error);
+      return read;
+    };
     auto source = open(path);
     if (!source) {
-      return Err<std::array<u8, 0x14>>(source.error());
+      return fail(ImageReadFailure::kExecutable, source.error());
     }
     auto image = ReadHeaders(*source);
     if (!image) {
-      return Err<std::array<u8, 0x14>>(image.error());
+      return fail(ImageReadFailure::kExecutable, image.error());
     }
     if (patch_path.empty()) {
-      return image->GetSecurity().section_digest;
+      read.digest = image->GetSecurity().section_digest;
+      return read;
     }
     auto patch_source = open(patch_path);
     if (!patch_source) {
-      return Err<std::array<u8, 0x14>>(patch_source.error());
+      return fail(ImageReadFailure::kPatch, patch_source.error());
     }
     auto patch = ReadHeaders(*patch_source);
     if (!patch) {
-      return Err<std::array<u8, 0x14>>(patch.error());
+      return fail(ImageReadFailure::kPatch, patch.error());
     }
-    // A title update made for another release of the executable applies all the same and gives
-    // a digest that matches nothing: say what is wrong instead. REX_PATCH_BASE_CHECK=0 turns the
-    // check off.
-    if (CheckPatchBase() && !image->IsPatchFor(*patch)) {
-      return Err<std::array<u8, 0x14>>(BuildError(
-          FileSystemError::kCorrupt,
-          std::format("the title update {} was made for another release of {}",
-                      string::utf8_find_name_from_guest_path(patch_path),
-                      string::utf8_find_name_from_guest_path(path))));
-    }
+    // The base the patch names only tells what to blame when the digest does not match: the
+    // loader applies a patch made for another base all the same (with a warning, as Xenia does),
+    // so a re-signed base with the same code still loads. REX_PATCH_BASE_CHECK=0 skips it.
+    read.patch_base = PatchBaseOf(*image, *patch);
     auto patched = image->ApplyHeaderDelta(*patch);
     if (!patched) {
-      return Err<std::array<u8, 0x14>>(patched.error());
+      return fail(ImageReadFailure::kApply, patched.error());
     }
-    return (*patched)->GetSecurity().section_digest;
+    read.digest = (*patched)->GetSecurity().section_digest;
+    return read;
   }
 
   ILogger* logger_ = nullptr;

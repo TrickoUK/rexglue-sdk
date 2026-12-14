@@ -70,7 +70,7 @@ Loading the executable in step 6 does the following:
 - It starts the `Kernel Dispatch` thread.
 - It loads the achievements of the game.
 
-A failed `Load` unmaps everything. When it failed on a digest in step 3 or 5, `TitleRuntime::GetImageMismatch` returns the module: its guest path and patch path, whether the patch is there, whether it is the executable, both digests and the read error. Every `Load` clears it first. `TitleApp` uses it to tell the player which title update is needed (see [Game Files Check](../app/app-lifecycle.md#game-files-check)). `Load` fails in these cases:
+A failed `Load` unmaps everything. When it failed on a digest in step 3 or 5, `TitleRuntime::GetImageMismatch` returns the module: its guest path and patch path, whether the patch is there, whether it is the executable, both digests, the read error, the file that stopped the read (the module, the patch or applying the patch) and the base the patch names (this one, another one, none because it is no delta patch). Every `Load` clears it first. `TitleApp` uses it to tell the player which title update is needed (see [Game Files Check](../app/app-lifecycle.md#game-files-check)). `Load` fails in these cases:
 
 - Another runtime is loaded, the `rexkernel` SDK module is not running or the `rexxam` SDK module is not loaded.
 - Guest memory cannot be mapped, or the function table cannot be filled.
