@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <imgui.h>
 
@@ -79,7 +80,13 @@ class InstallDialog final : public ui::DialogBase {
   InstallDialog(Status& status, std::string title, std::string source)
       : status_(status), title_(std::move(title)), source_(std::move(source)) {}
 
+  /** Keys pressed since the last call. Read while drawing: ImGui answers only inside a frame. */
+  bool TakeAccept() { return std::exchange(accept_, false); }
+  bool TakeBack() { return std::exchange(back_, false); }
+
   bool Draw(ImGuiIO& io) override {
+    accept_ = accept_ || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    back_ = back_ || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     const ImVec2 size = io.DisplaySize;
     const f32 unit = std::max(size.y / 720.0f, 0.5f);
     std::string what, error;
@@ -151,6 +158,8 @@ class InstallDialog final : public ui::DialogBase {
   Status& status_;
   std::string title_;
   std::string source_;
+  bool accept_ = false;
+  bool back_ = false;
 };
 
 u16 HeldButtons(hid::IInputSystem* input) {
@@ -258,7 +267,7 @@ bool TitleApp::RunInstall() {
           }
         }
         stop_primed = true;
-        if (open && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (dialog.TakeBack() && open) {
           cancel = true;
         }
         if (!open && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500)) {
@@ -301,8 +310,8 @@ bool TitleApp::RunInstall() {
           quit = quit || (primed && key == launch::MenuKey::kBack);
         }
         primed = true;
-        retry = retry || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
-        quit = quit || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        retry = dialog.TakeAccept() || retry;
+        quit = dialog.TakeBack() || quit;
         if (!RunFrame()) {
           return false;
         }
