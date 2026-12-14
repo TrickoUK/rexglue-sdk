@@ -57,6 +57,8 @@ inline std::vector<rex::hid::PadDevice> g_pads;
 inline std::atomic<rex::u64> g_pad_revision{1};
 /** The buttons every fake pad holds. */
 inline std::atomic<rex::u16> g_pad_buttons{0};
+/** Presses that went down and up between two reads: the next pad read takes them. */
+inline std::atomic<rex::u16> g_pad_presses{0};
 
 inline rex::hid::PadDevice MakePad(rex::u64 id, rex::i32 xinput_slot) {
   rex::hid::PadDevice device;
@@ -78,6 +80,7 @@ class CountingInput final : public rex::hid::IInputDriver {
     state.buttons = g_pad_buttons.load();
     return state;
   }
+  rex::u16 TakeDevicePresses(rex::hid::PadDeviceID) override { return g_pad_presses.exchange(0); }
   rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID) override {
     rex::hid::PadCapabilities caps;
     caps.supported.buttons = 0xFFFF;

@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,24 +43,73 @@ struct GameFilesReport {
   std::string log;                /**< One line for the log, with both digests. */
 };
 
+/** One user's pad, as the game files screen reads it each frame. */
+struct PadSample {
+  bool connected = false; /**< A pad is assigned to the user. */
+  u16 held = 0;           /**< The buttons down now (GetState). */
+  u16 presses = 0;        /**< The buttons that went down since the last read (TakePadPresses):
+                               a tap shorter than a frame is here and not in held. */
+};
+
 /**
- * Tells a new pad press from buttons held. The first sample only records what is held, and a
- * button held on stays no press, however long: unlike the menus' key reader, it never repeats.
+ * Tells a new pad press from buttons held, for each pad on its own. A pad's first sample, and its
+ * first after it (re)connects, only records what it holds, and a button held on stays no press,
+ * however long: unlike the menus' key reader, it never repeats. A button one pad holds does not
+ * hide the same button pressed on another pad. A tap that went down and up between two samples
+ * counts, from the input system's press queue.
  */
 class PadPressReader {
  public:
-  /** @return True when a button that was up at the previous sample is down now. */
-  bool Sample(u16 buttons) {
-    const bool pressed = primed_ && (buttons & ~held_) != 0;
-    held_ = buttons;
-    primed_ = true;
+  static constexpr u32 kPads = 4;
+
+  /** @return True when a pad has a button down now, or tapped, that was up at its last sample. */
+  bool Sample(const std::array<PadSample, kPads>& pads) {
+    const u32 forgotten = forgotten_.exchange(0, std::memory_order_acq_rel);
+    bool pressed = false;
+    for (u32 pad = 0; pad < kPads; ++pad) {
+      const PadSample& sample = pads[pad];
+      if (!sample.connected || (forgotten & (1u << pad)) != 0) {
+        primed_[pad] = false;
+      }
+      if (!sample.connected) {
+        continue;
+      }
+      if (!primed_[pad]) {
+        // A pad that is new to the screen: what it holds, or what its queue holds from before,
+        // is not an answer.
+        primed_[pad] = true;
+        held_[pad] = sample.held;
+        continue;
+      }
+      // A queued press of a button that was down at the last sample and still is cannot be told
+      // from a pad reconnecting with it held: only a button up at either end counts.
+      const u16 down = static_cast<u16>(sample.held & ~held_[pad]);
+      const u16 tapped = static_cast<u16>(sample.presses & ~(held_[pad] & sample.held));
+      pressed = pressed || down != 0 || tapped != 0;
+      held_[pad] = sample.held;
+    }
     return pressed;
   }
 
+  /**
+   * Forgets a pad that connected or disconnected, so that its next sample only records what it
+   * holds. Safe from any thread (the input system's connection callback).
+   */
+  void Forget(u32 pad) {
+    if (pad < kPads) {
+      forgotten_.fetch_or(1u << pad, std::memory_order_acq_rel);
+    }
+  }
+
  private:
-  u16 held_ = 0;
-  bool primed_ = false;
+  std::array<u16, kPads> held_{};
+  std::array<bool, kPads> primed_{};
+  std::atomic<u32> forgotten_{0};
 };
+
+/** The number of frames the game files screen has sampled the pads, since the process started:
+ * a test waits on it to know the screen has seen what it set. */
+u64 GameFilesScreenSamples();
 
 /**
  * Tells apart why a module does not match and words it for the player.

@@ -55,6 +55,7 @@
 #include <rex/platform/process.h>
 #include <rex/string/path.h>
 
+#include "app/game_files_check.h"
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
@@ -1605,6 +1606,63 @@ std::vector<std::string> CaptureLaunch(MenuStepApp& app, std::chrono::millisecon
   return lines;
 }
 
+/** The longest any wait on the game files screen may take, so a screen that never answers
+ * fails the test instead of hanging it. Generous: it is only reached by a failure. */
+constexpr auto kScreenWait = std::chrono::seconds(30);
+
+/**
+ * Waits until the game files screen has sampled the pads frames more times than from, so it has
+ * seen what the test set before. False when the run shut down first (the screen quit) or the wait
+ * ran out.
+ */
+bool ScreenSampled(rex::u64 from, rex::u64 frames) {
+  const auto end = std::chrono::steady_clock::now() + kScreenWait;
+  while (rex::app::GameFilesScreenSamples() < from + frames) {
+    if (rex::app::IsShutdownRequested() || std::chrono::steady_clock::now() > end) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return !rex::app::IsShutdownRequested();
+}
+
+/** Waits until the run has asked to shut down. False when the wait ran out. */
+bool ShutdownSeen() {
+  const auto end = std::chrono::steady_clock::now() + kScreenWait;
+  while (!rex::app::IsShutdownRequested()) {
+    if (std::chrono::steady_clock::now() > end) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+/**
+ * Runs a test's pad actions on a thread while the app shows the screen. A wait that runs out
+ * shuts the run down, so the launch returns, and is reported in timed_out.
+ */
+class ScreenDriver {
+ public:
+  explicit ScreenDriver(std::function<bool()> actions)
+      : thread_([this, actions = std::move(actions)] {
+          if (!actions() && !rex::app::IsShutdownRequested()) {
+            timed_out = true;
+            rex::app::RequestShutdown(0);
+          }
+        }) {}
+  ~ScreenDriver() { Join(); }
+  void Join() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+  std::atomic<bool> timed_out{false};
+
+ private:
+  std::thread thread_;
+};
+
 }  // namespace
 
 REX_TEST_CASE_METHOD(StepFixture,
@@ -1783,5 +1841,81 @@ REX_TEST_CASE_METHOD(StepFixture,
         }) == 1);
   CHECK(AnyLine(lines, "the screen is shown"));
   CHECK_FALSE(app.GetTitleRuntime().IsRunning());
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "game files check: a tap shorter than a frame quits the screen",
+                     "[ui][title_app][game_files]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
+  rex::test::g_pads = {rex::test::MakePad(1, 0)};
+  ++rex::test::g_pad_revision;
+  const rex::u64 base = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  ScreenDriver driver([&] {
+    if (!ScreenSampled(base, 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    // Down and up between two reads: the pad never reads as held.
+    rex::test::g_pad_presses = rex::hid::kPadB;
+    return ShutdownSeen();
+  });
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  driver.Join();
+  rex::test::g_pad_presses = 0;
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
+  CHECK(AnyLine(lines, "the screen is shown"));
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: a pad that connects holding a button does not quit the "
+                     "screen",
+                     "[ui][title_app][game_files]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  rex::test::g_pad_buttons = rex::hid::kPadB;
+  const rex::u64 base = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  ScreenDriver driver([&] {
+    // No pad while the screen opens; then one connects with B held.
+    if (!ScreenSampled(base, 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    rex::test::g_pads = {rex::test::MakePad(1, 0)};
+    ++rex::test::g_pad_revision;
+    if (!ScreenSampled(rex::app::GameFilesScreenSamples(), 10)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    rex::test::g_pad_buttons = 0;
+    if (!ScreenSampled(rex::app::GameFilesScreenSamples(), 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    // A new press: held until the screen answers it.
+    rex::test::g_pad_buttons = rex::hid::kPadB;
+    const bool answered = ShutdownSeen();
+    rex::test::g_pad_buttons = 0;
+    return answered;
+  });
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  driver.Join();
+  rex::test::g_pad_buttons = 0;
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
   CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }

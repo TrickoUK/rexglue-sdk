@@ -11,6 +11,7 @@
 #include "app/game_files_check.h"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <string>
 #include <utility>
@@ -246,19 +247,30 @@ class GameFilesDialog final : public ui::DialogBase {
   bool key_ = false;
 };
 
-u16 HeldButtons(hid::IInputSystem* input) {
-  u16 buttons = 0;
+std::atomic<u64> g_screen_samples{0};
+
+/** Each user's pad: what it holds, and the presses queued since the last read. */
+std::array<PadSample, PadPressReader::kPads> ReadPads(hid::IInputSystem* input) {
+  std::array<PadSample, PadPressReader::kPads> pads{};
   if (input) {
-    for (u32 user = 0; user < 4; ++user) {
+    for (u32 user = 0; user < PadPressReader::kPads; ++user) {
       if (auto reading = input->GetState(user)) {
-        buttons |= reading->state.buttons;
+        pads[user].connected = true;
+        pads[user].held = reading->state.buttons;
+        if (auto presses = input->TakePadPresses(user)) {
+          pads[user].presses = *presses;
+        }
       }
     }
   }
-  return buttons;
+  return pads;
 }
 
 }  // namespace
+
+u64 GameFilesScreenSamples() {
+  return g_screen_samples.load(std::memory_order_acquire);
+}
 
 void TitleApp::StopForGameFiles(const kernel::ImageMismatch& mismatch) {
   const std::string required = GetTitleRuntime().GetTitlePaths().required_update.Get();
@@ -286,9 +298,15 @@ void TitleApp::StopForGameFiles(const kernel::ImageMismatch& mismatch) {
     // Only a new press quits: a button or direction already held when the screen appeared, such
     // as the one that left the launch menu, is not an answer however long it is held.
     PadPressReader reader;
+    ScopeGuard connections;
+    if (input) {
+      connections = input->OnConnectionChange(
+          [&reader](u32 user, bool /*connected*/) { reader.Forget(user); });
+    }
     bool pressed = false;
     while (!pressed) {
-      pressed = reader.Sample(HeldButtons(input)) || dialog.TakeKey();
+      pressed = reader.Sample(ReadPads(input)) || dialog.TakeKey();
+      g_screen_samples.fetch_add(1, std::memory_order_acq_rel);
       if (!pressed && !RunFrame()) {
         break;
       }

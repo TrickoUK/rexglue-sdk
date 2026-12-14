@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/hid/input_system.h>
 #include <rex/ppc/image.h>
 
 #include "app/game_files_check.h"
@@ -251,4 +252,81 @@ REX_TEST_CASE("game files check: every case names the right file in its log line
   CHECK(update.problem == GameFilesProblem::kOtherUpdate);
   CHECK(update.log.find("made for another release") == std::string::npos);
   CHECK(update.log.find("with title update game:\\default.xexp") != std::string::npos);
+}
+
+// ---- the screen's pad reader ----
+
+namespace {
+
+using rex::app::PadPressReader;
+using rex::app::PadSample;
+using Pads = std::array<PadSample, PadPressReader::kPads>;
+
+Pads Connected(rex::u16 pad0, rex::u16 pad1 = 0) {
+  Pads pads{};
+  pads[0] = {.connected = true, .held = pad0, .presses = 0};
+  pads[1] = {.connected = true, .held = pad1, .presses = 0};
+  return pads;
+}
+
+}  // namespace
+
+REX_TEST_CASE("game files check: a button pressed on one pad counts while another pad holds it",
+              "[app][game_files]") {
+  PadPressReader reader;
+  CHECK_FALSE(reader.Sample(Connected(rex::hid::kPadB, 0)));
+  CHECK_FALSE(reader.Sample(Connected(rex::hid::kPadB, 0)));
+  CHECK(reader.Sample(Connected(rex::hid::kPadB, rex::hid::kPadB)));
+}
+
+REX_TEST_CASE("game files check: a held button is no press, and only a new press counts",
+              "[app][game_files]") {
+  PadPressReader reader;
+  CHECK_FALSE(reader.Sample(Connected(rex::hid::kPadA)));
+  for (int i = 0; i < 100; ++i) {
+    CHECK_FALSE(reader.Sample(Connected(rex::hid::kPadA)));
+  }
+  CHECK_FALSE(reader.Sample(Connected(0)));
+  CHECK(reader.Sample(Connected(rex::hid::kPadA)));
+}
+
+REX_TEST_CASE("game files check: a pad that connects holding a button is no press",
+              "[app][game_files]") {
+  PadPressReader reader;
+  Pads pads = Connected(0);
+  pads[1].connected = false;
+  CHECK_FALSE(reader.Sample(pads));
+  // Connects holding B, its queue holding the press the input system saw on connecting.
+  pads[1] = {.connected = true, .held = rex::hid::kPadB, .presses = rex::hid::kPadB};
+  CHECK_FALSE(reader.Sample(pads));
+  pads[1].presses = 0;
+  CHECK_FALSE(reader.Sample(pads));
+  // Disconnects and reconnects between two frames, holding another button.
+  reader.Forget(1);
+  pads[1] = {.connected = true, .held = rex::hid::kPadB | rex::hid::kPadX,
+             .presses = rex::hid::kPadX};
+  CHECK_FALSE(reader.Sample(pads));
+  pads[1].presses = 0;
+  CHECK_FALSE(reader.Sample(pads));
+  pads[1].held = 0;
+  CHECK_FALSE(reader.Sample(pads));
+  pads[1].held = rex::hid::kPadX;
+  CHECK(reader.Sample(pads));
+}
+
+REX_TEST_CASE("game files check: a tap between two frames counts", "[app][game_files]") {
+  PadPressReader reader;
+  CHECK_FALSE(reader.Sample(Connected(0)));
+  Pads pads = Connected(0);
+  pads[0].presses = rex::hid::kPadY;  // Down and up again before the frame read the pad.
+  CHECK(reader.Sample(pads));
+  CHECK(reader.Sample(Connected(rex::hid::kPadA)));
+  // A button held from one frame to the next, released and pressed again in between, cannot be
+  // told from a reconnect: no press. Released at either end, it counts.
+  pads = Connected(rex::hid::kPadA);
+  pads[0].presses = rex::hid::kPadA;
+  CHECK_FALSE(reader.Sample(pads));
+  pads = Connected(0);
+  pads[0].presses = rex::hid::kPadA;
+  CHECK(reader.Sample(pads));
 }
