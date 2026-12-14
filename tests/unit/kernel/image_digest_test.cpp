@@ -28,6 +28,7 @@
 #include <rex/filesystem/xdbf.h>
 
 #include "kernel/rexkernel_module.h"
+#include "kernel/silent_failure_files.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "scoped_env.h"
@@ -75,62 +76,6 @@ struct DigestTitle {
   void WriteImage(const Digest& digest) const {
     rex::test::WriteTitle(folder.path / "game", digest);
   }
-};
-
-/**
- * The running file system factory, except that reading a digest fails with an error that carries
- * no message, as a made-up failing read.
- */
-class SilentFailureFiles final : public rex::filesystem::IFileSystemFactory {
- public:
-  explicit SilentFailureFiles(rex::filesystem::IFileSystemFactory& real) : real_(real) {}
-
-  std::unique_ptr<rex::filesystem::IFileSystem> Create() override { return real_.Create(); }
-  rex::Result<std::unique_ptr<rex::filesystem::IXEXImage>> ParseXEX(
-      std::span<const rex::u8> file) override {
-    return real_.ParseXEX(file);
-  }
-  rex::Result<std::unique_ptr<rex::filesystem::IContainerImage>> OpenContainer(
-      const std::filesystem::path& path) override {
-    return real_.OpenContainer(path);
-  }
-  std::unique_ptr<rex::filesystem::IXDBFTitleData> OpenXDBF(const rex::u8* data,
-                                                            size_t data_size) override {
-    return real_.OpenXDBF(data, data_size);
-  }
-  rex::Result<rex::filesystem::PEInfo> ParsePE(std::span<const rex::u8> image) override {
-    return real_.ParsePE(image);
-  }
-  std::optional<rex::filesystem::XEXOptHeaderEntry> FindXEXOptHeader(
-      std::span<const rex::u8> header, rex::kernel::XEXHeaderKey key) override {
-    return real_.FindXEXOptHeader(header, key);
-  }
-  rex::Result<rex::filesystem::XContentPackageHeader> ReadPackageHeader(
-      std::span<const rex::u8> bytes) override {
-    return real_.ReadPackageHeader(bytes);
-  }
-  rex::Result<rex::filesystem::XContentPackageHeader> ReadPackageHeader(
-      const std::filesystem::path& path) override {
-    return real_.ReadPackageHeader(path);
-  }
-  rex::Result<std::array<rex::u8, 0x14>> ReadImageDigest(
-      rex::filesystem::IFileSystemProvider& source, std::string_view entry) override {
-    return real_.ReadImageDigest(source, entry);
-  }
-  rex::Result<std::array<rex::u8, 0x14>> ReadImageDigest(rex::filesystem::IFileSystem&,
-                                                         std::string_view) override {
-    return rex::Err<std::array<rex::u8, 0x14>>(rex::ErrorCategory::kRuntime, "");
-  }
-  rex::filesystem::ImageDigestRead InspectImageDigest(rex::filesystem::IFileSystem&,
-                                                      std::string_view) override {
-    rex::filesystem::ImageDigestRead read;
-    read.failed = rex::filesystem::ImageReadFailure::kExecutable;
-    read.error = rex::Error{rex::ErrorCategory::kRuntime, ""};
-    return read;
-  }
-
- private:
-  rex::filesystem::IFileSystemFactory& real_;
 };
 
 }  // namespace
@@ -550,7 +495,7 @@ REX_TEST_CASE_METHOD(DigestTitle,
   auto* services = const_cast<rex::kernel::KernelServices*>(rex::kernel::GetKernelServices());
   REQUIRE(services != nullptr);
   rex::filesystem::IFileSystemFactory* real = services->file_system;
-  SilentFailureFiles silent(*real);
+  rex::test::SilentFailureFiles silent(*real);
   services->file_system = &silent;
   const auto loaded = title.Load();
   services->file_system = real;
@@ -558,5 +503,7 @@ REX_TEST_CASE_METHOD(DigestTitle,
   INFO(loaded.error().message);
   CHECK(loaded.error().message.find("cannot be read") != std::string::npos);
   CHECK(loaded.error().message.find("does not match") == std::string::npos);
-  CHECK(title.GetImageMismatch().has_value());
+  REQUIRE(title.GetImageMismatch().has_value());
+  CHECK(title.GetImageMismatch()->read_failure == rex::filesystem::ImageReadFailure::kExecutable);
+  CHECK(title.GetImageMismatch()->read_error.empty());
 }

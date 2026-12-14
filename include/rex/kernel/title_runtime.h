@@ -88,8 +88,8 @@ namespace rex::kernel {
 struct ImageQuery {
   /** Section digest of the game executable, all 0 when it is missing or has none. */
   std::array<u8, 0x14> section_digest{};
-  /** The text of the error that stopped the read of the digest, empty when it worked or the file is
-   * missing. */
+  /** The text of the error that stopped the read of the digest. It can be empty when the read failed
+   * (an error may carry no message): digest_read_failed tells whether it failed, not this. */
   std::string digest_error;
   /** True when the read of the digest failed, whatever its error says. */
   bool digest_read_failed = false;
@@ -109,11 +109,13 @@ struct ImageMismatch {
   bool patch_present = false;
   /** True for the executable that title.entry names, false for a DLL module of the project. */
   bool executable = true;
-  /** Section digest of the module in the game files, all 0 when read_error is set. */
+  /** Section digest of the module in the game files, all 0 when the read failed (read_failure is
+   * not kNone). */
   std::array<u8, 0x14> file_digest{};
   /** Section digest the recompiled code was built from. */
   std::array<u8, 0x14> code_digest{};
-  /** Why the digest of the module could not be read, empty when it was read. */
+  /** The text of the error that stopped the read, which can be empty even when the read failed:
+   * read_failure tells whether it failed and which file stopped it. */
   std::string read_error;
   /** The file that stopped the read: the module, the patch, or applying the patch. */
   filesystem::ImageReadFailure read_failure = filesystem::ImageReadFailure::kNone;

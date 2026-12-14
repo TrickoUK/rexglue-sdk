@@ -60,6 +60,8 @@
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
 #include "kernel/title_fixture.h"
+#include "kernel/rexkernel_module.h"
+#include "kernel/silent_failure_files.h"
 #include "kernel/title_image.h"
 #include "ui/ui_control.h"
 #include "kernel/settings_access.h"
@@ -1373,6 +1375,30 @@ REX_TEST_CASE_METHOD(
     CHECK(variants.second.inits == 0);
     app.Shutdown();
   }
+}
+
+REX_TEST_CASE_METHOD(
+    StepFixture,
+    "TitleApp with several variants says the digest cannot be read when the failed read has no message",
+    "[ui]") {
+  StartupBoxScope scope;
+  TwoVariants variants;
+  StepApp app(variants.modules, DigestOf(0x11));
+  REQUIRE(app.Start());
+  auto* services = const_cast<rex::kernel::KernelServices*>(rex::kernel::GetKernelServices());
+  REQUIRE(services != nullptr);
+  rex::filesystem::IFileSystemFactory* real = services->file_system;
+  rex::test::SilentFailureFiles silent(*real);
+  services->file_system = &silent;
+  const auto launched = app.LaunchTitle();
+  services->file_system = real;
+  REQUIRE_FALSE(launched);
+  INFO(launched.error().message);
+  CHECK(launched.error().message.contains("the section digest cannot be read"));
+  CHECK_FALSE(launched.error().message.contains("missing or has no section digest"));
+  CHECK(variants.first.inits == 0);
+  CHECK(variants.second.inits == 0);
+  app.Shutdown();
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses a second Load of another variant", "[ui]") {
