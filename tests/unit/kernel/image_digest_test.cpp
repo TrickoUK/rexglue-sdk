@@ -26,6 +26,7 @@
 
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
+#include "scoped_env.h"
 #include "temp_folder.h"
 #include "test_memory.h"
 
@@ -233,6 +234,13 @@ REX_TEST_CASE_METHOD(DigestTitle,
   REQUIRE(title.GetImageMismatch());
   CHECK(title.GetImageMismatch()->path == "game:\\MEDIA\\Bin\\DEFAULT.XEX");
   CHECK(title.GetImageMismatch()->patch_path == "game:\\MEDIA\\Bin\\DEFAULT.XEXp");
+
+  // REX_GAME_FILES_DISK_NAMES=0: the paths as the title gives them.
+  rex::test::ScopedEnv off("REX_GAME_FILES_DISK_NAMES", "0");
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK(title.GetImageMismatch()->path == "game:\\media\\bin\\default.xex");
+  CHECK(title.GetImageMismatch()->patch_path == "game:\\media\\bin\\default.xexp");
 }
 
 REX_TEST_CASE_METHOD(DigestTitle,

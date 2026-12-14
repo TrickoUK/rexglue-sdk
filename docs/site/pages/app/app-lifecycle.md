@@ -278,6 +278,16 @@ Only the digest decides whether the files match. A patch whose descriptor names 
 
 The app logs one error line that starts with `game files check:` and holds the heading, the module, whether the patch was there, the update needed and both digests. With `launch.menu` on, a window and no `--ui.driver=none`, the app then shows the message full screen, in the style of the install screen, until any pad button or key is pressed. Each pad is read on its own: a button that is held when the screen opens, or when its pad connects, counts only after it is released and pressed again, a button pressed on one pad counts while another pad holds the same button, and a tap shorter than a frame counts (from the input system's press queue, `TakePadPresses`). Without the launch menu or a window, as in development and automated runs, the app does not wait. Either way the run ends with exit code 65 (`rex::ExitCode::kGameFilesMismatch`), also when the window is closed on the screen.
 
+Environment variables turn the check's fixes off, to compare with the earlier behaviour:
+
+| Variable | Effect |
+|---|---|
+| `REX_PATCH_BASE_CHECK=0` | The base a patch names is not compared: a patch made for another release is reported as another update. |
+| `REX_GAME_FILES_ERROR_FIRST=0` | A patch beside the module gives "Wrong title update" before any read error, even when the module or the patch cannot be read. |
+| `REX_GAME_FILES_PAD_READER=merged` | The screen keeps one press state over the buttons of all pads ORed: a button held on one pad hides it on another, a pad that connects holding a button quits, a tap between two frames is lost. |
+| `REX_GAME_FILES_PAD_READER=repeat` | The screen reads the pads through the menus' key reader, whose held directions repeat after 0.4 s and quit the screen. |
+| `REX_GAME_FILES_DISK_NAMES=0` | The log line and the screen name the module and its patch as the title's paths give them, not as found on disk. |
+
 ### UnloadTitle
 
 `TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the modules that serve `ITitleEvents` receive `OnTitleUnload` (see [Title Events](modules.md#title-events)). The app then calls its `OnTitleUnload` hook with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. `DetachTitle` of the recompiled module runs after the hook returns. The drivers detach and guest memory is freed after that.

@@ -101,18 +101,42 @@ class PadPressReader {
     }
   }
 
+  /**
+   * The reader before each pad was read on its own (REX_GAME_FILES_PAD_READER=merged): one edge
+   * state over the buttons of all pads ORed.
+   */
+  bool SampleMerged(u16 buttons) {
+    const bool pressed = merged_primed_ && (buttons & ~merged_held_) != 0;
+    merged_held_ = buttons;
+    merged_primed_ = true;
+    return pressed;
+  }
+
  private:
   std::array<u16, kPads> held_{};
   std::array<bool, kPads> primed_{};
   std::atomic<u32> forgotten_{0};
+  u16 merged_held_ = 0;
+  bool merged_primed_ = false;
 };
+
+/** How the game files screen reads the pads, from REX_GAME_FILES_PAD_READER. */
+enum class PadReaderMode : u8 {
+  kPads,   /**< Unset: each pad on its own, with taps and reconnects (the fix). */
+  kMerged, /**< merged: one edge state over all pads ORed, as a9dd2ed6. */
+  kRepeat, /**< repeat: the menus' key reader, whose held directions repeat, as before it. */
+};
+
+/** @return The mode REX_GAME_FILES_PAD_READER names, kPads when it is unset or unknown. */
+PadReaderMode PadReaderModeFromEnv();
 
 /** The number of frames the game files screen has sampled the pads, since the process started:
  * a test waits on it to know the screen has seen what it set. */
 u64 GameFilesScreenSamples();
 
 /**
- * Tells apart why a module does not match and words it for the player.
+ * Tells apart why a module does not match and words it for the player. REX_GAME_FILES_ERROR_FIRST=0
+ * takes a patch beside the module as another update before any read error, as before df1caba2.
  *
  * @param mismatch The module, as TitleRuntime::GetImageMismatch gives it.
  * @param required_update The title update the code needs (title.required_update), empty when the

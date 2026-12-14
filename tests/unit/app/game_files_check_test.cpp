@@ -21,6 +21,7 @@
 #include <rex/ppc/image.h>
 
 #include "app/game_files_check.h"
+#include "scoped_env.h"
 
 namespace {
 
@@ -329,4 +330,53 @@ REX_TEST_CASE("game files check: a tap between two frames counts", "[app][game_f
   pads = Connected(0);
   pads[0].presses = rex::hid::kPadA;
   CHECK(reader.Sample(pads));
+}
+
+// ---- kill switches ----
+
+REX_TEST_CASE("game files check: REX_GAME_FILES_ERROR_FIRST=0 takes a patch as another update "
+              "first",
+              "[app][game_files]") {
+  const auto mismatch = Unreadable(true, ImageReadFailure::kExecutable, PatchBase::kNoPatch,
+                                   "the XEX header size is out of range");
+  CHECK(DescribeGameFilesMismatch(mismatch, kRequired).problem == GameFilesProblem::kUnreadable);
+  {
+    rex::test::ScopedEnv off("REX_GAME_FILES_ERROR_FIRST", "0");
+    CHECK(DescribeGameFilesMismatch(mismatch, kRequired).problem ==
+          GameFilesProblem::kOtherUpdate);
+    // Without a patch, nothing changes.
+    auto no_patch = mismatch;
+    no_patch.patch_present = false;
+    CHECK(DescribeGameFilesMismatch(no_patch, kRequired).problem ==
+          GameFilesProblem::kUnreadable);
+  }
+  {
+    rex::test::ScopedEnv on("REX_GAME_FILES_ERROR_FIRST", "1");
+    CHECK(DescribeGameFilesMismatch(mismatch, kRequired).problem == GameFilesProblem::kUnreadable);
+  }
+}
+
+REX_TEST_CASE("game files check: REX_GAME_FILES_PAD_READER names the earlier readers",
+              "[app][game_files]") {
+  using rex::app::PadReaderMode;
+  using rex::app::PadReaderModeFromEnv;
+  CHECK(PadReaderModeFromEnv() == PadReaderMode::kPads);
+  {
+    rex::test::ScopedEnv merged("REX_GAME_FILES_PAD_READER", "merged");
+    CHECK(PadReaderModeFromEnv() == PadReaderMode::kMerged);
+  }
+  {
+    rex::test::ScopedEnv repeat("REX_GAME_FILES_PAD_READER", "repeat");
+    CHECK(PadReaderModeFromEnv() == PadReaderMode::kRepeat);
+  }
+  {
+    rex::test::ScopedEnv other("REX_GAME_FILES_PAD_READER", "pads");
+    CHECK(PadReaderModeFromEnv() == PadReaderMode::kPads);
+  }
+  // The merged reader: B held on one pad hides B pressed on another.
+  PadPressReader reader;
+  CHECK_FALSE(reader.SampleMerged(rex::hid::kPadB));
+  CHECK_FALSE(reader.SampleMerged(rex::hid::kPadB));
+  CHECK_FALSE(reader.SampleMerged(rex::hid::kPadB));
+  CHECK(reader.SampleMerged(rex::hid::kPadB | rex::hid::kPadA));
 }

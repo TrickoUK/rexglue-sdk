@@ -12,8 +12,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <format>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <imgui.h>
@@ -31,6 +34,12 @@
 namespace rex::app {
 
 namespace {
+
+/** True when the environment variable is set to a value that starts with 0. */
+bool EnvOff(const char* name) {
+  const char* value = std::getenv(name);
+  return value != nullptr && value[0] == '0';
+}
 
 /** The file name of a guest path, such as default.xex for game:\default.xex. */
 std::string FileName(std::string_view path) {
@@ -54,7 +63,10 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
   const bool other_base = mismatch.patch_present && mismatch.patch_base == PatchBase::kOtherBase;
   // An error first: a file that cannot be read or applied is not a wrong update, and telling the
   // player to replace an update that may be the right one is wrong.
-  if (!read && mismatch.read_failure == ImageReadFailure::kExecutable) {
+  if (mismatch.patch_present && EnvOff("REX_GAME_FILES_ERROR_FIRST")) {
+    // The order before df1caba2: a patch beside the module is another update, read or not.
+    report.problem = GameFilesProblem::kOtherUpdate;
+  } else if (!read && mismatch.read_failure == ImageReadFailure::kExecutable) {
     report.problem = GameFilesProblem::kUnreadable;
   } else if (!read && mismatch.patch_present && mismatch.patch_base == PatchBase::kNotAPatch) {
     report.problem = GameFilesProblem::kNotAPatch;
@@ -249,6 +261,19 @@ class GameFilesDialog final : public ui::DialogBase {
 
 std::atomic<u64> g_screen_samples{0};
 
+/** The buttons held on any pad. */
+u16 HeldButtons(hid::IInputSystem* input) {
+  u16 buttons = 0;
+  if (input) {
+    for (u32 user = 0; user < PadPressReader::kPads; ++user) {
+      if (auto reading = input->GetState(user)) {
+        buttons |= reading->state.buttons;
+      }
+    }
+  }
+  return buttons;
+}
+
 /** Each user's pad: what it holds, and the presses queued since the last read. */
 std::array<PadSample, PadPressReader::kPads> ReadPads(hid::IInputSystem* input) {
   std::array<PadSample, PadPressReader::kPads> pads{};
@@ -267,6 +292,18 @@ std::array<PadSample, PadPressReader::kPads> ReadPads(hid::IInputSystem* input) 
 }
 
 }  // namespace
+
+PadReaderMode PadReaderModeFromEnv() {
+  const char* value = std::getenv("REX_GAME_FILES_PAD_READER");
+  const std::string_view mode = value ? value : "";
+  if (mode == "merged") {
+    return PadReaderMode::kMerged;
+  }
+  if (mode == "repeat") {
+    return PadReaderMode::kRepeat;
+  }
+  return PadReaderMode::kPads;
+}
 
 u64 GameFilesScreenSamples() {
   return g_screen_samples.load(std::memory_order_acquire);
@@ -303,9 +340,36 @@ void TitleApp::StopForGameFiles(const kernel::ImageMismatch& mismatch) {
       connections = input->OnConnectionChange(
           [&reader](u32 user, bool /*connected*/) { reader.Forget(user); });
     }
+    // REX_GAME_FILES_PAD_READER=merged or repeat: the earlier readers, as a kill switch.
+    const PadReaderMode mode = PadReaderModeFromEnv();
+    if (mode != PadReaderMode::kPads) {
+      REXLOG_INFO("game files check: pad reader {} (REX_GAME_FILES_PAD_READER)",
+                  mode == PadReaderMode::kMerged ? "merged" : "repeat");
+    }
+    launch::PadKeyReader key_reader;
+    bool key_reader_primed = false;
     bool pressed = false;
     while (!pressed) {
-      pressed = reader.Sample(ReadPads(input)) || dialog.TakeKey();
+      switch (mode) {
+        case PadReaderMode::kPads:
+          pressed = reader.Sample(ReadPads(input));
+          break;
+        case PadReaderMode::kMerged:
+          pressed = reader.SampleMerged(HeldButtons(input));
+          break;
+        case PadReaderMode::kRepeat: {
+          const f64 now =
+              std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch())
+                  .count();
+          bool other = false;
+          const bool any =
+              !key_reader.Sample(HeldButtons(input), 0, 0, now, &other).empty() || other;
+          pressed = key_reader_primed && any;
+          key_reader_primed = true;
+          break;
+        }
+      }
+      pressed = pressed || dialog.TakeKey();
       g_screen_samples.fetch_add(1, std::memory_order_acq_rel);
       if (!pressed && !RunFrame()) {
         break;
