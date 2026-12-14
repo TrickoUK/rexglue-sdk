@@ -391,6 +391,22 @@ Result<Opened> Pick(const std::vector<Package>& candidates, const std::vector<Fi
   return Fail(why);
 }
 
+/** Bytes Unpack writes for an image. */
+u64 UnpackedSize(const fs::IContainerImage& image) {
+  const auto nodes = image.GetNodes();
+  std::vector<bool> skipped(nodes.size());
+  u64 bytes = 0;
+  for (size_t index = 1; index < nodes.size(); ++index) {
+    const fs::ContainerNode& node = nodes[index];
+    skipped[index] = node.parent >= index || skipped[node.parent] ||
+                     (node.parent == 0 && node.info.name == kSystemUpdate);
+    if (!skipped[index] && !HasFlags(node.info.attributes, fs::FileAttributes::kDirectory)) {
+      bytes += node.info.size;
+    }
+  }
+  return bytes;
+}
+
 Result<void> Unpack(const fs::IContainerImage& image, const stdfs::path& to, Meter& meter) {
   const auto nodes = image.GetNodes();
   std::vector<std::optional<stdfs::path>> host(nodes.size());
@@ -724,6 +740,13 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
         return Fail("No usable title update:" + picked.error().message);
       }
       update = std::move(*picked);
+    }
+    // Now the packages are open, what is left to write is known exactly: a package on disk is
+    // larger than its files.
+    meter.total = meter.done + UnpackedSize(*game->image) +
+                  (update ? UnpackedSize(*update->image) : 0);
+    for (const Package& addon : addons) {
+      meter.total += addon.size;
     }
     meter.what = game->package.name;
     REX_TRY_VOID(Unpack(*game->image, work / "game", meter));

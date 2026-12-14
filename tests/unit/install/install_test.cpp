@@ -251,7 +251,7 @@ REX_TEST_CASE("Install unpacks from zips, then only adds new add-ons", "[install
   CHECK(report->installed_game);
   CHECK(report->installed_addons.size() == 1);
   CHECK(report->notes.empty());
-  CHECK(last <= total);
+  CHECK(last == total);
   CHECK(IsInstalled(spec, dest));
   CHECK(ReadAll(dest / "game" / "a.txt") == FixtureFile(*factory.files, "a.txt"));
   CHECK(ReadAll(dest / "game" / "folder" / "c.txt") == FixtureFile(*factory.files, "folder/c.txt"));
