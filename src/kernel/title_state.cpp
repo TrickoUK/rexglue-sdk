@@ -955,7 +955,7 @@ Result<void> TitleState::Load() {
             .patch_path = std::move(found_patch),
             .patch_present = patch_present,
             .executable = true,
-            .file_digest = digest_error.empty() ? query.section_digest : std::array<u8, 0x14>{},
+            .file_digest = found.ok() ? query.section_digest : std::array<u8, 0x14>{},
             .code_digest = code_digest,
             .read_error = digest_error,
             .read_failure = found.failed,

@@ -144,6 +144,27 @@ REX_TEST_CASE("game files check: an unreadable module says why", "[app][game_fil
   CHECK(report.log.find("unreadable") != std::string::npos);
 }
 
+REX_TEST_CASE("game files check: a read that failed with no message is still a read failure",
+              "[app][game_files]") {
+  // The failure, not the message, says the digest was not read.
+  const GameFilesReport module = DescribeGameFilesMismatch(
+      Unreadable(false, ImageReadFailure::kExecutable, PatchBase::kNoPatch, ""), kRequired);
+  CHECK(module.problem == GameFilesProblem::kUnreadable);
+  CHECK(module.lines.front() == "default.xex cannot be read.");
+  CHECK(module.log.find("unreadable") != std::string::npos);
+  CHECK(module.detail.find("unreadable") != std::string::npos);
+
+  const GameFilesReport patch = DescribeGameFilesMismatch(
+      Unreadable(true, ImageReadFailure::kPatch, PatchBase::kNoPatch, ""), kRequired);
+  CHECK(patch.problem == GameFilesProblem::kUpdateUnreadable);
+  CHECK(Says(patch, "The title update default.xexp beside default.xex cannot be read."));
+
+  const GameFilesReport apply = DescribeGameFilesMismatch(
+      Unreadable(true, ImageReadFailure::kApply, PatchBase::kThisBase, ""), kRequired);
+  CHECK(apply.problem == GameFilesProblem::kUpdateUnreadable);
+  CHECK(Says(apply, "The title update default.xexp cannot be applied to default.xex."));
+}
+
 REX_TEST_CASE("game files check: a damaged executable with a title update beside it blames the "
               "executable",
               "[app][game_files]") {

@@ -49,7 +49,11 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
   const std::string file = FileName(mismatch.path);
   const std::string patch = FileName(mismatch.patch_path);
   const bool named = !required_update.empty();
-  const bool read = mismatch.read_error.empty();
+  // The failure says whether the digest was read: an error may come without a message.
+  const bool read = mismatch.read_failure == ImageReadFailure::kNone;
+  // ": why" for a sentence, nothing when the error has no message.
+  const std::string why =
+      mismatch.read_error.empty() ? std::string() : std::format(": {}", mismatch.read_error);
   // A patch whose descriptor names another base blames the module, not the update: the update
   // may be the right one for the release the code was built from.
   const bool other_base = mismatch.patch_present && mismatch.patch_base == PatchBase::kOtherBase;
@@ -124,17 +128,15 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
       break;
     case GameFilesProblem::kUnreadable:
       report.heading = "Game files cannot be read";
-      report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
+      report.lines = {std::format("{} cannot be read{}.", file, why),
                       std::format("Copy {} from the game again, then start the game again.", file)};
       break;
     case GameFilesProblem::kUpdateUnreadable:
       report.heading = "Title update cannot be used";
       report.lines = {
           mismatch.read_failure == ImageReadFailure::kApply
-              ? std::format("The title update {} cannot be applied to {}: {}.", patch, file,
-                            mismatch.read_error)
-              : std::format("The title update {} beside {} cannot be read: {}.", patch, file,
-                            mismatch.read_error),
+              ? std::format("The title update {} cannot be applied to {}{}.", patch, file, why)
+              : std::format("The title update {} beside {} cannot be read{}.", patch, file, why),
           replace_update};
       if (named) {
         report.lines.insert(report.lines.begin(), needs);
@@ -142,8 +144,7 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
       break;
     case GameFilesProblem::kNotAPatch:
       report.heading = "Title update cannot be used";
-      report.lines = {std::format("{} beside {} is not a title update for it: {}.", patch, file,
-                                  mismatch.read_error),
+      report.lines = {std::format("{} beside {} is not a title update for it{}.", patch, file, why),
                       replace_update};
       if (named) {
         report.lines.insert(report.lines.begin(), needs);
@@ -152,7 +153,7 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
   }
 
   const std::string found =
-      mismatch.read_error.empty() ? ppc::FormatSectionDigest(mismatch.file_digest) : "unreadable";
+      read ? ppc::FormatSectionDigest(mismatch.file_digest) : "unreadable";
   const std::string with = mismatch.patch_present ? std::format(" with {}", patch)
                                                   : std::format(", no {}", patch);
   report.detail = std::format("{}{}: {}, built for {}", file, with, found,
