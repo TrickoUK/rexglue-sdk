@@ -11,7 +11,6 @@
 #include "app/game_files_check.h"
 
 #include <algorithm>
-#include <chrono>
 #include <format>
 #include <string>
 #include <utility>
@@ -240,18 +239,12 @@ void TitleApp::StopForGameFiles(const kernel::ImageMismatch& mismatch) {
     GameFilesDialog dialog(report, title);
     ScopeGuard shown = ui->AddDialog(dialog);
     REXLOG_INFO("game files check: the screen is shown, any button or key quits");
-    launch::PadKeyReader reader;
-    // The first sample only primes the reader: a button already held when the screen appeared,
-    // such as the one that left the launch menu, is not an answer.
-    bool primed = false;
+    // Only a new press quits: a button or direction already held when the screen appeared, such
+    // as the one that left the launch menu, is not an answer however long it is held.
+    PadPressReader reader;
     bool pressed = false;
     while (!pressed) {
-      const f64 now =
-          std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch()).count();
-      bool other = false;
-      const bool any = !reader.Sample(HeldButtons(input), 0, 0, now, &other).empty() || other;
-      pressed = (primed && any) || dialog.TakeKey();
-      primed = true;
+      pressed = reader.Sample(HeldButtons(input)) || dialog.TakeKey();
       if (!pressed && !RunFrame()) {
         break;
       }

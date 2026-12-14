@@ -37,6 +37,25 @@ struct GameFilesReport {
 };
 
 /**
+ * Tells a new pad press from buttons held. The first sample only records what is held, and a
+ * button held on stays no press, however long: unlike the menus' key reader, it never repeats.
+ */
+class PadPressReader {
+ public:
+  /** @return True when a button that was up at the previous sample is down now. */
+  bool Sample(u16 buttons) {
+    const bool pressed = primed_ && (buttons & ~held_) != 0;
+    held_ = buttons;
+    primed_ = true;
+    return pressed;
+  }
+
+ private:
+  u16 held_ = 0;
+  bool primed_ = false;
+};
+
+/**
  * Tells apart why a module does not match and words it for the player.
  *
  * @param mismatch The module, as TitleRuntime::GetImageMismatch gives it.

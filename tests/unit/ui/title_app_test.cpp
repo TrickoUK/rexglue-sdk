@@ -1681,6 +1681,44 @@ REX_TEST_CASE_METHOD(StepFixture,
 }
 
 REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: a direction held when the screen opens never quits it",
+                     "[ui][title_app][game_files]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
+  rex::test::g_pads = {rex::test::MakePad(1, 0)};
+  ++rex::test::g_pad_revision;
+  // Held for over a second, past the menus' key repeat (0.4 s), then let go: only the later
+  // press of B is an answer.
+  rex::test::g_pad_buttons = rex::hid::kPadDPadDown;
+  std::atomic<bool> stop_needed{false};
+  std::thread presser([&stop_needed] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    rex::test::g_pad_buttons = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rex::test::g_pad_buttons = rex::hid::kPadB;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    rex::test::g_pad_buttons = 0;
+    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!rex::app::IsShutdownRequested()) {
+      stop_needed = true;
+      rex::app::RequestShutdown(0);
+    }
+  });
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  presser.join();
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  CHECK_FALSE(stop_needed);
+  CHECK(took >= std::chrono::milliseconds(1450));
+  CHECK(AnyLine(lines, "the screen is shown"));
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
                      "game files check: closing the window on the screen still ends with the code",
                      "[ui][title_app][game_files]") {
   MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
