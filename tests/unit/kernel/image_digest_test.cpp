@@ -231,6 +231,29 @@ REX_TEST_CASE_METHOD(DigestTitle, "Another title update patch is kept as a prese
   CHECK(mismatch->code_digest == updated);
 }
 
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "A title update patch made for another release is a read error, not another "
+                     "update",
+                     "[kernel]") {
+  const Digest base = DigestFrom(0x01);
+  const Digest updated = DigestFrom(0x61);
+  WriteImage(base);
+  // The patch would give the right digest, but names another executable as its base.
+  rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", updated, /*other_base=*/true);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  const auto loaded = title.Load();
+  REQUIRE_FALSE(loaded);
+  const auto& mismatch = title.GetImageMismatch();
+  REQUIRE(mismatch);
+  CHECK(mismatch->patch_present);
+  CHECK(mismatch->read_error ==
+        "the title update default.xexp was made for another release of default.xex");
+  CHECK(loaded.error().message.find("made for another release") != std::string::npos);
+}
+
 REX_TEST_CASE_METHOD(DigestTitle, "A Load that fails for another reason keeps no mismatch",
                      "[kernel]") {
   // No executable: Load fails, but not on a digest.

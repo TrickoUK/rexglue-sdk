@@ -466,6 +466,14 @@ Result<std::unique_ptr<IXEXImage>> XEXImage::ApplyHeaderDelta(const IXEXImage& p
   return std::unique_ptr<IXEXImage>(std::make_unique<XEXImage>(std::move(*patched)));
 }
 
+bool XEXImage::IsPatchFor(const XEXImage& patch) const {
+  const auto* descriptor = patch.GetOptHeader<kernel::XEXOptDeltaPatchDescriptor>(
+      kernel::kXEXHeaderDeltaPatchDescriptor);
+  return descriptor != nullptr &&
+         std::memcmp(SHA1Digest(security_.rsa_signature).data(), descriptor->digest_source, 20) ==
+             0;
+}
+
 Result<XEXImage> XEXImage::ApplyHeaderDeltaTo(const XEXImage& patch) const {
   if (!patch.IsPatch()) {
     return FormatError<XEXImage>("XEX is not a patch");

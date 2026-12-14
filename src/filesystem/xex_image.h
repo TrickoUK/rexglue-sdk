@@ -69,6 +69,14 @@ class XEXImage final : public IXEXImage, public MoveOnly {
   [[nodiscard]] Result<void> ApplyImageDelta(const IXEXImage& patch,
                                              std::span<u8> image) const override;
 
+  /**
+   * Whether a patch was made for this image: its delta descriptor names the hash of this image's
+   * signature. ApplyHeaderDelta applies a patch made for another image all the same.
+   *
+   * @return False for a patch without a delta descriptor, or one made for another image.
+   */
+  [[nodiscard]] bool IsPatchFor(const XEXImage& patch) const;
+
  protected:
   const void* FindOptHeader(kernel::XEXHeaderKey key) const override;
 

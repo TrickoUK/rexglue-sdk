@@ -46,10 +46,12 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
   const std::string file = FileName(mismatch.path);
   const std::string patch = FileName(mismatch.patch_path);
   const bool named = !required_update.empty();
-  if (mismatch.patch_present) {
-    report.problem = GameFilesProblem::kOtherUpdate;
-  } else if (!mismatch.read_error.empty()) {
+  // An error first: a patch that cannot be read or applied (damaged, or made for another release
+  // of the module) is not a wrong update, and telling the player to replace it may be wrong.
+  if (!mismatch.read_error.empty()) {
     report.problem = GameFilesProblem::kUnreadable;
+  } else if (mismatch.patch_present) {
+    report.problem = GameFilesProblem::kOtherUpdate;
   } else if (named) {
     report.problem = GameFilesProblem::kUpdateMissing;
   } else {
@@ -90,9 +92,17 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
           "Use the release this build was made for, then start the game again."};
       break;
     case GameFilesProblem::kUnreadable:
-      report.heading = "Game files cannot be read";
-      report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
-                      "Check the game files, then start the game again."};
+      if (mismatch.patch_present) {
+        report.heading = "Title update cannot be used";
+        report.lines = {
+            std::format("{} with its title update {} cannot be read: {}.", file, patch,
+                        mismatch.read_error),
+            "Check the game files and the title update, then start the game again."};
+      } else {
+        report.heading = "Game files cannot be read";
+        report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
+                        "Check the game files, then start the game again."};
+      }
       if (named) {
         report.lines.insert(report.lines.begin(), needs);
       }

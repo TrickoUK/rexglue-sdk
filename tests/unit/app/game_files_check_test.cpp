@@ -111,3 +111,18 @@ REX_TEST_CASE("game files check: an unreadable module says why", "[app][game_fil
   CHECK(Says(report, "default.xex cannot be read: the XEX header size is out of range"));
   CHECK(report.log.find("unreadable") != std::string::npos);
 }
+
+REX_TEST_CASE("game files check: a title update that cannot be read or applied says so",
+              "[app][game_files]") {
+  auto mismatch = Mismatch(true);
+  mismatch.read_error = "the title update default.xexp was made for another release of default.xex";
+  mismatch.file_digest = {};
+  const GameFilesReport report = DescribeGameFilesMismatch(mismatch, kRequired);
+  CHECK(report.problem == GameFilesProblem::kUnreadable);
+  CHECK(report.heading == "Title update cannot be used");
+  CHECK(Says(report, std::format("This game needs {}.", kRequired)));
+  CHECK(Says(report, "default.xex with its title update default.xexp cannot be read: the title "
+                     "update default.xexp was made for another release of default.xex."));
+  CHECK_FALSE(Says(report, "Replace it"));
+  CHECK(report.log.find("made for another release") != std::string::npos);
+}

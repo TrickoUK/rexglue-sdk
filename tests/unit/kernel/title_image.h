@@ -105,9 +105,11 @@ inline void UseImage(kernel::TitleRuntime& title, kernel::RecompiledModule& code
  *
  * @param executable The base executable, which must exist.
  * @param patched The section digest of the executable with the patch applied.
+ * @param other_base True for a patch made for another release of the executable: its descriptor
+ *                   names another signature hash.
  */
 inline void WriteDigestPatch(const std::filesystem::path& executable,
-                             const std::array<u8, 0x14>& patched) {
+                             const std::array<u8, 0x14>& patched, bool other_base = false) {
   std::vector<u8> base_file;
   {
     std::ifstream in(executable, std::ios::binary);
@@ -122,6 +124,9 @@ inline void WriteDigestPatch(const std::filesystem::path& executable,
   // Header delta records (old, new, length, compressed): one stored LZX stream that writes the
   // new digest over the old one, then the end record.
   auto descriptor = BuildPatchDescriptor(*base);
+  if (other_base) {
+    descriptor[0xC] ^= 0xFF;  // The first byte of the source signature hash.
+  }
   descriptor.resize(0x4C);
   const auto stream = LZXStoredStream(patched);
   const size_t record = descriptor.size();

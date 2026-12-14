@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstdlib>
+#include <format>
 #include <functional>
 #include <memory>
 #include <span>
@@ -13,6 +15,7 @@
 #include <rex/logging/logger.h>
 #include <rex/memory/host.h>
 #include <rex/module.h>
+#include <rex/string/path.h>
 
 #include "filesystem/container.h"
 #include "filesystem/file_system.h"
@@ -146,6 +149,14 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     return XEXImage::Parse(header);
   }
 
+  static bool CheckPatchBase() {
+    static const bool check = [] {
+      const char* value = std::getenv("REX_PATCH_BASE_CHECK");
+      return !(value && value[0] == '0');
+    }();
+    return check;
+  }
+
   template <typename Open>
   static Result<std::array<u8, 0x14>> ReadDigest(Open& open, std::string_view path,
                                                  std::string_view patch_path) {
@@ -167,6 +178,16 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     auto patch = ReadHeaders(*patch_source);
     if (!patch) {
       return Err<std::array<u8, 0x14>>(patch.error());
+    }
+    // A title update made for another release of the executable applies all the same and gives
+    // a digest that matches nothing: say what is wrong instead. REX_PATCH_BASE_CHECK=0 turns the
+    // check off.
+    if (CheckPatchBase() && !image->IsPatchFor(*patch)) {
+      return Err<std::array<u8, 0x14>>(BuildError(
+          FileSystemError::kCorrupt,
+          std::format("the title update {} was made for another release of {}",
+                      string::utf8_find_name_from_guest_path(patch_path),
+                      string::utf8_find_name_from_guest_path(path))));
     }
     auto patched = image->ApplyHeaderDelta(*patch);
     if (!patched) {
