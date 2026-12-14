@@ -21,6 +21,12 @@
 #include <excrypt.h>
 
 #include <rex/filesystem/stfs.h>
+#include <rex/platform.h>
+
+#if REX_PLATFORM_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "install/zip_reader.h"
 
@@ -36,6 +42,26 @@ constexpr size_t kHeaderSize = sizeof(fs::XContentPackageHeader);
 constexpr std::string_view kWork = ".installing";
 constexpr std::string_view kMarker = "install.txt";
 constexpr std::string_view kSystemUpdate = "$SystemUpdate";
+/** Add-ons whose source could not be read, so they are not tried again at every start. */
+constexpr std::string_view kFailed = "failed-addons.txt";
+/** The marker of an install that is moving its folders into place. */
+constexpr std::string_view kUnfinished = "rexinstall 1 unfinished\n";
+
+/** Writes everything buffered for the folder's filesystem, so a power cut keeps what follows. */
+Result<void> Sync(const stdfs::path& folder) {
+#if REX_PLATFORM_LINUX
+  const int descriptor = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  const bool synced = descriptor >= 0 && ::syncfs(descriptor) == 0;
+  if (descriptor >= 0) {
+    ::close(descriptor);
+  }
+  if (!synced) {
+    return std::unexpected(Error(ErrorCategory::kValidation,
+                                 std::format("cannot write '{}' to disk", folder.string())));
+  }
+#endif
+  return Ok();
+}
 
 std::unexpected<Error> Fail(std::string message) {
   return std::unexpected(Error(ErrorCategory::kValidation, std::move(message)));
@@ -344,7 +370,11 @@ Result<Opened> Pick(const std::vector<Package>& candidates, const std::vector<Fi
         break;
       }
       auto hash = Sha256(**image, *node);
-      if (!hash || !SameHex(*hash, check.sha256)) {
+      if (!hash) {
+        wrong = std::format("'{}' cannot be read", check.path);
+        break;
+      }
+      if (!SameHex(*hash, check.sha256)) {
         wrong = std::format("'{}' is a different version", check.path);
         break;
       }
@@ -429,6 +459,43 @@ Result<void> Move(const stdfs::path& from, const stdfs::path& to) {
   return Ok();
 }
 
+Result<void> WriteText(const stdfs::path& path, std::string_view text) {
+  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+  stream << text;
+  stream.close();
+  if (!stream) {
+    return Fail(std::format("cannot write '{}'", path.string()));
+  }
+  return Ok();
+}
+
+/** A line naming an add-on source as it is now: a changed file is tried again. */
+std::string FailedLine(const Package& addon) {
+  std::error_code ec;
+  const auto size = stdfs::file_size(addon.path, ec);
+  const auto time = stdfs::last_write_time(addon.path, ec).time_since_epoch().count();
+  return std::format("{} {} {} {}", addon.content_id, size, static_cast<long long>(time),
+                     addon.path.string());
+}
+
+std::set<std::string> ReadLines(const stdfs::path& path) {
+  std::set<std::string> lines;
+  std::ifstream stream(path, std::ios::binary);
+  for (std::string line; std::getline(stream, line);) {
+    lines.insert(line);
+  }
+  return lines;
+}
+
+/** Removes the work folder however the install ends. */
+struct WorkFolder {
+  stdfs::path path;
+  ~WorkFolder() {
+    std::error_code ec;
+    stdfs::remove_all(path, ec);
+  }
+};
+
 Result<void> CopyFile(const stdfs::path& from, const stdfs::path& to, Meter& meter) {
   std::error_code ec;
   stdfs::create_directories(to.parent_path(), ec);
@@ -491,6 +558,7 @@ Result<void> InstallAddon(const Package& addon, const stdfs::path& work, const s
     REX_TRY_VOID(Move(folder / (name + ".data"), addons / (name + ".data")));
   }
   // The package file last: its presence marks the add-on as installed.
+  REX_TRY_VOID(Sync(dest));
   return Move(staged, addons / name);
 }
 
@@ -567,13 +635,14 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
       return Fail(std::format("The title update for this game (title {:08X}) was not found.",
                               spec.title_id));
     }
-    // Game folders that neither a marker nor an unfinished install accounts for are not ours to
-    // replace.
-    if (!stdfs::exists(dest / kMarker, ec) && !stdfs::exists(work, ec) &&
+    // Game folders that no marker accounts for are not ours to replace.
+    if (!stdfs::exists(dest / kMarker, ec) &&
         (stdfs::exists(dest / "game", ec) || stdfs::exists(dest / "update", ec))) {
       return Fail(std::format("'{}' already holds files the installer did not make", dest.string()));
     }
   }
+  // What an interrupted install left behind.
+  stdfs::remove_all(work, ec);
   // What is already there, by content id: the player may have renamed or re-zipped a source.
   std::set<std::string> present;
   if (installed) {
@@ -582,9 +651,10 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
       present.insert(package.content_id);
     }
   }
+  const std::set<std::string> failed = ReadLines(dest / kFailed);
   std::vector<Package> addons;
   for (const Package& addon : selection.addons) {
-    if (!present.contains(addon.content_id)) {
+    if (!present.contains(addon.content_id) && !failed.contains(FailedLine(addon))) {
       addons.push_back(addon);
     }
   }
@@ -592,32 +662,51 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
     return report;
   }
 
+  Meter meter{progress};
+  auto size_of = [](const Package& package) {
+    // A zipped game or update is written twice: out of the zip, then unpacked.
+    const bool twice = !package.zip_entry.empty() && package.kind != PackageKind::kAddon;
+    return twice ? package.size * 2 : package.size;
+  };
+  u64 game_size = 0;
+  if (!installed) {
+    game_size = size_of(selection.games.front());
+    if (!selection.updates.empty()) {
+      game_size += size_of(selection.updates.front());
+    }
+  }
   stdfs::create_directories(dest, ec);
-  stdfs::remove_all(work, ec);
-  stdfs::create_directories(work, ec);
-  if (ec) {
-    return Fail(std::format("cannot write to '{}'", dest.string()));
+  const auto space = stdfs::space(dest, ec);
+  const u64 free_bytes = ec ? ~u64{0} : space.available;
+  if (free_bytes < game_size) {
+    return Fail(std::format("Not enough free space: {} MB needed, {} MB free.", game_size >> 20,
+                            free_bytes >> 20));
+  }
+  // An add-on that does not fit is left out; the game still starts.
+  u64 needed = game_size;
+  std::erase_if(addons, [&](const Package& addon) {
+    if (needed + size_of(addon) <= free_bytes) {
+      needed += size_of(addon);
+      return false;
+    }
+    report.notes.push_back(std::format("{}: not enough free space, {} MB needed", addon.name,
+                                       size_of(addon) >> 20));
+    return true;
+  });
+  meter.total = needed;
+  if (installed && addons.empty()) {
+    return report;
   }
 
-  Meter meter{progress};
-  auto count = [&](const Package& package) {
-    // A zipped package is written twice: out of the zip, then unpacked.
-    meter.total += package.size;
-    if (!package.zip_entry.empty() && package.kind != PackageKind::kAddon) {
-      meter.total += package.size;
+  const WorkFolder cleanup{work};
+  stdfs::create_directories(work, ec);
+  if (ec) {
+    const std::string why = std::format("cannot write to '{}'", dest.string());
+    if (installed) {
+      report.notes.push_back(why);
+      return report;
     }
-  };
-  if (!installed) {
-    count(selection.games.front());
-    if (!selection.updates.empty()) {
-      count(selection.updates.front());
-    }
-  }
-  std::ranges::for_each(addons, count);
-  const auto space = stdfs::space(dest, ec);
-  if (!ec && space.available < meter.total) {
-    return Fail(std::format("Not enough free space: {} MB needed, {} MB free.",
-                            meter.total >> 20, space.available >> 20));
+    return Fail(why);
   }
 
   if (!installed) {
@@ -640,8 +729,10 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
       meter.what = update->package.name;
       REX_TRY_VOID(Unpack(*update->image, work / spec.update_dir, meter));
     }
-    // The old marker goes first, so a stop between the moves leaves the install unfinished.
-    stdfs::remove(dest / kMarker, ec);
+    // Unfinished until the moves are done: a stop between them installs again.
+    REX_TRY_VOID(Sync(dest));
+    REX_TRY_VOID(WriteText(dest / kMarker, kUnfinished));
+    REX_TRY_VOID(Sync(dest));
     REX_TRY_VOID(Move(work / "game", dest / "game"));
     stdfs::remove_all(dest / "update", ec);
     if (stdfs::exists(work / "update", ec)) {
@@ -655,21 +746,24 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
     auto added = InstallAddon(addon, work, dest, meter);
     if (added) {
       report.installed_addons.push_back(addon.name);
-    } else {
+    } else if (!meter.stopped) {
       // A bad add-on does not stop the game from being played.
       report.notes.push_back(std::format("{}: {}", addon.name, added.error().message));
+      // A source that cannot be read will not read next time either; a full or failing disk might.
+      if (added.error().category == ErrorCategory::kIO) {
+        std::ofstream(dest / kFailed, std::ios::binary | std::ios::app) << FailedLine(addon) << '\n';
+      }
     }
+  }
+  if (meter.stopped) {
+    return Fail(std::string(kStopped));
   }
   if (!installed) {
-    std::ofstream marker(dest / kMarker, std::ios::binary | std::ios::trunc);
-    marker << MarkerText(spec);
-    marker.close();
-    if (!marker) {
-      return Fail(std::format("cannot write to '{}'", dest.string()));
-    }
+    REX_TRY_VOID(Sync(dest));
+    REX_TRY_VOID(WriteText(dest / kMarker, MarkerText(spec)));
+    REX_TRY_VOID(Sync(dest));
     report.installed_game = true;
   }
-  stdfs::remove_all(work, ec);
   return report;
 }
 

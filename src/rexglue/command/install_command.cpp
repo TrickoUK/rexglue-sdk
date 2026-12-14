@@ -1,5 +1,6 @@
 #include "install_command.h"
 
+#include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -42,6 +43,16 @@ const char* KindName(rex::install::PackageKind kind) {
   return "?";
 }
 
+rex::Result<rex::u32> Id(const std::string& text) {
+  rex::u32 value = 0;
+  const char* end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, value, 16);
+  if (parsed.ec != std::errc() || parsed.ptr != end) {
+    return rex::Err<rex::u32>(rex::ErrorCategory::kConfig, std::format("'{}' is not a hex id", text));
+  }
+  return value;
+}
+
 /** Splits "path=sha256" arguments. */
 rex::Result<std::vector<rex::install::FileCheck>> Checks(const std::vector<std::string>& values) {
   std::vector<rex::install::FileCheck> checks;
@@ -73,9 +84,10 @@ rex::Result<void> Run(const InstallOptions& args, rex::codegen::ToolApp& tools) 
     return rex::Ok();
   }
   rex::install::Spec spec;
-  spec.title_id = static_cast<rex::u32>(std::stoul(args.title, nullptr, 16));
+  REX_TRY(spec.title_id, Id(args.title));
   for (const std::string& media : args.media) {
-    spec.media_ids.push_back(static_cast<rex::u32>(std::stoul(media, nullptr, 16)));
+    REX_TRY(const rex::u32 id, Id(media));
+    spec.media_ids.push_back(id);
   }
   REX_TRY(spec.game_checks, Checks(args.checks));
   REX_TRY(spec.update_checks, Checks(args.update_checks));

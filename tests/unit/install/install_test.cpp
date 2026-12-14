@@ -245,6 +245,7 @@ REX_TEST_CASE("Install unpacks from zips, then only adds new add-ons", "[install
                           CHECK(done >= last);
                           last = done;
                           total = of;
+                          return true;
                         });
   REQUIRE(report);
   CHECK(report->installed_game);
@@ -341,4 +342,118 @@ REX_TEST_CASE("Install does not replace a game folder it did not make", "[instal
       Install(spec, Select(spec, ScanOne(temp.path / "original")), *factory.files, dest);
   REQUIRE_FALSE(report);
   CHECK(stdfs::exists(dest / "game" / "mine.txt"));
+}
+
+REX_TEST_CASE("Install stops when asked and finishes the next time", "[install]") {
+  Factory factory;
+  rex::test::TempFolder temp;
+  WriteAll(temp.path / "original" / "disc", MakePackage(kGameType, 1));
+  const auto dest = temp.path / "gamedata";
+  const Spec spec = TestSpec(*factory.files);
+  const Selection selection = Select(spec, ScanOne(temp.path / "original"));
+
+  auto stopped = Install(spec, selection, *factory.files, dest,
+                         [](rex::u64, rex::u64, std::string_view) { return false; });
+  REQUIRE_FALSE(stopped);
+  CHECK_FALSE(IsInstalled(spec, dest));
+  CHECK_FALSE(stdfs::exists(dest / "game"));
+  REQUIRE(Install(spec, selection, *factory.files, dest));
+  CHECK(IsInstalled(spec, dest));
+}
+
+REX_TEST_CASE("A bad add-on leaves the game playable and is not retried", "[install]") {
+  Factory factory;
+  rex::test::TempFolder temp;
+  const auto source = temp.path / "original";
+  const auto dest = temp.path / "gamedata";
+  WriteAll(source / "disc", MakePackage(kGameType, 1));
+  const Spec spec = TestSpec(*factory.files);
+  REQUIRE(Install(spec, Select(spec, ScanOne(source)), *factory.files, dest));
+
+  // The header reads, the last byte fails the CRC.
+  Bytes zip = Zip({{"pack", MakePackage(kAddonType, 0xA1)}}, false);
+  zip[30 + 4 + MakePackage(kAddonType, 0xA1).size() - 1] ^= 0xFF;
+  WriteAll(source / "bad.zip", zip);
+  auto report = Install(spec, Select(spec, ScanOne(source)), *factory.files, dest);
+  REQUIRE(report);
+  CHECK(report->installed_addons.empty());
+  CHECK(report->notes.size() == 1);
+  CHECK(IsInstalled(spec, dest));
+  CHECK_FALSE(stdfs::exists(dest / ".installing"));
+  CHECK(ReadAll(source / "bad.zip") == zip);
+
+  report = Install(spec, Select(spec, ScanOne(source)), *factory.files, dest);
+  REQUIRE(report);
+  CHECK(report->notes.empty());
+
+  // A replaced file is tried again.
+  WriteAll(source / "bad.zip", Zip({{"pack", MakePackage(kAddonType, 0xA1)}}, true));
+  report = Install(spec, Select(spec, ScanOne(source)), *factory.files, dest);
+  REQUIRE(report);
+  CHECK(report->installed_addons.size() == 1);
+}
+
+REX_TEST_CASE("Install recovers from a stop between its moves and cleans up", "[install]") {
+  Factory factory;
+  rex::test::TempFolder temp;
+  const auto source = temp.path / "original";
+  const auto dest = temp.path / "gamedata";
+  WriteAll(source / "disc", MakePackage(kGameType, 1));
+  const Spec spec = TestSpec(*factory.files);
+  WriteAll(dest / "game" / "half", Bytes(4, 'h'));
+  const std::string_view unfinished = "rexinstall 1 unfinished\n";
+  WriteAll(dest / "install.txt", Bytes(unfinished.begin(), unfinished.end()));
+  WriteAll(dest / ".installing" / "left" / "over", Bytes(4, 'o'));
+  REQUIRE(Install(spec, Select(spec, ScanOne(source)), *factory.files, dest));
+  CHECK(IsInstalled(spec, dest));
+  CHECK_FALSE(stdfs::exists(dest / "game" / "half"));
+  CHECK_FALSE(stdfs::exists(dest / ".installing"));
+
+  // A build made from another version of the game installs again.
+  Spec newer = spec;
+  newer.game_checks.push_back({"folder/c.txt", Sha(FixtureFile(*factory.files, "folder/c.txt"))});
+  CHECK_FALSE(IsInstalled(newer, dest));
+  auto report = Install(newer, Select(newer, ScanOne(source)), *factory.files, dest);
+  REQUIRE(report);
+  CHECK(report->installed_game);
+
+  // A failed install leaves no work folder.
+  Spec other = spec;
+  other.game_checks[0].sha256 = std::string(64, '0');
+  CHECK_FALSE(Install(other, Select(other, ScanOne(source)), *factory.files, dest));
+  CHECK_FALSE(stdfs::exists(dest / ".installing"));
+}
+
+REX_TEST_CASE("Install passes over a candidate of another version", "[install]") {
+  Factory factory;
+  rex::test::TempFolder temp;
+  const auto source = temp.path / "original";
+  Bytes changed = MakePackage(kGameType, 1);
+  const Bytes text = FixtureFile(*factory.files, "a.txt");
+  auto at = std::search(changed.begin(), changed.end(), text.begin(), text.end());
+  REQUIRE(at != changed.end());
+  *at ^= 0x20;
+  WriteAll(source / "1 wrong", changed);
+  WriteAll(source / "2 right", MakePackage(kGameType, 2));
+  const Spec spec = TestSpec(*factory.files);
+  const auto dest = temp.path / "gamedata";
+  REQUIRE(Install(spec, Select(spec, ScanOne(source)), *factory.files, dest));
+  CHECK(ReadAll(dest / "game" / "a.txt") == text);
+}
+
+REX_TEST_CASE("Zipped data file names cannot leave the work folder", "[install]") {
+  Factory factory;
+  rex::test::TempFolder temp;
+  const auto source = temp.path / "original";
+  WriteAll(source / "disc.zip", Zip({{"../../disc", MakePackage(kGameType, 1)},
+                                     {"../../disc.data/..", Bytes(8, 'x')},
+                                     {"../../disc.data/a/../../../evil", Bytes(8, 'x')}},
+                                    true));
+  const Spec spec = TestSpec(*factory.files);
+  const auto dest = temp.path / "a" / "b" / "gamedata";
+  REQUIRE(Install(spec, Select(spec, ScanOne(source)), *factory.files, dest));
+  for (const auto& entry : stdfs::recursive_directory_iterator(temp.path)) {
+    CHECK(entry.path().filename() != "evil");
+    CHECK(entry.path().filename() != "disc");
+  }
 }

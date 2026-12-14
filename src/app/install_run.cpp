@@ -137,7 +137,7 @@ class InstallDialog final : public ui::DialogBase {
                             static_cast<f64>(total) / (1 << 30)),
                 kDim);
         ImGui::SetCursorPosY(size.y - 60.0f * unit);
-        centred("This happens once. Do not turn the machine off.", kDim);
+        centred("This happens once. B: stop and quit", kDim);
       }
       ImGui::PopFont();
     }
@@ -245,7 +245,22 @@ bool TitleApp::RunInstall() {
       const auto start = std::chrono::steady_clock::now();
       ScopeGuard shown;
       bool open = false;
+      // B stops; the loop goes on drawing until the install thread has stopped.
+      launch::PadKeyReader stop_reader;
+      bool stop_primed = false;
       while (!finished()) {
+        bool other = false;
+        const f64 now =
+            std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        for (launch::MenuKey key : stop_reader.Sample(HeldButtons(input), 0, 0, now, &other)) {
+          if (stop_primed && open && key == launch::MenuKey::kBack) {
+            cancel = true;
+          }
+        }
+        stop_primed = true;
+        if (open && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+          cancel = true;
+        }
         if (!open && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500)) {
           shown = ui->AddDialog(dialog);
           open = true;
@@ -256,7 +271,12 @@ bool TitleApp::RunInstall() {
         }
       }
       worker.join();
-      if (IsShutdownRequested() || cancel) {
+      if (cancel) {
+        REXLOG_INFO("install: stopped by the player");
+        ::rex::app::RequestShutdown(0);
+        return false;
+      }
+      if (IsShutdownRequested()) {
         return false;
       }
       if (status.error.empty()) {
@@ -302,11 +322,13 @@ bool TitleApp::RunInstall() {
   }
 
   rex::kernel::TitlePaths& paths = GetTitleRuntime().GetTitlePaths();
+  // The installed folder is what was checked, so it replaces whatever another layer set, a folder
+  // it lacks included.
   const auto point = [&](auto& setting, const stdfs::path& path) {
-    if (stdfs::is_directory(path, ec)) {
-      if (auto set = setting.SetText(SettingLayer::kTitle, rex::string::PathToUTF8(path)); !set) {
-        REXLOG_WARN("install: {}", set.error().message);
-      }
+    const std::string text =
+        stdfs::is_directory(path, ec) ? rex::string::PathToUTF8(path) : std::string();
+    if (auto set = setting.SetText(SettingLayer::kRuntime, text); !set) {
+      REXLOG_WARN("install: {}", set.error().message);
     }
   };
   point(paths.game_root, dir / "game");
