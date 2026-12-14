@@ -129,7 +129,11 @@ class InstallDialog final : public ui::DialogBase {
       if (!error.empty()) {
         centred(error, kWarn);
         ImGui::Dummy(ImVec2(0.0f, 24.0f * unit));
-        centred(std::format("Game files are read from: {}", source_), kDim);
+        centred("Game files are read from:", kDim);
+        // Smaller, so that a long folder name stays on one line.
+        ImGui::PushFont(nullptr, 17.0f * unit);
+        centred(source_, kDim);
+        ImGui::PopFont();
         ImGui::SetCursorPosY(size.y - 60.0f * unit);
         centred("A: Try again     B: Quit", kDim);
       } else if (total == 0) {
