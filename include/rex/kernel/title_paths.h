@@ -35,8 +35,7 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
   REX_SETTING(bool, game_writable, false,
               "Let a folder game: take writes in place instead of being read only", kLockedInGame);
   REX_SETTING(std::filesystem::path, update_root, "",
-              "Title update files as a folder, package or disc image, empty for none",
-              kLockedInGame);
+              "Folder, package or disc image mounted as update:, empty for none", kLockedInGame);
   REX_SETTING(std::filesystem::path, content_install_dir, "",
               "Folder of add-on packages (marketplace content) installed in place for the title at "
               "launch, its subfolders included. A package deleted in game comes back at the next "

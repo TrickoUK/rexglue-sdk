@@ -461,8 +461,8 @@ class REX_KERNEL_API BaseHeap {
   bool CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_page, u32* out_end_page);
 
   /**
-   * Reports whether a host page is write watched, so SyncHostPageAccess must not restore write
-   * access to it. Only PhysicalHeap tracks this.
+   * Reports whether a host page is write watched, so SyncHostPageAccess and ProtectLocked must not
+   * give write access to it. Only PhysicalHeap tracks this.
    *
    * @return True when the page is watched.
    */
@@ -579,17 +579,21 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    */
   bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
                        u32* out_address) override;
-  /** Decommits pages in the parent heap and in this heap, invalidating watched pages. */
+  /**
+   * Decommits pages in the parent heap and in this heap, first calling the write listeners for
+   * the whole range, watched or not.
+   */
   bool Decommit(u32 address, u32 size) override;
   /**
-   * Releases the region in the parent heap and in this heap, invalidating watched pages.
+   * Releases the region in the parent heap and in this heap, first calling the write listeners
+   * for the whole range, watched or not.
    *
    * @param out_region_size Receives the size of the released region.
    */
   bool Release(u32 base_address, u32* out_region_size = nullptr) override;
   /**
-   * Changes protection in the parent heap and in this heap, invalidating watched pages when the
-   * range becomes writable.
+   * Changes protection in the parent heap and in this heap. When the range becomes writable, it
+   * invalidates the watched pages and arms the pages watched while the title could not write them.
    *
    * @param protect MemoryProtectFlag bits.
    * @param old_protect Receives the previous protection.
@@ -606,6 +610,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @return True when every host page of the range that this view maps is watched. False when a
    *         page the title cannot write here was skipped, or the host refused a protection change
    *         (for example at vm.max_map_count): those pages are left unwatched.
+   *         A skipped page that is committed here is marked, and a Protect that makes it
+   *         writable arms its watch (ArmPendingWatchesLocked).
    */
   bool EnableAccessCallbacks(u32 physical_address, u32 length,
                              bool enable_invalidation_notifications, bool enable_data_providers);
@@ -613,9 +619,13 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * EnableAccessCallbacks for write notifications, with the watch lock held.
    *
    * @param newly_watched Receives the runs of host pages this call watched (first, last), or null.
+   * @param arm_on_write_enable True to mark the committed pages the title cannot write here, so a
+   *        Protect that makes them writable arms their watch (EnableAccessCallbacks). They still
+   *        count as not watched in the result.
    */
   bool WatchPhysicalLocked(u32 physical_address, u32 length,
-                           std::vector<std::pair<u32, u32>>* newly_watched);
+                           std::vector<std::pair<u32, u32>>* newly_watched,
+                           bool arm_on_write_enable = false);
   /**
    * With the watch lock held: true when every host page of the range that this view maps is
    * already watched or writable by the title through this view, so WatchPhysicalLocked can watch
@@ -647,8 +657,29 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write, bool unwatch_exact_range,
                         bool unprotect = true);
 
+  /**
+   * Same as TriggerCallbacks, called with the watch lock held.
+   *
+   * @param invalidate_unwatched True to call the callbacks even when no page in the range is
+   * watched.
+   */
   bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
-                              bool unwatch_exact_range, bool unprotect = true);
+                              bool unwatch_exact_range, bool unprotect = true,
+                              bool invalidate_unwatched = false);
+
+  /**
+   * Reports whether a page in a range is watched, or was watched while the title could not write
+   * it. Called with the watch lock held.
+   */
+  bool IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const;
+
+  /**
+   * Ends the watches of the pages in a range without calling the callbacks, and restores host
+   * write access to the watched pages the title can write. Called with the watch lock held.
+   *
+   * @return True when any page in the range was watched.
+   */
+  bool UnwatchLocked(u32 virtual_address, u32 length);
 
   /**
    * Translates a guest address in this heap to its physical address.
@@ -686,11 +717,45 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /** Number of host pages that cover the heap including host_address_offset_. */
   u32 system_page_count_;
 
+  /**
+   * Reports whether a guest page in a host page is committed.
+   *
+   * @param host_page_number Host page counted from the heap base, including the host offset.
+   */
+  bool HasCommittedGuestPage(u32 host_page_number) const;
+
+  /**
+   * Arms the watch of the host pages over a range of guest pages that were watched while the title
+   * could not write them. Called with the watch lock and the heap lock held, before ProtectLocked
+   * makes the guest pages writable, so the armed host pages go straight to read only.
+   *
+   * @param start_page_number First guest page of the range.
+   * @param end_page_number Last guest page of the range.
+   */
+  void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
+
   /** Watch flags for 64 system pages. */
   struct SystemPageFlagsBlock {
     /** Set bits mark the pages whose writes trigger invalidation callbacks. */
     u64 notify_on_invalidation;
+    /**
+     * Set bits mark committed pages watched while the title could not write them. A Protect that
+     * makes them writable arms their watch.
+     */
+    u64 notify_on_write_enable;
   };
+
+  /**
+   * Converts a range of this heap to the host pages that cover it.
+   *
+   * @return False when no byte of the range is in the heap.
+   */
+  bool GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first, u32* out_last) const;
+
+  /** Reports whether one of the flags is set for a host page in a range. */
+  bool AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+                         u32 system_page_last) const;
+
   /** Guarded by GuestAddressSpace::LockWatches(). */
   std::vector<SystemPageFlagsBlock> system_page_flags_;
 };

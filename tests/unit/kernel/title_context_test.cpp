@@ -20,6 +20,7 @@
 #include <initializer_list>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/achievement_manager.h>
@@ -27,6 +28,7 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/types/thread.h>
+#include <rex/memory/virtual_memory.h>
 #include <rex/title.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -103,6 +105,36 @@ class ViewPage {
   rex::u32 address_ = 0;
   rex::u32 physical_ = 0;
   rex::u8* host_ = nullptr;
+};
+
+constexpr rex::u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+
+/** A read only 64 KiB block in the 0xA0000000 view, whose pages are whole host pages. */
+class ReadOnlyCachedBlock {
+ public:
+  static constexpr rex::u32 kSize = 0x10000;
+
+  explicit ReadOnlyCachedBlock(rex::kernel::GuestAddressSpace& memory)
+      : heap_(memory.LookupHeap(0xA0000000)) {
+    REQUIRE(heap_ != nullptr);
+    REQUIRE(heap_->Alloc(
+        kSize, kSize, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+        kReadWrite, true, &address_));
+    physical_ = memory.GetPhysicalAddress(address_);
+    REQUIRE(heap_->Protect(address_, kSize, rex::kernel::kMemoryProtectRead));
+  }
+  ~ReadOnlyCachedBlock() { heap_->Release(address_); }
+  ReadOnlyCachedBlock(const ReadOnlyCachedBlock&) = delete;
+  ReadOnlyCachedBlock& operator=(const ReadOnlyCachedBlock&) = delete;
+
+  rex::kernel::BaseHeap& Heap() { return *heap_; }
+  rex::u32 GetAddress() const { return address_; }
+  rex::u32 GetPhysical() const { return physical_; }
+
+ private:
+  rex::kernel::BaseHeap* heap_ = nullptr;
+  rex::u32 address_ = 0;
+  rex::u32 physical_ = 0;
 };
 
 }  // namespace
@@ -188,21 +220,37 @@ REX_TEST_CASE("a watched page fires once for a store through each CPU view",
   }
 }
 
-// A page the title cannot write is not watched (the title must see its own access violation),
-// and making it writable again tells no listener: a host that tracks writes must not count on a
-// watch over such a page.
-REX_TEST_CASE("a read only page is left unwatched", "[kernel][title_context]") {
+// A page the title cannot write is not protected (the title must see its own access violation),
+// and WatchPhysicalWrites reports it as not watched. It is marked instead: the Protect that makes
+// it writable arms its watch, so the first store after it calls the listener once. An all-or-none
+// watch marks nothing: it refuses the range, and the store after the Protect tells no listener.
+REX_TEST_CASE("a read only page is armed by the protect that makes it writable",
+              "[kernel][title_context]") {
   rex::test::KernelFixture fixture;
   rex::kernel::TitleContext context(fixture.GetRuntime());
   auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
   ExactListener listener;
   rex::ScopeGuard handle = context.AddWriteListener(listener);
-  ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
-  context.WatchPhysicalWrites({page.physical(), 0x1000});
-  REQUIRE(page.heap().Protect(page.address(), 0x1000,
-                              rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite));
-  *reinterpret_cast<volatile rex::u32*>(page.host()) = 0x5A5A0005;
-  CHECK(listener.calls.load() == 0);
+  {
+    ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
+    CHECK_FALSE(context.WatchPhysicalWrites({page.physical(), 0x1000}));
+    REQUIRE(page.heap().Protect(page.address(), 0x1000, rex::kernel::kMemoryProtectRead |
+                                                            rex::kernel::kMemoryProtectWrite));
+    CHECK(listener.calls.load() == 0);
+    *reinterpret_cast<volatile rex::u32*>(page.host()) = 0x5A5A0005;
+    CHECK(listener.calls.load() == 1);
+    *reinterpret_cast<volatile rex::u32*>(page.host() + 4) = 0x5A5A0006;
+    CHECK(listener.calls.load() == 1);
+  }
+  listener.calls = 0;
+  {
+    ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
+    CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
+    REQUIRE(page.heap().Protect(page.address(), 0x1000, rex::kernel::kMemoryProtectRead |
+                                                            rex::kernel::kMemoryProtectWrite));
+    *reinterpret_cast<volatile rex::u32*>(page.host()) = 0x5A5A0007;
+    CHECK(listener.calls.load() == 0);
+  }
 }
 
 // The kernel reads files through the physical view, which never faults, and notifies the
@@ -495,7 +543,6 @@ namespace {
 
 constexpr rex::u32 kReserveCommit =
     rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit;
-constexpr rex::u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
 
 /**
  * After a commit gave a watched page write access: the commit itself called the listener once,
@@ -707,6 +754,45 @@ REX_TEST_CASE("a commit calls the listeners before the page is writable, with no
     small->Release(small_address);
     small->Release(other);
   }
+}
+
+REX_TEST_CASE("a copy to physical memory calls the listeners for a block watched while read only",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  ReadOnlyCachedBlock block(*StateOf(fixture.GetRuntime()).GetAddressSpace());
+  CountingListener listener;
+  const rex::ScopeGuard handle = context.AddWriteListener(listener);
+  context.WatchPhysicalWrites({block.GetPhysical(), ReadOnlyCachedBlock::kSize});
+
+  const std::vector<std::byte> data(ReadOnlyCachedBlock::kSize, std::byte{0x5A});
+  REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
+  CHECK(listener.calls.load() == 1);
+  CHECK(listener.last.address == block.GetPhysical());
+  CHECK(listener.last.length == ReadOnlyCachedBlock::kSize);
+  // The copy used up the watch.
+  REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
+  CHECK(listener.calls.load() == 1);
+}
+
+REX_TEST_CASE("a protect to read write arms a block watched while read only",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  ReadOnlyCachedBlock block(memory);
+  CountingListener listener;
+  const rex::ScopeGuard handle = context.AddWriteListener(listener);
+  context.WatchPhysicalWrites({block.GetPhysical(), ReadOnlyCachedBlock::kSize});
+
+  // The protect keeps the data valid, and the first write after it calls the listeners.
+  REQUIRE(block.Heap().Protect(block.GetAddress(), ReadOnlyCachedBlock::kSize, kReadWrite));
+  CHECK(listener.calls.load() == 0);
+  CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(block.GetAddress()), true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(listener.calls.load() == 1);
+  CHECK(listener.last.address == block.GetPhysical());
+  CHECK(listener.last.length == static_cast<rex::u32>(rex::memory::GetPageSize()));
 }
 
 REX_TEST_CASE("release store seen by acquire load", "[kernel][title_context]") {

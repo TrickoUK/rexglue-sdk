@@ -55,13 +55,9 @@ const XMPSettings* GetXMPSettings() {
   return g_xmp_settings.load(std::memory_order_acquire);
 }
 
-std::string_view XAMModule::GetName() const {
-  return "rexxam";
-}
-
-std::span<const InterfaceType> XAMModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {ISettingsRegistry::kInterface, ILogger::kInterface};
-  return kRequired;
+std::span<const InterfaceType> XAMModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IXAMTitleLifecycle, IXAMTitleServices, IXAMLanguage,
+                                        IXAMExports>;
 }
 
 Result<void> XAMModule::Connect(IInterfaceFactory& factory) {
@@ -129,7 +125,7 @@ IInterface* XAMModule::QueryInterface(std::string_view name, u32 version) {
   if (name == IXAMExports::kInterface.name && version == IXAMExports::kInterface.version) {
     return static_cast<IXAMExports*>(&exports_);
   }
-  return IModule::QueryInterface(name, version);
+  return nullptr;
 }
 
 bool XAMIsUIActive() {

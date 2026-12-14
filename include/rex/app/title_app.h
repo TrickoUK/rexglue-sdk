@@ -14,13 +14,13 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include <rex/app/app.h>
 #include <rex/install/install.h>
 #include <rex/cli.h>
 #include <rex/filesystem/file_system_provider.h>
-#include <rex/ppc/image.h>
 #include <rex/platform.h>
 #include <rex/result.h>
 #include <rex/kernel/title_runtime.h>
@@ -29,6 +29,10 @@
 #if REX_PLATFORM_WIN32
 #include <windows.h>
 #endif
+
+namespace rex::kernel {
+class RecompiledModule;
+}  // namespace rex::kernel
 
 namespace rex::app {
 
@@ -51,28 +55,44 @@ using PrepareReport = std::function<bool(std::string_view what, u64 done, u64 to
  * An app that runs a title. REX_TITLE_APP calls Init, LaunchTitle, Run and Shutdown in order. A
  * project with an installer or a launcher uses REX_TITLE_APP_MAIN, calling RunFrame until it is
  * ready to launch. LaunchTitle and UnloadTitle may run any number of times, each launch from a
- * fresh mapping. When the title exits on its own the app asks the player to restart it or exit, or
+ * fresh mapping. When the title exits on its own the app asks the user to restart it or exit, or
  * shuts down when headless. Every step and hook runs on the UI thread that called Init.
  */
 class REX_APP_API TitleApp : public App {
  public:
   /**
-   * @param image The recompiled image the codegen header declares.
+   * @param app_name The app name.
+   * @param code The recompiled module, such as the one GetRecompiledModule returns. It must have
+   * static storage duration. The first Load adds it to the module group.
    */
-  TitleApp(std::string_view app_name, const ppc::PPCImage& image);
+  TitleApp(std::string_view app_name, kernel::RecompiledModule& code);
+
+  /**
+   * @param app_name The app name.
+   * @param variants The recompiled module of each variant of the title, such as
+   * GetRecompiledModules returns. The app keeps the span. The span and the modules must have static
+   * storage duration. Load selects the module whose section digest equals the one of the
+   * game executable and adds it to the module group. A later Load of another variant fails until a
+   * reload.
+   */
+  TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants);
   ~TitleApp() override;
 
   /**
    * The launch phase. On the first launch of the process shows the launch menu when launch.menu is
    * on, then runs OnLaunchSettings, CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
-   * TitleRuntime::Launch. Call on
-   * the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
+   * TitleRuntime::Launch. Launch calls OnTitleLaunch of the modules that serve ITitleEvents. Call
+   * on the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
-   * @return Ok, or an error, which the app shows to the player.
+   * @return Ok, or an error. The app shows the error to the user.
    */
   [[nodiscard]] Result<void> LaunchTitle();
 
-  /** The unload phase runs TitleRuntime::Unload and returns to running. Call on the UI thread. */
+  /**
+   * The unload phase. Runs TitleRuntime::Unload with TitleUnloadReason::kTitleExit and returns to
+   * running. Does nothing while the app unloads the title, such as inside OnTitleUnload. Call on
+   * the UI thread.
+   */
   void UnloadTitle();
 
   /**
@@ -126,8 +146,10 @@ class REX_APP_API TitleApp : public App {
                                                     const PrepareReport& report);
 
   /**
-   * Runs after TitleRuntime::Load and before the guest starts.
+   * Runs after TitleRuntime::Load and before TitleRuntime::Launch, ahead of the OnTitleLaunch of
+   * the modules that serve ITitleEvents.
    *
+   * @param title The loaded runtime.
    * @return Ok, or an error that stops the launch.
    */
   [[nodiscard]] virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
@@ -138,6 +160,17 @@ class REX_APP_API TitleApp : public App {
    * kTitleDataError and kBugCheck.
    */
   virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
+
+  /**
+   * Runs each time a loaded title unloads, after every guest thread has stopped and the modules
+   * that serve ITitleEvents got OnTitleUnload, before the drivers detach and guest memory is freed.
+   * Guest memory is mapped, the runtime services work and REX_RUNTIME() returns the runtime. It
+   * runs on the thread that unloads, the UI thread for UnloadTitle, RestartTitle and Shutdown. The
+   * default does nothing.
+   *
+   * @param title The runtime that unloads.
+   */
+  virtual void OnTitleUnload(rex::kernel::TitleRuntime& title);
 
   /** Runs the title until it exits or shutdown is requested. */
   void OnRun() override;
@@ -155,13 +188,14 @@ class REX_APP_API TitleApp : public App {
   platform::CrashReporterOptions GetCrashOptions() override;
 
   /**
-   * Ends the frame loop, cancels open prompts and unloads the title. An override calls
-   * TitleApp::OnStop() first, so the guest threads are stopped and guest memory is freed when the
-   * rest of the override runs. When Unload abandoned a guest thread that would not stop
-   * (TitleRuntime::HasAbandonedThreads), it ends the process through ExitWithoutTeardown instead
-   * of returning. Code that must run while guest memory is still mapped (a renderer that reads it)
-   * registers with TitleRuntime::OnGuestThreadsStopped, not OnShutdown: OnShutdown runs after
-   * guest memory is freed.
+   * Ends the frame loop, cancels open prompts and unloads the title, with
+   * TitleUnloadReason::kReload when Shutdown accepted a reload and kAppStop otherwise. An
+   * override calls TitleApp::OnStop() first, so the guest threads are stopped and guest memory is
+   * freed when the rest of the override runs. When Unload abandoned a guest thread that would not
+   * stop (TitleRuntime::HasAbandonedThreads), it ends the process through ExitWithoutTeardown
+   * instead of returning. Code that must run while guest memory is still mapped (a renderer that
+   * reads it) registers with TitleRuntime::OnGuestThreadsStopped or OnTitleStopped, or overrides
+   * OnTitleUnload, not OnShutdown: OnShutdown runs after guest memory is freed.
    */
   void OnStop() override;
 
@@ -194,6 +228,8 @@ class REX_APP_API TitleApp : public App {
   /** Registers the SDK's own rows and lines of the launch menu. */
   void RegisterLaunchMenuDefaults();
 
+  void InstallImageSelector();
+  void UnloadTitle(rex::kernel::TitleUnloadReason reason);
   struct State;
   std::unique_ptr<State> state_;
 };
@@ -205,14 +241,14 @@ class REX_APP_API TitleApp : public App {
  * stderr and the exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::TitleApp whose default constructor passes the app
- * name and the kPPCImageConfig that the codegen init header declares to TitleApp.
+ * name and the module GetRecompiledModule returns to TitleApp.
  *
  * @code
  * #include "generated/default/foo_init.h"
  *
  * class FooApp : public rex::app::TitleApp {
  *  public:
- *   FooApp() : TitleApp("foo", kPPCImageConfig) {}
+ *   FooApp() : TitleApp("foo", GetRecompiledModule()) {}
  * };
  * REX_TITLE_APP(FooApp)
  * @endcode
