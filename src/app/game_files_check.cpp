@@ -53,7 +53,9 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
   const bool other_base = mismatch.patch_present && mismatch.patch_base == PatchBase::kOtherBase;
   // An error first: a file that cannot be read or applied is not a wrong update, and telling the
   // player to replace an update that may be the right one is wrong.
-  if (!read && mismatch.patch_present && mismatch.patch_base == PatchBase::kNotAPatch) {
+  if (!read && mismatch.read_failure == ImageReadFailure::kExecutable) {
+    report.problem = GameFilesProblem::kUnreadable;
+  } else if (!read && mismatch.patch_present && mismatch.patch_base == PatchBase::kNotAPatch) {
     report.problem = GameFilesProblem::kNotAPatch;
   } else if (other_base) {
     report.problem = GameFilesProblem::kBaseOtherRelease;
@@ -121,10 +123,7 @@ GameFilesReport DescribeGameFilesMismatch(const kernel::ImageMismatch& mismatch,
     case GameFilesProblem::kUnreadable:
       report.heading = "Game files cannot be read";
       report.lines = {std::format("{} cannot be read: {}.", file, mismatch.read_error),
-                      "Check the game files, then start the game again."};
-      if (named) {
-        report.lines.insert(report.lines.begin(), needs);
-      }
+                      std::format("Copy {} from the game again, then start the game again.", file)};
       break;
     case GameFilesProblem::kUpdateUnreadable:
       report.heading = "Title update cannot be used";

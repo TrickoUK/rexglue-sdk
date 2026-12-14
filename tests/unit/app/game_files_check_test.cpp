@@ -119,16 +119,45 @@ rex::kernel::ImageMismatch Unreadable(bool patch_present, ImageReadFailure failu
   return mismatch;
 }
 
+/** The whole screen text, to check what it never says. */
+std::string AllText(const GameFilesReport& report) {
+  std::string text = report.heading;
+  for (const std::string& line : report.lines) {
+    text += "\n" + line;
+  }
+  return text;
+}
+
 }  // namespace
 
 REX_TEST_CASE("game files check: an unreadable module says why", "[app][game_files]") {
-  auto mismatch = Mismatch(false);
-  mismatch.read_error = "the XEX header size is out of range";
-  mismatch.file_digest = {};
-  const GameFilesReport report = DescribeGameFilesMismatch(mismatch, kRequired);
+  const GameFilesReport report = DescribeGameFilesMismatch(
+      Unreadable(false, ImageReadFailure::kExecutable, PatchBase::kNoPatch,
+                 "the XEX header size is out of range"),
+      kRequired);
   CHECK(report.problem == GameFilesProblem::kUnreadable);
-  CHECK(Says(report, "default.xex cannot be read: the XEX header size is out of range"));
+  CHECK(report.heading == "Game files cannot be read");
+  CHECK(report.lines == std::vector<std::string>{
+                            "default.xex cannot be read: the XEX header size is out of range.",
+                            "Copy default.xex from the game again, then start the game again."});
   CHECK(report.log.find("unreadable") != std::string::npos);
+}
+
+REX_TEST_CASE("game files check: a damaged executable with a title update beside it blames the "
+              "executable",
+              "[app][game_files]") {
+  const GameFilesReport report = DescribeGameFilesMismatch(
+      Unreadable(true, ImageReadFailure::kExecutable, PatchBase::kNoPatch,
+                 "the XEX header size is out of range"),
+      kRequired);
+  CHECK(report.problem == GameFilesProblem::kUnreadable);
+  CHECK(report.heading == "Game files cannot be read");
+  CHECK(Says(report, "default.xex cannot be read: the XEX header size is out of range."));
+  CHECK(Says(report, "Copy default.xex from the game again"));
+  // Nothing on the screen blames the update.
+  CHECK(AllText(report).find("default.xexp") == std::string::npos);
+  CHECK(AllText(report).find("title update") == std::string::npos);
+  CHECK(AllText(report).find("Title update") == std::string::npos);
 }
 
 REX_TEST_CASE("game files check: a title update that cannot be read blames the update",
