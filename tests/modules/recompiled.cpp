@@ -10,6 +10,8 @@
  */
 
 #include <array>
+#include <cstdlib>
+#include <string>
 
 #include <rex/types.h>
 #include <rex/ppc/image.h>
@@ -32,6 +34,24 @@ constexpr std::array<rex::u8, 0x14> MakeDigest(rex::u8 first) noexcept {
   }
   return digest;
 }
+
+// Counts the loads of the library in REX_TEST_RECOMPILED_LOADS, when a test has set it: the
+// environment outlives the mapping, so a library closed and loaded again counts twice.
+struct LoadCounter {
+  LoadCounter() {
+    const char* count = std::getenv("REX_TEST_RECOMPILED_LOADS");
+    if (count == nullptr) {
+      return;
+    }
+    const std::string next = std::to_string(std::atoi(count) + 1);
+#ifdef _WIN32
+    _putenv_s("REX_TEST_RECOMPILED_LOADS", next.c_str());
+#else
+    setenv("REX_TEST_RECOMPILED_LOADS", next.c_str(), 1);
+#endif
+  }
+};
+const LoadCounter kLoadCounter;
 
 void Function(PPCContext& ctx, rex::u8*) {
   ctx.r3.u64 = REX_TEST_RESULT;

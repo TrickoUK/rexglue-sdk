@@ -20,6 +20,7 @@
 #include <mutex>
 #include <thread>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,7 @@
 #include "kernel/kernel_fixture.h"
 #include "pe/pe_image.h"
 #include "kernel/title_state.h"
+#include "kernel/module_registry.h"
 
 using rex::test::Caller;
 using rex::test::KernelFixture;
@@ -176,6 +178,39 @@ REX_TEST_CASE("modules: a recompiled module loads again after it was unloaded",
     CHECK(CallFunction(runtime) == kResultA);
     modules.UnloadUserModule(*second);
   });
+}
+
+REX_TEST_CASE("modules: the digest check's library is the one the game's load uses",
+              "[kernel][module]") {
+  // The library's static constructors count its loads. The digest check loads it before any
+  // guest code; the game's load must take that copy, not close it and load it again.
+#ifdef _WIN32
+  _putenv_s("REX_TEST_RECOMPILED_LOADS", "0");
+#else
+  setenv("REX_TEST_RECOMPILED_LOADS", "0", 1);
+#endif
+  KernelFixture fixture(PopulateImages);
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& runtime = c.GetRuntime();
+    RegisterImages(runtime);
+    auto& modules = runtime.GetModuleRegistry();
+    const auto digests =
+        static_cast<rex::kernel::ModuleRegistry&>(modules).ReadRecompiledDigests();
+    CHECK(std::ranges::any_of(digests, [](const auto& digest) { return digest.pe_name == "a"; }));
+    auto loaded = modules.LoadUserModule(kPathA);
+    REQUIRE(loaded);
+    CHECK(CallFunction(runtime) == kResultA);
+    modules.UnloadUserModule(*loaded);
+  });
+  const char* loads = std::getenv("REX_TEST_RECOMPILED_LOADS");
+  REQUIRE(loads != nullptr);
+  // Libraries a and b each load once: the read loads both, the game loads a from that copy.
+  CHECK(std::string(loads) == "2");
+#ifdef _WIN32
+  _putenv_s("REX_TEST_RECOMPILED_LOADS", "");
+#else
+  unsetenv("REX_TEST_RECOMPILED_LOADS");
+#endif
 }
 
 REX_TEST_CASE("A guest DLL built from another executable is refused", "[kernel]") {

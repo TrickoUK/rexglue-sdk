@@ -12,6 +12,7 @@
 #include "kernel/module_registry.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <ranges>
@@ -207,6 +208,12 @@ void ModuleRegistry::UnloadAll() {
     std::lock_guard lock(recompiled_mutex_);
     remaining = module_libraries_.size();
     module_libraries_.clear();
+    // Libraries the digest check loaded for modules the game never loaded. Released with the
+    // others, last at teardown.
+    for (auto& [key, library] : preloaded_libraries_) {
+      deferred_unload_libraries_.push_back(std::move(library));
+    }
+    preloaded_libraries_.clear();
   }
   if (remaining != 0) {
     REXSYS_ERROR("ModuleRegistry: {} recompiled libraries still loaded after module sweep",
@@ -457,7 +464,17 @@ Result<X_HANDLE> ModuleRegistry::LoadUserModule(std::string_view raw_name, bool 
     }
 
     rex::platform::DynamicLibrary library_local;
-    if (!library_local.LoadNamed(recomp->shared_lib_name,
+    {
+      // The library the digest check loaded, if any: it is not loaded a second time.
+      std::lock_guard lock(recompiled_mutex_);
+      if (auto preloaded = preloaded_libraries_.find(lib_key);
+          preloaded != preloaded_libraries_.end()) {
+        library_local = std::move(preloaded->second);
+        preloaded_libraries_.erase(preloaded);
+      }
+    }
+    if (!library_local &&
+        !library_local.LoadNamed(recomp->shared_lib_name,
                                  rex::platform::SymbolResolution::kImmediate)) {
       REXSYS_ERROR("Failed to load shared library for module '{}'", recomp->pe_name);
     } else {
@@ -638,6 +655,23 @@ void ModuleRegistry::RegisterRecompiledModule(const char* pe_name, const char* g
                info.guest_path, info.shared_lib_name);
 }
 
+namespace {
+
+/**
+ * Whether ReadRecompiledDigests keeps each library it loads for the game's later load of the
+ * module. REX_DIGEST_LIBRARY_KEEP=0 closes it after the read, as before (each library then loads
+ * twice and runs its static constructors twice).
+ */
+bool KeepDigestLibraries() {
+  static const bool keep = [] {
+    const char* value = std::getenv("REX_DIGEST_LIBRARY_KEEP");
+    return !(value && value[0] == '0');
+  }();
+  return keep;
+}
+
+}  // namespace
+
 std::vector<ModuleRegistry::RecompiledDigest> ModuleRegistry::ReadRecompiledDigests() {
   std::vector<RecompiledLibrary> registered;
   {
@@ -650,7 +684,17 @@ std::vector<ModuleRegistry::RecompiledDigest> ModuleRegistry::ReadRecompiledDige
       continue;
     }
     rex::platform::DynamicLibrary library;
-    if (!library.LoadNamed(info.shared_lib_name, rex::platform::SymbolResolution::kImmediate)) {
+    {
+      // Loaded by an earlier read: read that copy again.
+      std::lock_guard lock(recompiled_mutex_);
+      if (auto kept = preloaded_libraries_.find(info.guest_path);
+          kept != preloaded_libraries_.end()) {
+        library = std::move(kept->second);
+        preloaded_libraries_.erase(kept);
+      }
+    }
+    if (!library &&
+        !library.LoadNamed(info.shared_lib_name, rex::platform::SymbolResolution::kImmediate)) {
       REXSYS_WARN("the recompiled library '{}' of module '{}' does not load, its digest is not "
                   "checked before the launch",
                   info.shared_lib_name, info.pe_name);
@@ -660,11 +704,18 @@ std::vector<ModuleRegistry::RecompiledDigest> ModuleRegistry::ReadRecompiledDige
     auto get_image_info =
         reinterpret_cast<GetImageInfoFn>(library.GetRawSymbol("ReXGetModuleImage"));
     const rex::ppc::PPCImage* image_info = get_image_info ? get_image_info() : nullptr;
-    if (!image_info ||
-        std::ranges::all_of(image_info->section_digest, [](u8 byte) { return byte == 0; })) {
-      continue;
+    const bool has_digest =
+        image_info &&
+        std::ranges::any_of(image_info->section_digest, [](u8 byte) { return byte != 0; });
+    if (has_digest) {
+      digests.push_back({info.pe_name, info.guest_path, image_info->section_digest});
     }
-    digests.push_back({info.pe_name, info.guest_path, image_info->section_digest});
+    // Kept for LoadUserModule: loading the library ran its static constructors, and closing it
+    // here would run its destructors only for the game's load to run the constructors again.
+    if (KeepDigestLibraries()) {
+      std::lock_guard lock(recompiled_mutex_);
+      preloaded_libraries_.emplace(info.guest_path, std::move(library));
+    }
   }
   return digests;
 }

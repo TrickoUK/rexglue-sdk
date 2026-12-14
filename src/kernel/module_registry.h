@@ -120,9 +120,10 @@ class ModuleRegistry final : public IModuleRegistry {
 
   /**
    * Reads the section digest of the recompiled library of each registered DLL module that has a
-   * host library, loading each library for the read only. A library that does not load, has no
-   * ReXGetModuleImage or holds no digest is left out: LoadUserModule reports it when the game
-   * loads the module.
+   * host library. A library that does not load, has no ReXGetModuleImage or holds no digest is
+   * left out: LoadUserModule reports it when the game loads the module. Each library loaded here
+   * stays loaded: LoadUserModule takes it, so it is not loaded twice, and UnloadAll releases those
+   * the game never loaded.
    */
   [[nodiscard]] std::vector<RecompiledDigest> ReadRecompiledDigests();
 
@@ -182,6 +183,8 @@ class ModuleRegistry final : public IModuleRegistry {
   std::vector<std::string> import_candidates_;
   std::unordered_map<std::string, rex::platform::DynamicLibrary> module_libraries_;
   std::vector<rex::platform::DynamicLibrary> deferred_unload_libraries_;
+  /** Libraries ReadRecompiledDigests loaded, by guest path, until LoadUserModule takes them. */
+  std::unordered_map<std::string, rex::platform::DynamicLibrary> preloaded_libraries_;
 };
 
 }  // namespace rex::kernel
