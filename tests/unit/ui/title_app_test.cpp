@@ -1982,8 +1982,27 @@ REX_TEST_CASE_METHOD(StepFixture,
   const rex::u64 frames = rex::app::GameFilesScreenSamples();
   rex::log::LogCaptureSink sink;
   auto guard = REX_LOGGER().AddSink(sink);
+  // Watches while the launch runs: a screen that appears (the check is not off) ends the run at
+  // once, so the test fails in a moment and does not wait for the runner's timeout.
+  std::atomic<bool> launch_done{false};
+  std::atomic<bool> screen_seen{false};
+  ScreenDriver watcher([&] {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!launch_done && std::chrono::steady_clock::now() < end) {
+      if (rex::app::GameFilesScreenSamples() > frames) {
+        screen_seen = true;
+        rex::app::RequestShutdown(0);
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  });
   const auto launched = app.LaunchTitle();
+  launch_done = true;
+  watcher.Join();
   guard.Reset();
+  CHECK_FALSE(screen_seen);
   std::vector<rex::log::CapturedMessage> captured;
   sink.CopySince(0, captured);
   std::vector<std::string> lines;
