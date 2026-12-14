@@ -297,6 +297,7 @@ add_executable(
   rexglue/project_scan_test.cpp
   rexglue/test_recompiler_test.cpp
   rexglue/test_spec_test.cpp
+  install/install_test.cpp
 )
 
 target_sources(
@@ -323,6 +324,7 @@ target_sources(
           $<TARGET_OBJECTS:rexapu-objects>
           $<TARGET_OBJECTS:rexui-objects>
           $<TARGET_OBJECTS:rexfilesystem-objects>
+          $<TARGET_OBJECTS:rexinstall-objects>
 )
 
 # The module object files are shared with the DLLs, so they mark the symbols of the other modules as
@@ -347,6 +349,7 @@ target_include_directories(unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(
   unit_tests
   PRIVATE rexgpu-xenos-base
+          ZLIB::ZLIB
           glslang::SPIRV
           rexppc
           excrypt

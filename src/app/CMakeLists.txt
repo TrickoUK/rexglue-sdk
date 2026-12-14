@@ -1,7 +1,7 @@
 add_library(rexapp-objects OBJECT app.cpp command_line.cpp launch_menu_run.cpp lifecycle.cpp title_app.cpp)
 add_library(rexapp SHARED $<TARGET_OBJECTS:rexapp-objects>)
 add_library(rex::app ALIAS rexapp)
-rex_target_headers(rexapp DIRS app)
+rex_target_headers(rexapp DIRS app install)
 rexglue_link_host_allocator(rexapp)
 set_target_properties(rexapp PROPERTIES EXPORT_NAME app)
 foreach (app_target rexapp-objects rexapp)
