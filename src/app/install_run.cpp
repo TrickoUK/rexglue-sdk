@@ -72,6 +72,7 @@ struct Status {
   std::string error;
   u64 done = 0;
   u64 total = 0;
+  bool preparing = false; /**< done and total count items, not bytes. */
   bool finished = false;
 };
 
@@ -91,12 +92,14 @@ class InstallDialog final : public ui::DialogBase {
     const f32 unit = std::max(size.y / 720.0f, 0.5f);
     std::string what, error;
     u64 done = 0, total = 0;
+    bool preparing = false;
     {
       std::lock_guard lock(status_.mutex);
       what = status_.what;
       error = status_.error;
       done = status_.done;
       total = status_.total;
+      preparing = status_.preparing;
     }
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(size);
@@ -136,17 +139,23 @@ class InstallDialog final : public ui::DialogBase {
         ImGui::PopFont();
         ImGui::SetCursorPosY(size.y - 60.0f * unit);
         centred("A: Try again     B: Quit", kDim);
-      } else if (total == 0) {
+      } else if (total == 0 && !preparing) {
         centred("Looking for the game files...", kText);
       } else {
-        centred(std::format("Installing {}", what), kText);
+        centred(preparing ? what : std::format("Installing {}", what), kText);
         ImGui::Dummy(ImVec2(0.0f, 16.0f * unit));
-        const f32 fraction = static_cast<f32>(static_cast<f64>(done) / static_cast<f64>(total));
+        const f32 fraction =
+            total == 0 ? 0.0f
+                       : static_cast<f32>(static_cast<f64>(done) / static_cast<f64>(total));
         ImGui::SetCursorPosX(size.x * 0.2f);
         ImGui::ProgressBar(fraction, ImVec2(size.x * 0.6f, 30.0f * unit));
-        centred(std::format("{:.1f} of {:.1f} GB", static_cast<f64>(done) / (1 << 30),
-                            static_cast<f64>(total) / (1 << 30)),
-                kDim);
+        if (!preparing) {
+          centred(std::format("{:.1f} of {:.1f} GB", static_cast<f64>(done) / (1 << 30),
+                              static_cast<f64>(total) / (1 << 30)),
+                  kDim);
+        } else if (total != 0) {
+          centred(std::format("{} of {}", done, total), kDim);
+        }
         ImGui::SetCursorPosY(size.y - 60.0f * unit);
         centred("This happens once. B: stop and quit", kDim);
       }
@@ -179,6 +188,10 @@ u16 HeldButtons(hid::IInputSystem* input) {
 }
 
 }  // namespace
+
+Result<void> TitleApp::PrepareInstall(const InstallPaths&, const PrepareReport&) {
+  return Ok();
+}
 
 void TitleApp::RegisterInstallSettings() {
   GetInstallSettings();
@@ -232,7 +245,29 @@ bool TitleApp::RunInstall() {
             status.what = what;
             return !cancel.load(std::memory_order_relaxed);
           });
+      Result<void> prepared = Ok();
+      if (report && !cancel.load(std::memory_order_relaxed)) {
+        InstallPaths paths{.dir = dir, .game = dir / "game", .update = {}, .addons = {}};
+        std::error_code exists_ec;
+        if (stdfs::is_directory(dir / "update", exists_ec)) {
+          paths.update = dir / "update";
+        }
+        if (stdfs::is_directory(dir / "addons", exists_ec)) {
+          paths.addons = dir / "addons";
+        }
+        prepared = PrepareInstall(paths, [&](std::string_view what, u64 done, u64 total) {
+          std::lock_guard lock(status.mutex);
+          status.preparing = true;
+          status.what = what;
+          status.done = done;
+          status.total = total;
+          return !cancel.load(std::memory_order_relaxed);
+        });
+      }
       std::lock_guard lock(status.mutex);
+      if (!prepared) {
+        status.error = prepared.error().message;
+      }
       if (!report) {
         status.error = report.error().message;
       } else {

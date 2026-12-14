@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -29,6 +31,21 @@
 #endif
 
 namespace rex::app {
+
+/** Where the first-run install put the title's files. A folder that was not needed is empty. */
+struct InstallPaths {
+  std::filesystem::path dir;    /**< install.dir. */
+  std::filesystem::path game;   /**< The game files. */
+  std::filesystem::path update; /**< The title update's files. */
+  std::filesystem::path addons; /**< The add-on packages. */
+};
+
+/**
+ * Says how far a preparation step is: what it is doing and how many of its items are done.
+ *
+ * @return False when the player asked to stop.
+ */
+using PrepareReport = std::function<bool(std::string_view what, u64 done, u64 total)>;
 
 /**
  * An app that runs a title. REX_TITLE_APP calls Init, LaunchTitle, Run and Shutdown in order. A
@@ -94,6 +111,19 @@ class REX_APP_API TitleApp : public App {
    * a value from a settings file or the command line still wins. The default does nothing.
    */
   virtual void OnLaunchSettings();
+
+  /**
+   * Runs at every launch that has an install step, once the files are installed, on a worker
+   * thread behind the install screen: the place to make what is built from them on the player's
+   * machine, such as a shader cache. A step with nothing left to do returns at once. The default
+   * does nothing.
+   *
+   * @param paths The installed folders.
+   * @param report Progress for the screen; when it returns false, stop and return.
+   * @return Ok, or an error to show with an offer to try again.
+   */
+  [[nodiscard]] virtual Result<void> PrepareInstall(const InstallPaths& paths,
+                                                    const PrepareReport& report);
 
   /**
    * Runs after TitleRuntime::Load and before the guest starts.
