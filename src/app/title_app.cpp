@@ -103,6 +103,10 @@ struct TitleApp::State {
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
+  // Both flags last as long as this app. A title restart (RestartTitle) keeps them: it goes
+  // straight in. A reload (RequestReload) builds a new app, as a new run of the program, so the
+  // install check and the launch menu run again; that is meant: a reload is a developer's fresh
+  // start. The saves are not imported twice: an import consumes the packages it took.
   bool menu_done = false; /**< The launch menu ran or was skipped; a restart goes straight in. */
   bool saves_imported = false; /**< title.import_saves was acted on; a restart does not again. */
   /** Counts the launches. A title exit posted by an earlier launch is discarded. */
