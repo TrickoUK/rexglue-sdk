@@ -143,8 +143,10 @@ void TitleApp::InstallImageSelector() {
       };
       const auto is_zero =
           std::ranges::all_of(query.section_digest, [](u8 byte) { return byte == 0; });
-      if (!query.digest_error.empty()) {
-        return fail(std::format("the variant cannot be selected, {}", query.digest_error));
+      if (query.digest_read_failed || !query.digest_error.empty()) {
+        return fail(std::format("the variant cannot be selected, the section digest cannot be read, {}",
+                                query.digest_error.empty() ? "no reason was given"
+                                                           : query.digest_error));
       }
       if (is_zero) {
         return fail(

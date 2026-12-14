@@ -938,6 +938,7 @@ Result<void> TitleState::Load() {
     ImageQuery query;
     std::string digest_path;
     std::string digest_error;
+    bool digest_failed = false;
     filesystem::ImageDigestRead found;
     if (const std::string entry = GetTitlePaths().entry.Get(); !entry.empty()) {
       const std::string path = std::format("game:\\{}", entry);
@@ -947,11 +948,14 @@ Result<void> TitleState::Load() {
         if (found.ok()) {
           query.section_digest = found.digest;
         } else {
+          // The failure is the result's, not the message's: an error can carry an empty message.
+          digest_failed = true;
           digest_error = found.error.message;
         }
       }
     }
     query.digest_error = digest_error;
+    query.digest_read_failed = digest_failed;
     auto selected = selector_(query);
     if (!selected) {
       return fail(
@@ -964,7 +968,7 @@ Result<void> TitleState::Load() {
     const std::array<u8, 0x14>& code_digest = image_->GetImage().section_digest;
     if (image_->GetImage().code_size != 0 && !digest_path.empty() &&
         std::ranges::any_of(code_digest, [](u8 byte) { return byte != 0; })) {
-      if (GameFilesCheckOn() && (!digest_error.empty() || query.section_digest != code_digest)) {
+      if (GameFilesCheckOn() && (digest_failed || query.section_digest != code_digest)) {
         // Kept for the app, which tells the player which title update is needed.
         const std::string patch_path = digest_path + "p";
         const bool patch_present = GetFileSystem()->Stat(patch_path).has_value();
@@ -982,9 +986,9 @@ Result<void> TitleState::Load() {
             .patch_base = found.patch_base,
             .base_digest = BaseDigest(found)};
       }
-      if (!digest_error.empty()) {
-        return fail(
-            std::format("the section digest of {} cannot be read, {}", digest_path, digest_error));
+      if (digest_failed) {
+        return fail(std::format("the section digest of {} cannot be read, {}", digest_path,
+                                digest_error.empty() ? "no reason was given" : digest_error));
       }
       if (query.section_digest != code_digest) {
         return fail(std::format(

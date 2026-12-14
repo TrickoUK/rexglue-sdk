@@ -91,6 +91,8 @@ struct ImageQuery {
   /** The text of the error that stopped the read of the digest, empty when it worked or the file is
    * missing. */
   std::string digest_error;
+  /** True when the read of the digest failed, whatever its error says. */
+  bool digest_read_failed = false;
 };
 
 /**
