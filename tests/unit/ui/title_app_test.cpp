@@ -887,9 +887,11 @@ REX_TEST_CASE("A module that fails to load shows one box", "[ui][title_app]") {
 
 namespace {
 
-class MenuStepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
+class MenuStepApp : private rex::test::CodeHolder,
+                    public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
-  explicit MenuStepApp(const rex::ppc::PPCImage& image) : ObjectApp("menu_steps", image) {
+  explicit MenuStepApp(const rex::ppc::PPCImage& image)
+      : CodeHolder(image), ObjectApp("menu_steps", GetCode()) {
     rex::test::WriteTitle(folder_.path / "game");
   }
 

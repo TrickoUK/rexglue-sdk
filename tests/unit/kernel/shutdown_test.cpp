@@ -1479,7 +1479,7 @@ REX_TEST_CASE("Unload abandons a guest thread stuck in a host wait instead of wa
         *StateOf(runtime).GetAddressSpace()->TranslateVirtual<rex::be_u32*>(marker));
   });
 
-  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(); });
+  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit); });
   const bool returned = unloaded.wait_for(5s) == std::future_status::ready;
   CHECK(returned);  // Without the abandon limit, Unload waits for the thread forever.
   if (returned) {
@@ -1503,7 +1503,7 @@ REX_TEST_CASE("terminate_abandon_ms 0 keeps waiting for a stuck guest thread",
   auto stuck = std::make_shared<StopDeafWait>();
   fixture.RunOnGuestThread([&](Caller& c) { c.Spawn([stuck](Caller&) { stuck->Wait(); }); });
   WaitUntil(stuck->waiting);
-  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(); });
+  auto unloaded = std::async(std::launch::async, [&runtime] { runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit); });
   CHECK(unloaded.wait_for(500ms) == std::future_status::timeout);
   stuck->Release();
   CHECK(unloaded.wait_for(5s) == std::future_status::ready);

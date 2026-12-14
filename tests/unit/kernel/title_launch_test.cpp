@@ -297,7 +297,9 @@ REX_TEST_CASE_METHOD(Fixture, "the physical write watch is served from launch un
                      "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     CHECK(title.GetPhysicalWriteWatch() == nullptr);
     REQUIRE(title.Load());
     CHECK(title.GetPhysicalWriteWatch() == nullptr);
@@ -329,7 +331,9 @@ REX_TEST_CASE_METHOD(Fixture, "the guest interrupts are served from launch until
                      "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     CHECK(title.GetGuestInterrupts() == nullptr);
     REQUIRE(title.Load());
     CHECK(title.GetGuestInterrupts() == nullptr);
@@ -574,7 +578,9 @@ REX_TEST_CASE_METHOD(Fixture, "launch installs the add-ons of title.content_inst
   LaunchApp app;
   app.content_install_dir = packages.path;
   app.body = [&](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     const rex::u32 title_id = title.GetTitleID();
     // A made-up add-on of the test title.
@@ -597,7 +603,7 @@ REX_TEST_CASE_METHOD(Fixture, "launch installs the add-ons of title.content_inst
     const auto installed = title.GetContentManager().ListInstalledPackages(title_id);
     REQUIRE(installed.size() == 1);
     CHECK(installed[0].in_place);
-    title.Unload();
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
@@ -610,7 +616,9 @@ REX_TEST_CASE_METHOD(Fixture, "launch imports title.import_save once per process
   app.import_save = source.path / "SLOT1";
   app.body = [&](LaunchApp&) {
     for (const bool first : {true, false}) {
-      rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+      rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(rex::test::kReturningEntry));
+      rex::kernel::TitleRuntime title;
+      rex::test::UseImage(title, title_code);
       REQUIRE(title.Load());
       if (first) {
         // A made-up save of the test title.
@@ -632,7 +640,7 @@ REX_TEST_CASE_METHOD(Fixture, "launch imports title.import_save once per process
       if (first) {
         REQUIRE(title.GetContentManager().DeleteContent(0xB13EBABEBABEBABE, saves.at(0)));
       }
-      title.Unload();
+      title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
     }
   };
   REQUIRE(app.Start());
