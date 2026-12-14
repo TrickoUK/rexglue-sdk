@@ -274,19 +274,9 @@ The app tells these cases apart:
 
 A smaller line gives the module and both digests.
 
-Only the digest decides whether the files match. A patch whose descriptor names another base (the SHA-1 of another executable's signature) is applied all the same, as the loader does with a warning and as Xenia does, so a re-signed executable with the same code and the right update loads. The base only chooses the message when the digest does not match. `REX_PATCH_BASE_CHECK=0` turns the base comparison off: such a patch is then reported as another update.
+Only the digest decides whether the files match. A patch whose descriptor names another base (the SHA-1 of another executable's signature) is applied all the same, as the loader does with a warning and as Xenia does, so a re-signed executable with the same code and the right update loads. The base only chooses the message when the digest does not match.
 
 The app logs one error line that starts with `game files check:` and holds the heading, the module, whether the patch was there, the update needed and both digests. With `launch.menu` on, a window and no `--ui.driver=none`, the app then shows the message full screen, in the style of the install screen, until any pad button or key is pressed. Each pad is read on its own: a button that is held when the screen opens, or when its pad connects, counts only after it is released and pressed again, a button pressed on one pad counts while another pad holds the same button, and a tap shorter than a frame counts (from the input system's press queue, `TakePadPresses`). Without the launch menu or a window, as in development and automated runs, the app does not wait. Either way the run ends with exit code 65 (`rex::ExitCode::kGameFilesMismatch`), also when the window is closed on the screen.
-
-Environment variables turn the check's fixes off, to compare with the earlier behaviour:
-
-| Variable | Effect |
-|---|---|
-| `REX_PATCH_BASE_CHECK=0` | The base a patch names is not compared: a patch made for another release is reported as another update. |
-| `REX_GAME_FILES_ERROR_FIRST=0` | A patch beside the module gives "Wrong title update" before any read error, even when the module or the patch cannot be read. |
-| `REX_GAME_FILES_PAD_READER=merged` | The screen keeps one press state over the buttons of all pads ORed: a button held on one pad hides it on another, a pad that connects holding a button quits, a tap between two frames is lost. |
-| `REX_GAME_FILES_PAD_READER=repeat` | The screen reads the pads through the menus' key reader, whose held directions repeat after 0.4 s and quit the screen. |
-| `REX_GAME_FILES_DISK_NAMES=0` | The log line and the screen name the module and its patch as the title's paths give them, not as found on disk. |
 
 ### UnloadTitle
 

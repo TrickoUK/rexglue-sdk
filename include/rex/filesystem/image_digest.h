@@ -31,7 +31,6 @@ enum class PatchBase : u8 {
   kThisBase,   /**< Its delta descriptor names the signature of this executable. */
   kOtherBase,  /**< It names another signature: the patch was made for another release. */
   kNotAPatch,  /**< It is no delta patch, or has no delta descriptor. */
-  kNotChecked, /**< The base was not compared (REX_PATCH_BASE_CHECK=0). */
 };
 
 /**

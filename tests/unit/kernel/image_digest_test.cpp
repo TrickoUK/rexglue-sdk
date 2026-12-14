@@ -234,13 +234,6 @@ REX_TEST_CASE_METHOD(DigestTitle,
   REQUIRE(title.GetImageMismatch());
   CHECK(title.GetImageMismatch()->path == "game:\\MEDIA\\Bin\\DEFAULT.XEX");
   CHECK(title.GetImageMismatch()->patch_path == "game:\\MEDIA\\Bin\\DEFAULT.XEXp");
-
-  // REX_GAME_FILES_DISK_NAMES=0: the paths as the title gives them.
-  rex::test::ScopedEnv off("REX_GAME_FILES_DISK_NAMES", "0");
-  REQUIRE_FALSE(title.Load());
-  REQUIRE(title.GetImageMismatch());
-  CHECK(title.GetImageMismatch()->path == "game:\\media\\bin\\default.xex");
-  CHECK(title.GetImageMismatch()->patch_path == "game:\\media\\bin\\default.xexp");
 }
 
 REX_TEST_CASE_METHOD(DigestTitle,
@@ -283,28 +276,6 @@ REX_TEST_CASE_METHOD(DigestTitle, "Another title update patch is kept as a prese
   CHECK(mismatch->file_digest == other);
   CHECK(mismatch->code_digest == updated);
 }
-
-namespace {
-
-/** Sets REX_PATCH_BASE_CHECK for a scope. */
-struct PatchBaseCheck {
-  explicit PatchBaseCheck(const char* value) {
-#ifdef _WIN32
-    _putenv_s("REX_PATCH_BASE_CHECK", value);
-#else
-    setenv("REX_PATCH_BASE_CHECK", value, 1);
-#endif
-  }
-  ~PatchBaseCheck() {
-#ifdef _WIN32
-    _putenv_s("REX_PATCH_BASE_CHECK", "");
-#else
-    unsetenv("REX_PATCH_BASE_CHECK");
-#endif
-  }
-};
-
-}  // namespace
 
 REX_TEST_CASE_METHOD(DigestTitle,
                      "A title update patch made for another base loads when the digest matches",
@@ -349,14 +320,6 @@ REX_TEST_CASE_METHOD(DigestTitle,
     CHECK(mismatch->read_error.empty());
     CHECK(mismatch->file_digest == other);
     CHECK(mismatch->patch_base == rex::filesystem::PatchBase::kOtherBase);
-  }
-  {
-    // REX_PATCH_BASE_CHECK=0: no base compared, the same mismatch as another update.
-    PatchBaseCheck off("0");
-    REQUIRE_FALSE(title.Load());
-    REQUIRE(title.GetImageMismatch());
-    CHECK(title.GetImageMismatch()->patch_base == rex::filesystem::PatchBase::kNotChecked);
-    CHECK(title.GetImageMismatch()->file_digest == other);
   }
   // A patch for this base names it.
   rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", other);

@@ -817,10 +817,6 @@ namespace {
  * it, stays as given. Only a mismatch calls it: one Stat per name.
  */
 std::string NameAsFound(filesystem::IFileSystem& files, const std::string& path) {
-  // REX_GAME_FILES_DISK_NAMES=0: the path as the title gives it, as before ff50721a.
-  if (const char* names = std::getenv("REX_GAME_FILES_DISK_NAMES"); names && names[0] == '0') {
-    return path;
-  }
   const size_t device = path.find(':');
   size_t start = device == std::string::npos ? 0 : device + 1;
   while (start < path.size() && (path[start] == '\\' || path[start] == '/')) {

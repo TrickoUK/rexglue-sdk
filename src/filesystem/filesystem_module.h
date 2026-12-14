@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cstdlib>
 #include <format>
 #include <functional>
 #include <memory>
@@ -153,12 +152,6 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     return XEXImage::Parse(header);
   }
 
-  /** REX_PATCH_BASE_CHECK=0: the patch's base is not compared. Read at each read (a few a launch). */
-  static bool CheckPatchBase() {
-    const char* value = std::getenv("REX_PATCH_BASE_CHECK");
-    return !(value && value[0] == '0');
-  }
-
   static Result<std::array<u8, 0x14>> AsResult(ImageDigestRead read) {
     if (!read.ok()) {
       return Err<std::array<u8, 0x14>>(std::move(read.error));
@@ -170,9 +163,6 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
   static PatchBase PatchBaseOf(const XEXImage& image, const XEXImage& patch) {
     if (!patch.HasDeltaDescriptor()) {
       return PatchBase::kNotAPatch;
-    }
-    if (!CheckPatchBase()) {
-      return PatchBase::kNotChecked;
     }
     return image.IsPatchFor(patch) ? PatchBase::kThisBase : PatchBase::kOtherBase;
   }
@@ -208,7 +198,7 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     }
     // The base the patch names only tells what to blame when the digest does not match: the
     // loader applies a patch made for another base all the same (with a warning, as Xenia does),
-    // so a re-signed base with the same code still loads. REX_PATCH_BASE_CHECK=0 skips it.
+    // so a re-signed base with the same code still loads.
     read.patch_base = PatchBaseOf(*image, *patch);
     auto patched = image->ApplyHeaderDelta(*patch);
     if (!patched) {
