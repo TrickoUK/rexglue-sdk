@@ -320,6 +320,9 @@ REX_TEST_CASE_METHOD(DigestTitle,
     CHECK(mismatch->read_error.empty());
     CHECK(mismatch->file_digest == other);
     CHECK(mismatch->patch_base == rex::filesystem::PatchBase::kOtherBase);
+    // The executable's own digest, for the app to tell which file is wrong.
+    REQUIRE(mismatch->base_digest);
+    CHECK(*mismatch->base_digest == base);
   }
   // A patch for this base names it.
   rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", other);
@@ -367,6 +370,7 @@ REX_TEST_CASE_METHOD(DigestTitle, "Each unreadable file of a digest read is name
   CHECK(title.GetImageMismatch()->read_failure == rex::filesystem::ImageReadFailure::kExecutable);
   CHECK(title.GetImageMismatch()->patch_present);
   CHECK(title.GetImageMismatch()->read_error.find("header size") != std::string::npos);
+  CHECK_FALSE(title.GetImageMismatch()->base_digest);
 }
 
 REX_TEST_CASE_METHOD(DigestTitle, "A Load that fails for another reason keeps no mismatch",

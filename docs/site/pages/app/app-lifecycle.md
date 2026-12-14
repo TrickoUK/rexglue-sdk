@@ -266,7 +266,8 @@ The app tells these cases apart:
 |---|---|---|
 | No patch beside the module, `title.required_update` set | Title update needed | The update needed, and that the patch file was not found beside the module. |
 | A patch made for this module beside it that does not give the digest of the code | Wrong title update | The update needed, and that the one installed is another. Without `title.required_update`, that the update is not the one the build was made for. |
-| A patch beside the module whose delta descriptor names another base, and the digest does not match | Game files of another release | The module is of another release than the update and the build: use the module of the release the build was made for. |
+| A patch beside the module whose delta descriptor names another base, the digest does not match, and the module's own digest (without the patch) is the code's | Title update of another release | The update was made for another release, the module is the right one: replace the update with the one needed (`title.required_update`), or remove it when the title names none. |
+| A patch beside the module whose delta descriptor names another base, the digest does not match, and the module's own digest is not the code's | Game files and title update do not match | The update was made for another release of the module, and either the game files or the update are wrong. The code records only the digest of the module with its update applied, so which of the two is wrong cannot be told, and the message names neither. |
 | No patch, `title.required_update` empty | Game files do not match | The game files are of another release. |
 | The module cannot be read, with or without a patch beside it | Game files cannot be read | The module and the reason: copy it from the game again. |
 | The patch cannot be read, or cannot be applied | Title update cannot be used | The patch and the reason: replace it with the update needed. |

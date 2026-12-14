@@ -184,8 +184,9 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     if (!image) {
       return fail(ImageReadFailure::kExecutable, image.error());
     }
+    read.base_digest = image->GetSecurity().section_digest;
     if (patch_path.empty()) {
-      read.digest = image->GetSecurity().section_digest;
+      read.digest = read.base_digest;
       return read;
     }
     auto patch_source = open(patch_path);

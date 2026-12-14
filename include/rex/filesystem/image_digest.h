@@ -41,6 +41,8 @@ enum class PatchBase : u8 {
  */
 struct ImageDigestRead {
   std::array<u8, 0x14> digest{}; /**< Valid when failed is kNone. */
+  /** The executable's own digest, without the patch. Valid when failed is not kExecutable. */
+  std::array<u8, 0x14> base_digest{};
   ImageReadFailure failed = ImageReadFailure::kNone;
   PatchBase patch_base = PatchBase::kNoPatch;
   Error error; /**< Why the read stopped, when failed is not kNone. */

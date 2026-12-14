@@ -118,6 +118,10 @@ struct ImageMismatch {
   /** How the patch beside the module names its base, kNoPatch when there is none. A patch made
    * for another release still loads when the digest matches; this only tells what to blame. */
   filesystem::PatchBase patch_base = filesystem::PatchBase::kNoPatch;
+  /** Section digest of the module without its patch, when its headers were read. Equal to
+   * code_digest, it shows the module is the one the code was built from and the patch is to
+   * blame. */
+  std::optional<std::array<u8, 0x14>> base_digest = std::nullopt;
 };
 
 /** Returns the recompiled code that Load loads for a game. */

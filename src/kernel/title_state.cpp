@@ -855,6 +855,14 @@ std::pair<std::string, std::string> MismatchNames(filesystem::IFileSystem& files
   return {std::move(module), std::move(patch)};
 }
 
+/** The module's own digest from a read, when its headers were read. */
+std::optional<std::array<u8, 0x14>> BaseDigest(const filesystem::ImageDigestRead& found) {
+  if (found.failed == filesystem::ImageReadFailure::kExecutable) {
+    return std::nullopt;
+  }
+  return found.base_digest;
+}
+
 }  // namespace
 
 Result<void> TitleState::CheckModuleDigests() {
@@ -885,7 +893,8 @@ Result<void> TitleState::CheckModuleDigests() {
                                     .code_digest = module.digest,
                                     .read_error = found.ok() ? std::string() : found.error.message,
                                     .read_failure = found.failed,
-                                    .patch_base = found.patch_base};
+                                    .patch_base = found.patch_base,
+                                    .base_digest = BaseDigest(found)};
     if (!found.ok()) {
       return Err(ErrorCategory::kRuntime,
                  std::format("the section digest of the module {} cannot be read, {}", path,
@@ -959,7 +968,8 @@ Result<void> TitleState::Load() {
             .code_digest = code_digest,
             .read_error = digest_error,
             .read_failure = found.failed,
-            .patch_base = found.patch_base};
+            .patch_base = found.patch_base,
+            .base_digest = BaseDigest(found)};
       }
       if (!digest_error.empty()) {
         return fail(

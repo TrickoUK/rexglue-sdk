@@ -237,31 +237,90 @@ REX_TEST_CASE("game files check: a file named as the update that is no patch say
                         kRequired)});
 }
 
-REX_TEST_CASE("game files check: a title update made for another base blames the game files",
+REX_TEST_CASE("game files check: a title update for another base beside the right executable "
+              "blames the update",
               "[app][game_files]") {
-  // The digest read, but does not match, and the patch names another base.
+  // The digest read, but does not match; the patch names another base, and the executable's own
+  // digest is the one the code was built from: the executable is right.
   auto mismatch = Mismatch(true);
   mismatch.patch_base = PatchBase::kOtherBase;
-  for (const std::string_view required : {kRequired, std::string_view()}) {
-    const GameFilesReport report = DescribeGameFilesMismatch(mismatch, required);
-    CHECK(report.problem == GameFilesProblem::kBaseOtherRelease);
-    CHECK(report.heading == "Game files of another release");
-    CHECK(report.lines ==
+  mismatch.base_digest = mismatch.code_digest;
+  const GameFilesReport named = DescribeGameFilesMismatch(mismatch, kRequired);
+  CHECK(named.problem == GameFilesProblem::kUpdateOtherRelease);
+  CHECK(named.heading == "Title update of another release");
+  CHECK(named.lines ==
+        std::vector<std::string>{
+            std::format("This game needs {}.", kRequired),
+            "The title update beside default.xex (default.xexp) was made for another release of "
+            "default.xex. default.xex itself is the one this build was made for.",
+            std::format("Replace default.xexp with {}, then start the game again.", kRequired)});
+  CHECK(named.log.find("default.xex without it is the one the code was built from") !=
+        std::string::npos);
+
+  const GameFilesReport generic = DescribeGameFilesMismatch(mismatch, "");
+  CHECK(generic.problem == GameFilesProblem::kUpdateOtherRelease);
+  CHECK(generic.lines.back() == "Remove default.xexp, then start the game again.");
+  CHECK_FALSE(Says(generic, "needs"));
+
+  // Also when the delta of such a patch cannot be applied.
+  auto applied = Unreadable(true, ImageReadFailure::kApply, PatchBase::kOtherBase,
+                            "made-up delta error");
+  applied.base_digest = applied.code_digest;
+  CHECK(DescribeGameFilesMismatch(applied, kRequired).problem ==
+        GameFilesProblem::kUpdateOtherRelease);
+}
+
+REX_TEST_CASE("game files check: a title update for another base that cannot be placed blames "
+              "neither file",
+              "[app][game_files]") {
+  // The executable's own digest is not the code's, or was not kept: the executable may be of
+  // another release, or the update may be, and nothing recorded tells which.
+  auto other = Mismatch(true);
+  other.patch_base = PatchBase::kOtherBase;
+  other.base_digest = MadeUp(0x31);
+  auto unknown = other;
+  unknown.base_digest.reset();
+  for (const auto& mismatch : {other, unknown}) {
+    const GameFilesReport named = DescribeGameFilesMismatch(mismatch, kRequired);
+    CHECK(named.problem == GameFilesProblem::kReleaseOrUpdate);
+    CHECK(named.heading == "Game files and title update do not match");
+    CHECK(named.lines ==
           std::vector<std::string>{
-              "The game files (default.xex) are of another release than the title update "
-              "default.xexp and this build: the update was made for another release of "
-              "default.xex.",
-              "Use the game files (default.xex) of the release this build was made for, then "
-              "start the game again."});
-    CHECK_FALSE(Says(report, "Replace"));
-    CHECK(report.log.find("the title update was made for another release of default.xex") !=
-          std::string::npos);
+              std::format("This game needs {}.", kRequired),
+              "The title update beside default.xex (default.xexp) was made for another release "
+              "of default.xex.",
+              "Either the game files or the title update are not the ones this build was made "
+              "for.",
+              std::format("Use the game files of the release this build was made for, with {}, "
+                          "then start the game again.",
+                          kRequired)});
+    CHECK(named.log.find("is not known") != std::string::npos);
+
+    const GameFilesReport generic = DescribeGameFilesMismatch(mismatch, "");
+    CHECK(generic.problem == GameFilesProblem::kReleaseOrUpdate);
+    CHECK_FALSE(Says(generic, "needs"));
+    CHECK(generic.lines.back() ==
+          "Use the game files and the title update this build was made for, then start the game "
+          "again.");
+    // Neither file is named as the wrong one.
+    CHECK_FALSE(Says(generic, "itself is"));
+    CHECK_FALSE(Says(generic, "Replace"));
+    CHECK_FALSE(Says(generic, "Remove"));
   }
   // Also when the delta of such a patch cannot be applied.
   const GameFilesReport applied = DescribeGameFilesMismatch(
       Unreadable(true, ImageReadFailure::kApply, PatchBase::kOtherBase, "made-up delta error"),
       kRequired);
-  CHECK(applied.problem == GameFilesProblem::kBaseOtherRelease);
+  CHECK(applied.problem == GameFilesProblem::kReleaseOrUpdate);
+}
+
+REX_TEST_CASE("game files check: a title update for this base is another update whatever the "
+              "executable's own digest",
+              "[app][game_files]") {
+  auto mismatch = Mismatch(true);
+  mismatch.patch_base = PatchBase::kThisBase;
+  mismatch.base_digest = mismatch.code_digest;
+  CHECK(DescribeGameFilesMismatch(mismatch, kRequired).problem == GameFilesProblem::kOtherUpdate);
 }
 
 REX_TEST_CASE("game files check: every case names the right file in its log line",
