@@ -340,6 +340,32 @@ REX_TEST_CASE("launch menu state: a locked row does not change", "[app][launch_m
   CHECK_FALSE(state.HasChanges());
 }
 
+REX_TEST_CASE("launch menu state: a row that needs another's value follows the choice",
+              "[app][launch_menu]") {
+  LaunchRow mode;
+  mode.id = "upscale";
+  mode.labels = {"Plain", "FSR 1"};
+  mode.current = 0;
+  LaunchRow sharpness;
+  sharpness.id = "upscale_sharpness";
+  sharpness.labels = {"Sharpest", "Default"};
+  sharpness.current = 1;
+  sharpness.needs_option = "upscale";
+  sharpness.needs_value = "FSR 1";
+  LaunchMenuState state({mode, sharpness}, 0, 0.0);
+  state.Press(MenuKey::kUp, 0.0);  // sharpness
+  REQUIRE(state.GetFocus() == 1);
+  CHECK_FALSE(state.IsEnabled(1));
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetValue(1) == 1);
+  state.Press(MenuKey::kUp, 0.0);
+  state.Press(MenuKey::kRight, 0.0);  // FSR 1
+  CHECK(state.IsEnabled(1));
+  state.Press(MenuKey::kDown, 0.0);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetValue(1) == 0);
+}
+
 REX_TEST_CASE("launch menu state: a custom value gives way to a listed choice",
               "[app][launch_menu]") {
   FakeSettings fake;

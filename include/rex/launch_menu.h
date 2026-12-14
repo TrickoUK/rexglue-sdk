@@ -86,6 +86,9 @@ struct LaunchOption {
   std::function<std::string()> locked_reason = {};
   /** Optional: false hides the row for this start, such as a renderer option on another backend. */
   std::function<bool()> available = {};
+  /** Optional: the row is greyed out unless the option of this id shows the value needs_value. */
+  std::string needs_option = {};
+  std::string needs_value = {}; /**< That option's choice label, such as "FSR 1". */
   // NOLINTEND(readability-redundant-member-init)
 };
 
@@ -102,6 +105,8 @@ struct LaunchRow {
   i32 base = -1;        /**< The choice matching the values before the player's file. */
   std::string locked;   /**< Why the row cannot change, empty when it can. */
   bool restart = false; /**< A setting of the row applies only on the next start. */
+  std::string needs_option; /**< LaunchOption::needs_option. */
+  std::string needs_value;
 };
 
 /** Reads a setting's text and layer for the menu; the registry, or a fake in tests. */
@@ -256,6 +261,8 @@ class REX_API LaunchMenuState {
   /** The chosen value of a row, -1 while it shows its custom value. */
   i32 GetValue(size_t row) const { return values_[row]; }
   bool IsChanged(size_t row) const { return values_[row] != rows_[row].current; }
+  /** False while the row this one needs shows another value (or is not there to say). */
+  bool IsEnabled(size_t row) const;
   bool IsConfirmingDefaults() const { return confirm_defaults_; }
   /** Seconds left, empty when no countdown runs. */
   std::optional<f64> GetSecondsLeft(f64 now) const;

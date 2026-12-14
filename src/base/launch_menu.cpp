@@ -117,6 +117,8 @@ LaunchRow EvaluateRow(const LaunchOption& option, const SettingLookup& lookup,
   row.label = option.label;
   row.group = option.group;
   row.help = option.help;
+  row.needs_option = option.needs_option;
+  row.needs_value = option.needs_value;
   std::vector<std::string> names;
   for (const LaunchChoice& choice : option.choices) {
     row.labels.push_back(choice.label);
@@ -398,12 +400,25 @@ void LaunchMenuState::Move(i32 delta) {
   focus_ = std::clamp(focus_ + delta, 0, last);
 }
 
+bool LaunchMenuState::IsEnabled(size_t row) const {
+  const LaunchRow& asked = rows_[row];
+  if (asked.needs_option.empty()) {
+    return true;
+  }
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    if (rows_[i].id == asked.needs_option) {
+      return values_[i] >= 0 && rows_[i].labels[static_cast<size_t>(values_[i])] == asked.needs_value;
+    }
+  }
+  return false;
+}
+
 void LaunchMenuState::Change(i32 delta, bool wrap) {
   if (IsPlayFocused()) {
     return;
   }
   const LaunchRow& row = rows_[focus_];
-  if (!row.locked.empty() || row.labels.empty()) {
+  if (!row.locked.empty() || row.labels.empty() || !IsEnabled(static_cast<size_t>(focus_))) {
     return;
   }
   const i32 count = static_cast<i32>(row.labels.size());

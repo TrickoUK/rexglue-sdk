@@ -185,7 +185,8 @@ class LaunchMenuDialog final : public ui::DialogBase {
                               ImVec2(right + 8.0f * unit, at.y + h - 4.0f * unit),
                               IM_COL32(40, 62, 92, 255), 6.0f * unit);
         }
-        const bool locked = !row.locked.empty();
+        // Greyed out: locked, or of no use with what another row shows.
+        const bool locked = !row.locked.empty() || !state_.IsEnabled(i);
         ImGui::SetCursorPosX(left + 24.0f * unit);
         ImGui::PushStyleColor(ImGuiCol_Text, locked ? kDim : kText);
         ImGui::TextUnformatted(row.label.c_str());
@@ -207,7 +208,9 @@ class LaunchMenuDialog final : public ui::DialogBase {
         ImGui::PopStyleColor();
         std::string tail;
         if (locked) {
-          tail = std::format("({})", row.locked);
+          if (!row.locked.empty()) {
+            tail = std::format("({})", row.locked);
+          }
         } else if (value >= 0 && !row.notes[static_cast<size_t>(value)].empty()) {
           tail = std::format("({})", row.notes[static_cast<size_t>(value)]);
         }
