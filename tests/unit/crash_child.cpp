@@ -43,6 +43,7 @@
 #include <rex/ppc/stack.h>
 #include <rex/kernel/heap.h>
 
+#include "base/library_name.h"
 #include "base/module_group.h"
 
 #if REX_PLATFORM_WIN32
@@ -351,7 +352,7 @@ int RunStackPushPastLimit() {
  */
 int CallClosedLibrary(bool pin) {
   rex::platform::DynamicLibrary library;
-  const auto path = rex::platform::GetExecutableFolder() / "librexmod-test-alloc.so";
+  const auto path = rex::platform::GetExecutableFolder() / rex::detail::ModuleFileName("rexmod-test-alloc");
   if (!library.Load(path, rex::platform::SymbolResolution::kImmediate)) {
     std::fprintf(stderr, "cannot load %s\n", path.c_str());
     return 2;

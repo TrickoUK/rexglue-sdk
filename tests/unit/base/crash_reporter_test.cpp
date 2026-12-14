@@ -184,7 +184,9 @@ REX_TEST_CASE("A call into a library closed since is named from the noted mappin
   CHECK(result.status != 0);
   CHECK(result.WasReported());
   CHECK(result.Has("SIGSEGV"));
-  CHECK(result.Has("librexmod-test-alloc.so+0x"));
+  // The file name carries the configuration suffix (d, rd) of non-release builds.
+  CHECK(result.Has("librexmod-test-alloc"));
+  CHECK(result.Has(".so+0x"));
   CHECK(result.Has("unmapped since"));
   CHECK(result.Has("thread: '"));
   CHECK(result.Has("end of crash report"));
