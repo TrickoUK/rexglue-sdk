@@ -693,6 +693,11 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: shown with launch.menu, its coun
                      "[ui][title_app][launch_menu]") {
   MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
   REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=1"}));
+  // Seen before: without the player's file the menu waits instead.
+  const std::filesystem::path user_file = REX_PATHS().user_config_file.Get();
+  REQUIRE_FALSE(user_file.empty());
+  std::filesystem::create_directories(user_file.parent_path());
+  std::ofstream(user_file).close();
   const auto start = std::chrono::steady_clock::now();
   const auto lines = LaunchAndCaptureLog(app);
   CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(900));
@@ -718,6 +723,23 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: shown with launch.menu, its coun
   guard.Reset();
   CHECK(g_steps ==
         std::vector<std::string>{"launch settings", "launch", "launch settings", "launch"});
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: the first time, it waits with no countdown",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=1"}));
+  // Longer than the countdown: only the shutdown request ends the menu.
+  std::thread stop([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+    rex::app::RequestShutdown(0);
+  });
+  const auto lines = LaunchAndCaptureLog(app);
+  stop.join();
+  CHECK(AnyLine(lines, "countdown 0 s"));
+  CHECK(AnyLine(lines, "launch menu: closed by a shutdown request"));
+  CHECK_FALSE(AnyLine(lines, "launch menu: started with"));
   CHECK(app.Shutdown() == 0);
 }
 

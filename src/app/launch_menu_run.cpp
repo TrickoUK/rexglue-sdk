@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <memory>
 #include <string>
@@ -405,7 +406,13 @@ bool TitleApp::RunLaunchMenu() {
   if (title.empty()) {
     title = GetName();
   }
-  launch::LaunchMenuState state(std::move(rows), settings.menu_timeout.Get(), Now());
+  // The first time the menu is seen it waits for the player: after a long first-run install they
+  // may not be at the screen, and nothing has been chosen yet. The player's file says it was seen.
+  const std::filesystem::path user_file = REX_PATHS().user_config_file.Get();
+  std::error_code user_ec;
+  const bool first_time = !user_file.empty() && !std::filesystem::exists(user_file, user_ec);
+  const i32 timeout = first_time ? 0 : settings.menu_timeout.Get();
+  launch::LaunchMenuState state(std::move(rows), timeout, Now());
   LaunchMenuDialog dialog(state, title, menu.GetInfoLines());
   std::atomic<bool> connected{false};
   ScopeGuard connection;
@@ -419,7 +426,7 @@ bool TitleApp::RunLaunchMenu() {
   }
   ScopeGuard shown = ui->AddDialog(dialog);
   REXLOG_INFO("launch menu: shown ({} rows, countdown {} s)", state.GetRows().size(),
-              settings.menu_timeout.Get());
+              timeout);
   launch::PadKeyReader reader;
   bool first_sample = true;
   while (state.IsOpen()) {
@@ -488,6 +495,13 @@ bool TitleApp::RunLaunchMenu() {
                     rex::string::PathToUTF8(file), selection.write.size(),
                     selection.remove.size());
       }
+    }
+  }
+  // Nothing changed on the first time: leave an empty file, so the next start counts down.
+  if (first_time && !std::filesystem::exists(user_file, user_ec)) {
+    std::filesystem::create_directories(user_file.parent_path(), user_ec);
+    if (!std::ofstream(user_file)) {
+      REXLOG_WARN("launch menu: could not write {}", rex::string::PathToUTF8(user_file));
     }
   }
   if (state.NeedsRestart() && !detail::CanRelaunchProcess()) {
