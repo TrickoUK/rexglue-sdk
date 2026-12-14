@@ -1735,3 +1735,53 @@ REX_TEST_CASE_METHOD(StepFixture,
   CHECK(AnyLine(lines, "game files check: Game files do not match"));
   CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: a restart that finds other game files shows the screen "
+                     "and ends with the code",
+                     "[ui][title_app][game_files]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x01)));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  // The game files change while the title runs; the restart, a posted UI task, finds them.
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x41));
+  rex::test::g_pads = {rex::test::MakePad(1, 0)};
+  ++rex::test::g_pad_revision;
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  std::atomic<bool> stop_needed{false};
+  std::thread presser([&stop_needed] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    rex::test::g_pad_buttons = rex::hid::kPadB;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    rex::test::g_pad_buttons = 0;
+    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!rex::app::IsShutdownRequested()) {
+      stop_needed = true;
+      rex::app::RequestShutdown(0);
+    }
+  });
+  REQUIRE(rex::app::RequestTitleRestart());
+  app.Run();
+  presser.join();
+  guard.Reset();
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  CHECK_FALSE(stop_needed);
+  CHECK(std::ranges::count_if(lines, [](const std::string& line) {
+          return line.find("game files check: Game files do not match") != std::string::npos;
+        }) == 1);
+  CHECK(AnyLine(lines, "the screen is shown"));
+  CHECK_FALSE(app.GetTitleRuntime().IsRunning());
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
