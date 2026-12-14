@@ -445,3 +445,36 @@ REX_TEST_CASE_METHOD(DigestTitle,
   CHECK_FALSE(title.GetImageMismatch());
   title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "REX_GAME_FILES_CHECK=0 keeps no mismatch and checks no DLL module before "
+                     "the launch",
+                     "[kernel]") {
+  WriteImage(DigestFrom(0x01));
+  WriteModule(folder.path / "game" / "a.xex", DigestFrom(0x77));
+  auto image = rex::test::MakeTitleImage(nullptr, DigestFrom(0x61));
+  image.register_modules = RegisterLibraryA;
+  rex::kernel::RecompiledModule title_code("test_code", image);
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  {
+    // On: the executable is kept as the mismatch.
+    rex::test::ScopedEnv on("REX_GAME_FILES_CHECK", "1");
+    REQUIRE_FALSE(title.Load());
+    CHECK(title.GetImageMismatch());
+  }
+  rex::test::ScopedEnv off("REX_GAME_FILES_CHECK", "0");
+  // Off: Load still refuses the executable, as upstream does, but keeps nothing for the app.
+  const auto loaded = title.Load();
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message.find("does not match the recompiled code") != std::string::npos);
+  CHECK_FALSE(title.GetImageMismatch());
+
+  // A DLL module that differs is not checked before the launch: Load works.
+  WriteImage(DigestFrom(0x61));
+  const auto with_module = title.Load();
+  INFO((with_module ? std::string() : with_module.error().message));
+  REQUIRE(with_module);
+  CHECK_FALSE(title.GetImageMismatch());
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+}

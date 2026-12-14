@@ -1953,3 +1953,46 @@ REX_TEST_CASE_METHOD(StepFixture,
   CHECK_FALSE(driver.timed_out);
   CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: REX_GAME_FILES_CHECK=0 leaves only the plain refusal of "
+                     "Load, with no screen and no exit code 65",
+                     "[ui][title_app][game_files]") {
+  const Digest base = MadeUpDigest(0x01);
+  const Digest updated = MadeUpDigest(0x61);
+  // On (1, as unset): the check's line and exit code, without the launch menu so it does not wait.
+  {
+    rex::test::ScopedEnv on("REX_GAME_FILES_CHECK", "1");
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, updated));
+    app.required_update = std::string(kRequired);
+    REQUIRE(app.Start({}));
+    rex::test::WriteTitle(app.Folder() / "game", base);
+    std::chrono::milliseconds took{};
+    const auto lines = CaptureLaunch(app, &took);
+    CHECK(AnyLine(lines, "game files check: Title update needed"));
+    CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+  }
+  // Off: with the launch menu and a window, where the check would show its screen and wait, the
+  // launch fails with Load's own error at once.
+  rex::test::ScopedEnv off("REX_GAME_FILES_CHECK", "0");
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, updated));
+  app.required_update = std::string(kRequired);
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", base);
+  const rex::u64 frames = rex::app::GameFilesScreenSamples();
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const auto launched = app.LaunchTitle();
+  guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message.find("does not match the recompiled code") != std::string::npos);
+  CHECK_FALSE(AnyLine(lines, "game files check:"));
+  CHECK(rex::app::GameFilesScreenSamples() == frames);
+  CHECK(app.Shutdown() != static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}

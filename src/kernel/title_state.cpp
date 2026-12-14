@@ -855,6 +855,17 @@ std::pair<std::string, std::string> MismatchNames(filesystem::IFileSystem& files
   return {std::move(module), std::move(patch)};
 }
 
+/**
+ * Whether the game files check runs: the DLL modules checked before the launch, and the module
+ * that does not match kept for the app's screen and exit code 65. REX_GAME_FILES_CHECK=0 turns it
+ * off: Load then only refuses an executable whose digest differs, as upstream does. Read at each
+ * Load.
+ */
+bool GameFilesCheckOn() {
+  const char* value = std::getenv("REX_GAME_FILES_CHECK");
+  return !(value && value[0] == '0');
+}
+
 /** The module's own digest from a read, when its headers were read. */
 std::optional<std::array<u8, 0x14>> BaseDigest(const filesystem::ImageDigestRead& found) {
   if (found.failed == filesystem::ImageReadFailure::kExecutable) {
@@ -953,7 +964,7 @@ Result<void> TitleState::Load() {
     const std::array<u8, 0x14>& code_digest = image_->GetImage().section_digest;
     if (image_->GetImage().code_size != 0 && !digest_path.empty() &&
         std::ranges::any_of(code_digest, [](u8 byte) { return byte != 0; })) {
-      if (!digest_error.empty() || query.section_digest != code_digest) {
+      if (GameFilesCheckOn() && (!digest_error.empty() || query.section_digest != code_digest)) {
         // Kept for the app, which tells the player which title update is needed.
         const std::string patch_path = digest_path + "p";
         const bool patch_present = GetFileSystem()->Stat(patch_path).has_value();
@@ -990,8 +1001,10 @@ Result<void> TitleState::Load() {
     }
     if (const auto register_modules = image_->GetImage().register_modules) {
       register_modules(GetModuleRegistry());
-      if (auto checked = CheckModuleDigests(); !checked) {
-        return fail(checked.error().message);
+      if (GameFilesCheckOn()) {
+        if (auto checked = CheckModuleDigests(); !checked) {
+          return fail(checked.error().message);
+        }
       }
     }
   }
