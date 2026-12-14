@@ -82,7 +82,10 @@ class REX_APP_API TitleApp : public App {
    * The launch phase. On the first launch of the process shows the launch menu when launch.menu is
    * on, then runs OnLaunchSettings, CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
    * TitleRuntime::Launch. Launch calls OnTitleLaunch of the modules that serve ITitleEvents. Call
-   * on the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
+   * on the UI thread after Init. Returns Ok and does nothing once shutdown is requested. When Load
+   * refuses game files that do not match the recompiled code (TitleRuntime::GetImageMismatch),
+   * tells the player which title update is needed, requests shutdown with
+   * rex::ExitCode::kGameFilesMismatch and returns Ok.
    *
    * @return Ok, or an error. The app shows the error to the user.
    */
@@ -221,6 +224,14 @@ class REX_APP_API TitleApp : public App {
    * @return False when the launch must not go on.
    */
   bool RunInstall();
+
+  /**
+   * Stops a launch whose game files do not match the recompiled code: logs one line that names
+   * the needed title update (title.required_update) and both digests, shows a screen until any
+   * button or key when the launch menu is on and there is a window, then requests shutdown with
+   * rex::ExitCode::kGameFilesMismatch. Never waits without a screen.
+   */
+  void StopForGameFiles(const kernel::ImageMismatch& mismatch);
 
   /** Registers the install.* settings, so the command line can give them. */
   void RegisterInstallSettings();

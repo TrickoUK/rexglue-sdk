@@ -22,6 +22,9 @@ enum class ExitCode : u8 {
   kSuccess = 0,   /**< The run did what was asked. */
   kFailure = 1,   /**< The run failed. */
   kUsage = 64,    /**< The command line is wrong. */
+  /** The game files are not the release the recompiled code was built from, such as a game
+   * without the title update the code needs. */
+  kGameFilesMismatch = 65,
   kTempFail = 75, /**< Another instance holds the instance lock. Try again later. */
 };
 

@@ -806,6 +806,42 @@ void TitleState::ReportTitleExit(TitleExitReason reason) {
   }
 }
 
+Result<void> TitleState::CheckModuleDigests() {
+  // The DLL modules load later, from guest code (XexLoadImage), which refuses one whose digest
+  // differs. Checking them here stops the launch before any guest code runs, so the app can tell
+  // the player which files are wrong. A module whose file is missing is left to the game.
+  for (const ModuleRegistry::RecompiledDigest& module :
+       module_registry_->ReadRecompiledDigests()) {
+    std::string path = std::format("game:\\{}", module.guest_path);
+    std::ranges::replace(path, '/', '\\');
+    if (!GetFileSystem()->Stat(path)) {
+      continue;
+    }
+    auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
+    if (found && *found == module.digest) {
+      continue;
+    }
+    image_mismatch_ = ImageMismatch{.path = path,
+                                    .patch_path = path + "p",
+                                    .patch_present = GetFileSystem()->Stat(path + "p").has_value(),
+                                    .executable = false,
+                                    .file_digest = found ? *found : std::array<u8, 0x14>{},
+                                    .code_digest = module.digest,
+                                    .read_error = found ? std::string() : found.error().message};
+    if (!found) {
+      return Err(ErrorCategory::kRuntime,
+                 std::format("the section digest of the module {} cannot be read, {}", path,
+                             found.error().message));
+    }
+    return Err(ErrorCategory::kRuntime,
+               std::format("the game module {} does not match its recompiled library '{}', its "
+                           "section digest is {} and the library was built from {}",
+                           path, module.pe_name, ppc::FormatSectionDigest(*found),
+                           ppc::FormatSectionDigest(module.digest)));
+  }
+  return Ok();
+}
+
 Result<void> TitleState::Load() {
   if (setup_complete_) {
     return Err(ErrorCategory::kRuntime, "the title is already loaded");
@@ -816,6 +852,7 @@ Result<void> TitleState::Load() {
   };
 
   tool_mode_ = !selector_;
+  image_mismatch_.reset();
   if (auto loaded = LoadKernel(); !loaded) {
     return fail(std::format("runtime load failed, {}", loaded.error().message));
   }
@@ -848,6 +885,18 @@ Result<void> TitleState::Load() {
     const std::array<u8, 0x14>& code_digest = image_->GetImage().section_digest;
     if (image_->GetImage().code_size != 0 && !digest_path.empty() &&
         std::ranges::any_of(code_digest, [](u8 byte) { return byte != 0; })) {
+      if (!digest_error.empty() || query.section_digest != code_digest) {
+        // Kept for the app, which tells the player which title update is needed.
+        const std::string patch_path = digest_path + "p";
+        image_mismatch_ = ImageMismatch{
+            .path = digest_path,
+            .patch_path = patch_path,
+            .patch_present = GetFileSystem()->Stat(patch_path).has_value(),
+            .executable = true,
+            .file_digest = digest_error.empty() ? query.section_digest : std::array<u8, 0x14>{},
+            .code_digest = code_digest,
+            .read_error = digest_error};
+      }
       if (!digest_error.empty()) {
         return fail(
             std::format("the section digest of {} cannot be read, {}", digest_path, digest_error));
@@ -867,6 +916,9 @@ Result<void> TitleState::Load() {
     }
     if (const auto register_modules = image_->GetImage().register_modules) {
       register_modules(GetModuleRegistry());
+      if (auto checked = CheckModuleDigests(); !checked) {
+        return fail(checked.error().message);
+      }
     }
   }
   const TitlePaths& paths = GetTitlePaths();

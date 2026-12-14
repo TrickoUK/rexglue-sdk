@@ -243,11 +243,35 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 
 1. The app calls `CreateGameSource`. The default returns no file tree, and the game files then come from `title.game_root`, which can be a folder, a package file or a disc image file. The launch fails when that setting is empty or the path does not exist. When the hook returns a file tree, the app does not read `title.game_root`.
 2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set adds the recompiled module of the app to the module group, after the system libraries, and the module connects and inits. A restart reuses it.
+   When `Load` fails because a game module does not match the recompiled code (`TitleRuntime::GetImageMismatch` is set), the app stops the launch as [Game Files Check](#game-files-check) describes, and `LaunchTitle` returns success with a shutdown requested.
 3. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
 4. The app calls `OnTitleLaunch`. If the hook returns an error, the game unloads and the launch fails.
 5. The app calls `TitleRuntime::Launch`. Inside it, the modules that serve `ITitleEvents` receive `OnTitleLaunch` (see [Title Events](modules.md#title-events)).
 
 From step 5 until the game unloads, a write to a `kLockedInGame` setting such as `title.game_root` fails. See [Runtime Lifecycle](../runtime/lifecycle.md) for what `Load` and `Launch` do.
+
+### Game Files Check {#game-files-check}
+
+`TitleRuntime::Load` refuses game files whose section digest differs from the one the recompiled code was built from, before any guest code runs. It checks the executable, with its title update patch applied when the patch file is beside it, and each DLL module that the project registers and that is in the game files (see [Load](../runtime/lifecycle.md#load)). A port that was recompiled against a title update therefore needs that update, and a player without it, or with another one, gets this check.
+
+A title names the update in `OnConfigure`, at the title layer:
+
+```cpp
+settings.SetText(rex::SettingLayer::kTitle, "title.required_update", "Title Update 2 (XEX 1.0.2.0)");
+```
+
+The app tells these cases apart:
+
+| Case | Heading | What the player reads |
+|---|---|---|
+| No patch beside the module, `title.required_update` set | Title update needed | The update needed, and that the patch file was not found beside the module. |
+| A patch beside the module that does not give the digest of the code | Wrong title update | The update needed, and that the one installed is another. Without `title.required_update`, that the update is not the one the build was made for. |
+| No patch, `title.required_update` empty | Game files do not match | The game files are of another release. |
+| No patch, the module cannot be read | Game files cannot be read | The file and the reason. |
+
+A smaller line gives the module and both digests.
+
+The app logs one error line that starts with `game files check:` and holds the heading, the module, whether the patch was there, the update needed and both digests. With `launch.menu` on, a window and no `--ui.driver=none`, the app then shows the message full screen, in the style of the install screen, until any pad button or key is pressed. A button that is held when the screen opens counts only after it is released and pressed again. Without the launch menu or a window, as in development and automated runs, the app does not wait. Either way the run ends with exit code 65 (`rex::ExitCode::kGameFilesMismatch`), also when the window is closed on the screen.
 
 ### UnloadTitle
 

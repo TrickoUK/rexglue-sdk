@@ -263,8 +263,13 @@ Result<void> TitleApp::LaunchTitle() {
 
   SetPhase(AppPhase::kTitleLaunch);
   ++state_->launch_count;
+  bool wrong_files = false;
   const auto launched = [&]() -> Result<void> {
     if (auto loaded = title.Load(); !loaded) {
+      if (title.GetImageMismatch()) {
+        wrong_files = true;
+        return Ok();
+      }
       return failure(loaded.error().message);
     }
     state_->exit_guard = title.OnTitleExit([this](rex::kernel::TitleExitReason reason) {
@@ -287,6 +292,13 @@ Result<void> TitleApp::LaunchTitle() {
     }
     return Ok();
   }();
+  if (wrong_files) {
+    // Load refused the game files before any guest code ran; the player is told which title
+    // update the code needs, and the run ends.
+    SetPhase(AppPhase::kRunning);
+    StopForGameFiles(*title.GetImageMismatch());
+    return Ok();
+  }
   SetPhase(launched ? AppPhase::kTitleRunning : AppPhase::kRunning);
   if (launched) {
     detail::SetTitleRestart(this, [this] {

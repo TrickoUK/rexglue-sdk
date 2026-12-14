@@ -135,6 +135,11 @@ class TitleState : public ITitleExit,
    */
   [[nodiscard]] Result<void> Load();
 
+  /** The module whose digest made the last Load fail (TitleRuntime::GetImageMismatch). */
+  [[nodiscard]] const std::optional<ImageMismatch>& GetImageMismatch() const {
+    return image_mismatch_;
+  }
+
   /**
    * Attaches the title to the input, audio, graphics and UI systems, starts the APU, calls
    * OnTitleLaunch of every module that serves ITitleEvents, starts the main thread and freezes the
@@ -456,6 +461,12 @@ class TitleState : public ITitleExit,
   TitleRuntime& owner_;
 
   [[nodiscard]] Result<void> LoadKernel();
+
+  /**
+   * Compares the section digest of each registered DLL module in the game files with its
+   * recompiled library, and keeps the first that differs in image_mismatch_.
+   */
+  [[nodiscard]] Result<void> CheckModuleDigests();
   [[nodiscard]] Result<void> InstallImage();
   void DetachSystems();
 
@@ -542,6 +553,7 @@ class TitleState : public ITitleExit,
   u32 address_count_ = 0;
   bool setup_complete_ = false;
   bool attached_ = false;
+  std::optional<ImageMismatch> image_mismatch_;
 
   std::unique_ptr<kernel::GuestAddressSpace> memory_;
   GuestMemory* guest_memory_ = nullptr;

@@ -54,6 +54,8 @@ stateDiagram-v2
 3. `Load` checks that the game executable is the one the code was recompiled from. It compares the digest with the one codegen wrote into the `PPCImage` of the selected code, and a different digest fails `Load` before step 4. An executable that cannot be read fails `Load` when the code holds a digest. For code with no digest, such as code recompiled from an ELF file or with an earlier SDK, `Load` compares nothing.
 4. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
 5. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
+
+    `Load` then checks each registered DLL module that has a host library and whose file is under `game:`. It loads the host library for a moment to read the section digest the code was built from, and compares it with the digest of the file, with the title update patch beside it applied, such as `extra.xexp` beside `extra.xex`. A different digest fails `Load` with the message "the game module ... does not match its recompiled library" and both digests, so the game never starts with a DLL module that `XexLoadImage` would refuse later. A module whose file is missing, a library that does not load and a library with no digest are not checked here.
 6. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
 
     When a XEX imports from another XEX of the game, the module registry looks for that library among the loaded binaries, then in the folder of the importing XEX. A library that is in another folder must be listed in `title.imports`. The setting holds paths under `game:`, separated by `|`.
@@ -68,12 +70,13 @@ Loading the executable in step 6 does the following:
 - It starts the `Kernel Dispatch` thread.
 - It loads the achievements of the game.
 
-A failed `Load` unmaps everything. `Load` fails in these cases:
+A failed `Load` unmaps everything. When it failed on a digest in step 3 or 5, `TitleRuntime::GetImageMismatch` returns the module: its guest path and patch path, whether the patch is there, whether it is the executable, both digests and the read error. Every `Load` clears it first. `TitleApp` uses it to tell the player which title update is needed (see [Game Files Check](../app/app-lifecycle.md#game-files-check)). `Load` fails in these cases:
 
 - Another runtime is loaded, the `rexkernel` SDK module is not running or the `rexxam` SDK module is not loaded.
 - Guest memory cannot be mapped, or the function table cannot be filled.
 - The executable is missing, with the message "Entrypoint XEX game:\default.xex was not found".
 - The game executable has another section digest than the recompiled code, with the message "the game executable game:\default.xex does not match the recompiled code" followed by both digests.
+- A DLL module of the project in the game files has another section digest than its recompiled library, with the message "the game module game:\... does not match its recompiled library" followed by both digests.
 - The image selector returns an error or no code, or `AttachTitle` returns an error. In a project with variants, the selector of `TitleApp` fails when no variant has the digest of the executable, when the digest cannot be read, and when an earlier `Load` in the same run of the app selected another variant, including a `Load` that failed after the variant module started. See [Troubleshooting](../codegen/variants.md#troubleshooting) under Variants.
 - The executable fails to load, or the shim heap cannot be created.
 

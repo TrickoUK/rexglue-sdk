@@ -1,5 +1,7 @@
-add_library(rexapp-objects OBJECT app.cpp command_line.cpp install_run.cpp launch_menu_run.cpp lifecycle.cpp
-                                 title_app.cpp)
+add_library(
+  rexapp-objects OBJECT app.cpp command_line.cpp game_files_check.cpp install_run.cpp
+                        launch_menu_run.cpp lifecycle.cpp title_app.cpp
+)
 add_library(rexapp SHARED $<TARGET_OBJECTS:rexapp-objects> $<TARGET_OBJECTS:rexinstall-objects>)
 add_library(rex::app ALIAS rexapp)
 rex_target_headers(rexapp DIRS app install)

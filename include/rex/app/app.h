@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <rex/cli.h>
+#include <rex/exit_code.h>
 #include <rex/platform.h>
 #include <rex/platform/process.h>
 #include <rex/app_info.h>
@@ -307,6 +308,14 @@ class REX_APP_API App : public SettingOwner {
    * @return The error, for the step to return.
    */
   [[nodiscard]] Result<void> Fail(std::string_view step, Error error);
+
+  /**
+   * Marks the run failed without a report, so Shutdown returns code unless a nonzero exit code was
+   * requested, and the app does not reload. For a failure the app has already shown the player.
+   *
+   * @param code The exit code, not kSuccess.
+   */
+  void MarkFailed(ExitCode code);
 
   /** Stops what a derived app type runs. Shutdown calls it first, before OnShutdown. */
   virtual void OnStop();

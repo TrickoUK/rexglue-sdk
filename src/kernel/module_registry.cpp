@@ -638,6 +638,37 @@ void ModuleRegistry::RegisterRecompiledModule(const char* pe_name, const char* g
                info.guest_path, info.shared_lib_name);
 }
 
+std::vector<ModuleRegistry::RecompiledDigest> ModuleRegistry::ReadRecompiledDigests() {
+  std::vector<RecompiledLibrary> registered;
+  {
+    std::lock_guard lock(recompiled_mutex_);
+    registered = recompiled_modules_;
+  }
+  std::vector<RecompiledDigest> digests;
+  for (const RecompiledLibrary& info : registered) {
+    if (info.shared_lib_name.empty()) {
+      continue;
+    }
+    rex::platform::DynamicLibrary library;
+    if (!library.LoadNamed(info.shared_lib_name, rex::platform::SymbolResolution::kImmediate)) {
+      REXSYS_WARN("the recompiled library '{}' of module '{}' does not load, its digest is not "
+                  "checked before the launch",
+                  info.shared_lib_name, info.pe_name);
+      continue;
+    }
+    using GetImageInfoFn = const rex::ppc::PPCImage* (*)();
+    auto get_image_info =
+        reinterpret_cast<GetImageInfoFn>(library.GetRawSymbol("ReXGetModuleImage"));
+    const rex::ppc::PPCImage* image_info = get_image_info ? get_image_info() : nullptr;
+    if (!image_info ||
+        std::ranges::all_of(image_info->section_digest, [](u8 byte) { return byte == 0; })) {
+      continue;
+    }
+    digests.push_back({info.pe_name, info.guest_path, image_info->section_digest});
+  }
+  return digests;
+}
+
 void ModuleRegistry::AddImportCandidate(std::string_view path) {
   std::lock_guard lock(mutex_);
   import_candidates_.emplace_back(path);

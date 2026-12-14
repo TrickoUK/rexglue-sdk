@@ -12,6 +12,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <iterator>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,7 @@
 #include <rex/filesystem/xex.h>
 
 #include "base/xex_builder.h"
+#include "filesystem/xex_image.h"
 #include "rex_test.h"
 #include "pe/pe_image.h"
 
@@ -93,6 +96,54 @@ inline void UseImage(kernel::TitleRuntime& title, kernel::RecompiledModule& code
       [&code](const kernel::ImageQuery&) -> Result<kernel::IRecompiledImage*> {
         return static_cast<kernel::IRecompiledImage*>(&code);
       }));
+}
+
+/**
+ * Writes a title update patch beside an executable on disk, the executable's name with p appended,
+ * whose header delta gives the patched executable the section digest patched. Its image delta
+ * changes two made-up bytes runs inside the first section, as BuildPatchBody does.
+ *
+ * @param executable The base executable, which must exist.
+ * @param patched The section digest of the executable with the patch applied.
+ */
+inline void WriteDigestPatch(const std::filesystem::path& executable,
+                             const std::array<u8, 0x14>& patched) {
+  std::vector<u8> base_file;
+  {
+    std::ifstream in(executable, std::ios::binary);
+    base_file.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  auto base = filesystem::XEXImage::Parse(base_file);
+  REQUIRE(base);
+  const u32 security = (u32{base_file[0x10]} << 24) | (u32{base_file[0x11]} << 16) |
+                       (u32{base_file[0x12]} << 8) | u32{base_file[0x13]};
+  const u32 at =
+      security + static_cast<u32>(offsetof(kernel::XEXSecurityInfoHeader, section_digest));
+  // Header delta records (old, new, length, compressed): one stored LZX stream that writes the
+  // new digest over the old one, then the end record.
+  auto descriptor = BuildPatchDescriptor(*base);
+  descriptor.resize(0x4C);
+  const auto stream = LZXStoredStream(patched);
+  const size_t record = descriptor.size();
+  descriptor.resize(record + 12, 0);
+  PutBE32(descriptor, record, at);
+  PutBE32(descriptor, record + 4, at);
+  PutBE16(descriptor, record + 8, static_cast<u16>(patched.size()));
+  PutBE16(descriptor, record + 10, static_cast<u16>(stream.size()));
+  descriptor.insert(descriptor.end(), stream.begin(), stream.end());
+  descriptor.resize(descriptor.size() + 12, 0);
+  PutBE32(descriptor, 0x0, static_cast<u32>(descriptor.size()));
+
+  XEXSpec spec;
+  spec.module_flags = kernel::kXEXModulePatchDelta;
+  spec.compression = kernel::kXEXCompressionDelta;
+  spec.patch_descriptor = descriptor;
+  spec.patch_body = BuildPatchBody(0x1100, 0x1010);
+  const auto file = BuildXEX(spec);
+  std::filesystem::path patch = executable;
+  patch += "p";
+  std::ofstream(patch, std::ios::binary)
+      .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
 /** Holds a module over an image, as a base class that builds before the app that takes it. */

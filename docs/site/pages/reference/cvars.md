@@ -413,6 +413,7 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. When empty, `Load` loads no executable. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |
+| `title.required_update` | `string` | `""` | locked in game | The title update the recompiled code was built against, as the player should see it named, such as "Title Update 2 (XEX 1.0.2.0)". The screen that stops a launch with game files that do not match names it. Empty: the screen gives a generic message. |
 
 ### ui
 

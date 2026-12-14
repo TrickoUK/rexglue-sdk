@@ -118,6 +118,7 @@ An SDK program ends with one of four exit codes, declared as `rex::ExitCode` in 
 | 0 | `kSuccess` | The run completed. A normal exit, a closed window, Ctrl+C, a restart, `--help` and `--version` all end with 0. |
 | 1 | `kFailure` | The run failed. The log and standard error give the reason. |
 | 64 | `kUsage` | The command line is wrong. |
+| 65 | `kGameFilesMismatch` | The game files are not the release the recompiled code was built from, such as a game without the title update it needs. See [Game Files Check](../app/app-lifecycle.md#game-files-check). |
 | 75 | `kTempFail` | Another instance holds the instance lock. |
 
 Your program can use 2 to 63 for codes of its own. 126 and above belong to the shell and the operating system.

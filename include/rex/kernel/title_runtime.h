@@ -13,6 +13,8 @@
 
 #include <array>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <rex/module.h>
@@ -90,6 +92,28 @@ struct ImageQuery {
   std::string digest_error;
 };
 
+/**
+ * A game executable or DLL module whose section digest differs from the one its recompiled code was
+ * built from, as a failed Load found it. A title built against a title update needs the patch
+ * file beside each module that the update changes.
+ */
+struct ImageMismatch {
+  /** Guest path of the module, such as game:\default.xex. */
+  std::string path;
+  /** Guest path of the title update patch that Load looked for, the module path with p appended. */
+  std::string patch_path;
+  /** True when the patch exists. file_digest is then that of the module with the patch applied. */
+  bool patch_present = false;
+  /** True for the executable that title.entry names, false for a DLL module of the project. */
+  bool executable = true;
+  /** Section digest of the module in the game files, all 0 when read_error is set. */
+  std::array<u8, 0x14> file_digest{};
+  /** Section digest the recompiled code was built from. */
+  std::array<u8, 0x14> code_digest{};
+  /** Why the digest of the module could not be read, empty when it was read. */
+  std::string read_error;
+};
+
 /** Returns the recompiled code that Load loads for a game. */
 using ImageSelector = rex::MoveOnlyFunction<Result<IRecompiledImage*>(const ImageQuery& query)>;
 
@@ -115,6 +139,14 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return Ok, or an error. Nothing stays mapped on an error.
    */
   [[nodiscard]] Result<void> Load();
+
+  /**
+   * Returns the module that made the last Load fail because its section digest differs from the
+   * recompiled code, such as a game executable without the title update the code was built
+   * against. Each Load clears it first, so it is empty after a Load that worked or failed for
+   * another reason. The error of that Load names the same module.
+   */
+  [[nodiscard]] const std::optional<ImageMismatch>& GetImageMismatch() const;
 
   /**
    * Attaches the title to the graphics, UI, input and audio systems of the app, calls OnTitleLaunch

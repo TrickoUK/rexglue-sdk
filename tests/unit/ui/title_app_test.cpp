@@ -904,6 +904,8 @@ class MenuStepApp : private rex::test::CodeHolder,
   std::filesystem::path Folder() const { return folder_.path; }
 
   std::function<void()> on_launch_settings;
+  /** title.required_update, set in OnConfigure as a title does; empty sets nothing. */
+  std::string required_update;
 
  protected:
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
@@ -921,6 +923,10 @@ class MenuStepApp : private rex::test::CodeHolder,
                                   (folder_.path / "cache").string()));
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle,
                                                  (folder_.path / "menu_steps.toml").string()));
+    if (!required_update.empty()) {
+      REX_TRY_VOID(
+          settings.SetText(rex::SettingLayer::kTitle, "title.required_update", required_update));
+    }
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
@@ -1563,4 +1569,131 @@ REX_TEST_CASE_METHOD(StepFixture,
                                                       rex::app::AppPhase::kShutdown});
   CHECK(app.GetPhase() == rex::app::AppPhase::kShutdown);
   CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "unload", "shutdown"});
+}
+
+// ---- the game files check (a title update missing or another one) ----
+
+namespace {
+
+using Digest = std::array<rex::u8, 0x14>;
+
+Digest MadeUpDigest(rex::u8 first) {
+  Digest digest{};
+  for (size_t i = 0; i < digest.size(); ++i) {
+    digest[i] = static_cast<rex::u8>(first + i);
+  }
+  return digest;
+}
+
+constexpr std::string_view kRequired = "Made-up Update 7 (XEX 0.0.7.0)";
+
+std::vector<std::string> CaptureLaunch(MenuStepApp& app, std::chrono::milliseconds* took) {
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const auto start = std::chrono::steady_clock::now();
+  const bool launched = static_cast<bool>(app.LaunchTitle());
+  *took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                start);
+  guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  CHECK(launched);
+  return lines;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: without the launch menu a missing update ends the run at "
+                     "once with one line",
+                     "[ui][title_app][game_files]") {
+  const Digest base = MadeUpDigest(0x01);
+  const Digest updated = MadeUpDigest(0x61);
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, updated));
+  app.required_update = std::string(kRequired);
+  REQUIRE(app.Start({}));
+  rex::test::WriteTitle(app.Folder() / "game", base);
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  CHECK(took < std::chrono::seconds(5));
+  CHECK(rex::app::IsShutdownRequested());
+  CHECK(g_steps == std::vector<std::string>{"launch settings"});
+  const auto line = std::ranges::find_if(lines, [](const std::string& text) {
+    return text.find("game files check: Title update needed") != std::string::npos;
+  });
+  REQUIRE(line != lines.end());
+  CHECK(line->find(kRequired) != std::string::npos);
+  CHECK(line->find(rex::ppc::FormatSectionDigest(base)) != std::string::npos);
+  CHECK(line->find(rex::ppc::FormatSectionDigest(updated)) != std::string::npos);
+  CHECK_FALSE(AnyLine(lines, "the screen is shown"));
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: with the launch menu and a window, the screen waits for "
+                     "a pad button",
+                     "[ui][title_app][game_files]") {
+  const Digest base = MadeUpDigest(0x01);
+  const Digest updated = MadeUpDigest(0x61);
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, updated));
+  app.required_update = std::string(kRequired);
+  // launch.skip: no launch menu this start, the screen still shows.
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", base);
+  rex::test::WriteDigestPatch(app.Folder() / "game" / "default.xex", MadeUpDigest(0x81));
+  rex::test::g_pads = {rex::test::MakePad(1, 0)};
+  ++rex::test::g_pad_revision;
+  // A held button when the screen opens is not an answer; a later press is.
+  rex::test::g_pad_buttons = rex::hid::kPadA;
+  std::atomic<bool> stop_needed{false};
+  std::thread presser([&stop_needed] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rex::test::g_pad_buttons = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rex::test::g_pad_buttons = rex::hid::kPadB;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    rex::test::g_pad_buttons = 0;
+    // A screen that missed the press would wait forever.
+    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!rex::app::IsShutdownRequested()) {
+      stop_needed = true;
+      rex::app::RequestShutdown(0);
+    }
+  });
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  presser.join();
+  rex::test::g_pads.clear();
+  ++rex::test::g_pad_revision;
+  CHECK_FALSE(stop_needed);
+  CHECK(took >= std::chrono::milliseconds(550));
+  CHECK(AnyLine(lines, "game files check: Wrong title update"));
+  CHECK(AnyLine(lines, "the screen is shown"));
+  CHECK(AnyLine(lines, rex::ppc::FormatSectionDigest(MadeUpDigest(0x81))));
+  CHECK(g_steps == std::vector<std::string>{"launch settings"});
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "game files check: closing the window on the screen still ends with the code",
+                     "[ui][title_app][game_files]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
+  rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
+  std::thread closer([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rex::app::RequestShutdown(0);
+  });
+  std::chrono::milliseconds took{};
+  const auto lines = CaptureLaunch(app, &took);
+  closer.join();
+  CHECK(took >= std::chrono::milliseconds(250));
+  CHECK(AnyLine(lines, "game files check: Game files do not match"));
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }

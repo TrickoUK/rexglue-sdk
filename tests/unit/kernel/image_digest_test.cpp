@@ -19,6 +19,7 @@
 #include <fstream>
 #include <string>
 
+#include <rex/kernel/module.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_runtime.h>
 
@@ -140,4 +141,165 @@ REX_TEST_CASE_METHOD(
   REQUIRE_FALSE(loaded);
   CHECK(loaded.error().message.find("cannot be read") != std::string::npos);
   CHECK_FALSE(title.IsLoaded());
+}
+
+// ---- the module that does not match, kept for the app's game files screen ----
+
+namespace {
+
+/** The recompiled library that the a.xex module of these tests registers. */
+void RegisterLibraryA(rex::kernel::IModuleRegistry& modules) {
+  modules.RegisterRecompiledModule("a.xex", "a.xex", REX_TEST_RECOMPILED_A_NAME);
+}
+
+/** The digest the made-up library REX_TEST_RECOMPILED_A_NAME was built from. */
+const Digest kLibraryDigest = DigestFrom(0x21);
+
+void WriteModule(const std::filesystem::path& path, const Digest& digest) {
+  rex::test::XEXSpec spec;
+  spec.load_address = 0x8E000000;
+  spec.page_size_4kb = false;
+  spec.image = rex::test::BuildTitleImage();
+  spec.section_digest = digest;
+  const auto file = rex::test::BuildXEX(spec);
+  std::ofstream(path, std::ios::binary)
+      .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "A missing title update patch is kept as the mismatch with both digests",
+                     "[kernel]") {
+  const Digest base = DigestFrom(0x01);
+  const Digest updated = DigestFrom(0x61);
+  WriteImage(base);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  REQUIRE_FALSE(title.Load());
+  const auto& mismatch = title.GetImageMismatch();
+  REQUIRE(mismatch);
+  CHECK(mismatch->path == "game:\\default.xex");
+  CHECK(mismatch->patch_path == "game:\\default.xexp");
+  CHECK_FALSE(mismatch->patch_present);
+  CHECK(mismatch->executable);
+  CHECK(mismatch->file_digest == base);
+  CHECK(mismatch->code_digest == updated);
+  CHECK(mismatch->read_error.empty());
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "The title update patch makes the executable match, and clears the mismatch",
+                     "[kernel]") {
+  const Digest base = DigestFrom(0x01);
+  const Digest updated = DigestFrom(0x61);
+  WriteImage(base);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", updated);
+  const auto loaded = title.Load();
+  INFO((loaded ? std::string() : loaded.error().message));
+  REQUIRE(loaded);
+  CHECK_FALSE(title.GetImageMismatch());
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+}
+
+REX_TEST_CASE_METHOD(DigestTitle, "Another title update patch is kept as a present patch",
+                     "[kernel]") {
+  const Digest base = DigestFrom(0x01);
+  const Digest updated = DigestFrom(0x61);
+  const Digest other = DigestFrom(0x81);
+  WriteImage(base);
+  rex::test::WriteDigestPatch(folder.path / "game" / "default.xex", other);
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, updated));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  const auto loaded = title.Load();
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message.find(HexOf(other)) != std::string::npos);
+  const auto& mismatch = title.GetImageMismatch();
+  REQUIRE(mismatch);
+  CHECK(mismatch->patch_present);
+  CHECK(mismatch->file_digest == other);
+  CHECK(mismatch->code_digest == updated);
+}
+
+REX_TEST_CASE_METHOD(DigestTitle, "A Load that fails for another reason keeps no mismatch",
+                     "[kernel]") {
+  // No executable: Load fails, but not on a digest.
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, DigestFrom(0x01)));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  WriteImage(DigestFrom(0x41));
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  std::filesystem::remove(folder.path / "game" / "default.xex");
+  REQUIRE_FALSE(title.Load());
+  CHECK_FALSE(title.GetImageMismatch());
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "Load refuses a DLL module whose digest differs from its library, before "
+                     "the game loads it, and skips one not in the game files",
+                     "[kernel]") {
+  WriteImage(DigestFrom(0x01));
+  WriteModule(folder.path / "game" / "a.xex", DigestFrom(0x77));
+  auto image = rex::test::MakeTitleImage(nullptr, DigestFrom(0x01));
+  image.register_modules = RegisterLibraryA;
+  rex::kernel::RecompiledModule title_code("test_code", image);
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  const auto loaded = title.Load();
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message.find("game:\\a.xex") != std::string::npos);
+  CHECK(loaded.error().message.find(HexOf(kLibraryDigest)) != std::string::npos);
+  const auto& mismatch = title.GetImageMismatch();
+  REQUIRE(mismatch);
+  CHECK(mismatch->path == "game:\\a.xex");
+  CHECK(mismatch->patch_path == "game:\\a.xexp");
+  CHECK_FALSE(mismatch->executable);
+  CHECK_FALSE(mismatch->patch_present);
+  CHECK(mismatch->file_digest == DigestFrom(0x77));
+  CHECK(mismatch->code_digest == kLibraryDigest);
+  CHECK_FALSE(title.IsLoaded());
+
+  // A module that is not in the game files is left to the game.
+  std::filesystem::remove(folder.path / "game" / "a.xex");
+  const auto without = title.Load();
+  INFO((without ? std::string() : without.error().message));
+  REQUIRE(without);
+  CHECK_FALSE(title.GetImageMismatch());
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+}
+
+REX_TEST_CASE_METHOD(DigestTitle,
+                     "A DLL module loads with its title update patch, and is refused without it",
+                     "[kernel]") {
+  WriteImage(DigestFrom(0x01));
+  const auto module = folder.path / "game" / "a.xex";
+  WriteModule(module, DigestFrom(0x05));
+  auto image = rex::test::MakeTitleImage(nullptr, DigestFrom(0x01));
+  image.register_modules = RegisterLibraryA;
+  rex::kernel::RecompiledModule title_code("test_code", image);
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  REQUIRE_FALSE(title.Load());
+  REQUIRE(title.GetImageMismatch());
+  CHECK_FALSE(title.GetImageMismatch()->patch_present);
+  CHECK(title.GetImageMismatch()->file_digest == DigestFrom(0x05));
+
+  rex::test::WriteDigestPatch(module, kLibraryDigest);
+  const auto loaded = title.Load();
+  INFO((loaded ? std::string() : loaded.error().message));
+  REQUIRE(loaded);
+  CHECK_FALSE(title.GetImageMismatch());
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }

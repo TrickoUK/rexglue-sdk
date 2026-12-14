@@ -194,6 +194,7 @@ add_executable(
   base/host_file_io_test.cpp
   app/cli_action_test.cpp
   app/early_settings_test.cpp
+  app/game_files_check_test.cpp
   app/launch_menu_test.cpp
   app/tool_action_test.cpp
   base/cli_arg_list_test.cpp

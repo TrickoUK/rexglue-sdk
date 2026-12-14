@@ -72,6 +72,10 @@ Result<void> TitleRuntime::Load() {
   return state_->Load();
 }
 
+const std::optional<ImageMismatch>& TitleRuntime::GetImageMismatch() const {
+  return state_->GetImageMismatch();
+}
+
 TitleState& StateOf(const TitleRuntime& runtime) {
   return *runtime.state_;
 }

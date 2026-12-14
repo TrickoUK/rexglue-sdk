@@ -453,6 +453,11 @@ Result<void> App::Fail(std::string_view step, Error error) {
   return std::unexpected(std::move(error));
 }
 
+void App::MarkFailed(ExitCode code) {
+  state_->failed = true;
+  state_->failure_code = code == ExitCode::kSuccess ? ExitCode::kFailure : code;
+}
+
 bool App::RunFrame() {
   return state_->ui_control && state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
 }

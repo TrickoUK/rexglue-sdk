@@ -64,6 +64,12 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
       kLockedInGame);
   REX_SETTING(std::string, imports, "",
               "Files under game: the executable may import from, separated by |", kLockedInGame);
+  REX_SETTING(std::string, required_update, "",
+              "The title update the recompiled code was built against, as the player should see it "
+              "named, such as \"Title Update 2 (XEX 1.0.2.0)\". Set by a title in OnConfigure. "
+              "When the game files do not match the code, the app names it on the screen that "
+              "stops the launch. Empty: the code expects no title update",
+              kLockedInGame);
 
   TitlePaths();
 };

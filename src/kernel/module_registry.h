@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -109,6 +110,21 @@ class ModuleRegistry final : public IModuleRegistry {
 
   /** Releases the recompiled libraries unloaded since setup. Runs last at teardown. */
   void DrainLibraries();
+
+  /** A registered DLL module and the section digest its recompiled library was built from. */
+  struct RecompiledDigest {
+    std::string pe_name;
+    std::string guest_path; /**< Normalized: no device, / separators, lower case. */
+    std::array<u8, 0x14> digest{};
+  };
+
+  /**
+   * Reads the section digest of the recompiled library of each registered DLL module that has a
+   * host library, loading each library for the read only. A library that does not load, has no
+   * ReXGetModuleImage or holds no digest is left out: LoadUserModule reports it when the game
+   * loads the module.
+   */
+  [[nodiscard]] std::vector<RecompiledDigest> ReadRecompiledDigests();
 
  private:
   struct RecompiledLibrary {
