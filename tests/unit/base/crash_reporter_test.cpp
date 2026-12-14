@@ -14,6 +14,7 @@
 #include <rex/platform.h>
 
 #include "crash_child_runner.h"
+#include "base/library_name.h"
 
 using rex::test::RunChild;
 
@@ -184,9 +185,12 @@ REX_TEST_CASE("A call into a library closed since is named from the noted mappin
   CHECK(result.status != 0);
   CHECK(result.WasReported());
   CHECK(result.Has("SIGSEGV"));
-  // The file name carries the configuration suffix (d, rd) of non-release builds.
-  CHECK(result.Has("librexmod-test-alloc"));
-  CHECK(result.Has(".so+0x"));
+  // The frame names the library by its file, with the configuration postfix (d, rd) of
+  // non-release builds, and the offset into it: one string, so both are on the same frame.
+  const std::string frame =
+      rex::detail::ModuleFileName("rexmod-test-alloc").filename().string() + "+0x";
+  INFO(frame);
+  CHECK(result.Has(frame));
   CHECK(result.Has("unmapped since"));
   CHECK(result.Has("thread: '"));
   CHECK(result.Has("end of crash report"));
