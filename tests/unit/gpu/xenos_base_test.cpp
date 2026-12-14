@@ -1034,18 +1034,21 @@ REX_TEST_CASE_METHOD(Fixture, "a new ring buffer restarts the read pointer write
   REQUIRE(WaitFor([&] { return Get(memory, first.writeback) == 120; }));
   const size_t first_stores = WritebackValues(title, first.writeback).size();
 
-  // The write pointer stays at 120, so the new ring runs as soon as it is set up. Write-back stays
-  // enabled at the same address.
+  // A new ring resets the old ring's write pointer, which is stale for it, so the title writes a
+  // new one, as D3D does. It differs from the old one (39 packets, not 40): the reset keeps a
+  // pointer the title wrote before the reset ran, and tells it from the stale one by its value.
+  // Write-back stays enabled at the same address.
   const WritebackRing second = AllocateWritebackRing(memory, 9);
   PutMemWrites(memory, second, 0, 40);
   driver.InitializeRingBuffer(second.base, 9);
+  driver.WriteRegister(kWritePointerRegister, 117);
   CHECK(
       WaitFor([&] { return WritebackValues(title, first.writeback).size() >= first_stores + 4; }));
   driver.DetachTitle();
   driver.Shutdown();
   const std::vector<rex::u32> values = WritebackValues(title, first.writeback);
   CHECK(std::vector<rex::u32>(values.begin() + static_cast<std::ptrdiff_t>(first_stores),
-                              values.end()) == std::vector<rex::u32>{33, 66, 99, 120});
+                              values.end()) == std::vector<rex::u32>{33, 66, 99, 117});
 }
 
 namespace {
