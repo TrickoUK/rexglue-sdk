@@ -335,6 +335,9 @@ bool TitleApp::RunInstall() {
         shown = ui->AddDialog(dialog);
       }
       launch::PadKeyReader reader;
+      // Nor is a key pressed while the work was still going on.
+      dialog.TakeAccept();
+      dialog.TakeBack();
       bool primed = false;
       bool retry = false;
       bool quit = false;
