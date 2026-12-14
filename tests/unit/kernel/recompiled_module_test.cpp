@@ -37,6 +37,7 @@
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/heap.h>
+#include <rex/platform/dynlib.h>
 
 #include "base/xex_builder.h"
 #include "kernel/kernel_fixture.h"
@@ -180,15 +181,61 @@ REX_TEST_CASE("modules: a recompiled module loads again after it was unloaded",
   });
 }
 
+namespace {
+
+void SetLoadCount(const char* value) {
+#ifdef _WIN32
+  _putenv_s("REX_TEST_RECOMPILED_LOADS", value);
+#else
+  if (value[0] == '\0') {
+    unsetenv("REX_TEST_RECOMPILED_LOADS");
+  } else {
+    setenv("REX_TEST_RECOMPILED_LOADS", value, 1);
+  }
+#endif
+}
+
+std::string LoadCount() {
+  const char* loads = std::getenv("REX_TEST_RECOMPILED_LOADS");
+  return loads ? loads : "";
+}
+
+/**
+ * Whether a load of library a runs its static constructors, which count the loads: false when it
+ * is mapped already (an earlier test kept it, or the system pins it), or stays mapped after it is
+ * closed, so that the count cannot tell a second load from a reuse.
+ */
+bool LoadsAreCounted(std::string& why) {
+  SetLoadCount("0");
+  for (int round = 1; round <= 2; ++round) {
+    rex::platform::DynamicLibrary probe;
+    if (!probe.LoadNamed(REX_TEST_RECOMPILED_A_NAME, rex::platform::SymbolResolution::kImmediate)) {
+      why = "library a does not load: " + probe.GetLastError();
+      return false;
+    }
+    probe.Close();
+    if (LoadCount() != std::to_string(round)) {
+      why = round == 1 ? "library a was mapped before the test"
+                       : "library a stays mapped after it is closed on this system";
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 REX_TEST_CASE("modules: the digest check's library is the one the game's load uses",
               "[kernel][module]") {
   // The library's static constructors count its loads. The digest check loads it before any
-  // guest code; the game's load must take that copy, not close it and load it again.
-#ifdef _WIN32
-  _putenv_s("REX_TEST_RECOMPILED_LOADS", "0");
-#else
-  setenv("REX_TEST_RECOMPILED_LOADS", "0", 1);
-#endif
+  // guest code; the game's load must take that copy, not close it and load it again. The count
+  // only tells that apart when a load maps the library afresh: checked first, else SKIP.
+  std::string why;
+  if (!LoadsAreCounted(why)) {
+    SetLoadCount("");
+    SKIP(why);
+  }
+  SetLoadCount("0");
   KernelFixture fixture(PopulateImages);
   fixture.RunOnGuestThread([](Caller& c) {
     auto& runtime = c.GetRuntime();
@@ -206,11 +253,7 @@ REX_TEST_CASE("modules: the digest check's library is the one the game's load us
   REQUIRE(loads != nullptr);
   // Libraries a and b each load once: the read loads both, the game loads a from that copy.
   CHECK(std::string(loads) == "2");
-#ifdef _WIN32
-  _putenv_s("REX_TEST_RECOMPILED_LOADS", "");
-#else
-  unsetenv("REX_TEST_RECOMPILED_LOADS");
-#endif
+  SetLoadCount("");
 }
 
 REX_TEST_CASE("A guest DLL built from another executable is refused", "[kernel]") {
