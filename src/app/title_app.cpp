@@ -97,6 +97,7 @@ TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
     : App(app_name), state_(std::make_unique<State>(image)) {
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
   RegisterLaunchMenuDefaults();
+  RegisterInstallSettings();
 }
 
 TitleApp::~TitleApp() {
@@ -136,7 +137,8 @@ Result<void> TitleApp::LaunchTitle() {
   };
   if (!state_->menu_done) {
     state_->menu_done = true;
-    if (!RunLaunchMenu() || IsShutdownRequested()) {
+    // Install first: the menu shows what is installed.
+    if (!RunInstall() || !RunLaunchMenu() || IsShutdownRequested()) {
       return Ok();
     }
   }
@@ -209,6 +211,10 @@ void TitleApp::RestartTitle() {
 
 Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
   return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
+}
+
+std::optional<rex::install::Spec> TitleApp::GetInstallSpec() const {
+  return std::nullopt;
 }
 
 void TitleApp::OnLaunchSettings() {}

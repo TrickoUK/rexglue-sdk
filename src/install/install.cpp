@@ -222,13 +222,18 @@ struct Meter {
   u64 total = 0;
   u64 done = 0;
   std::string what{};
-  void Add(u64 bytes) {
+  bool stopped = false;
+  /** Returns false once the caller asked to stop. */
+  bool Add(u64 bytes) {
     done += bytes;
-    if (progress) {
-      progress(std::min(done, total), total, what);
+    if (progress && !stopped) {
+      stopped = !progress(std::min(done, total), total, what);
     }
+    return !stopped;
   }
 };
+
+constexpr std::string_view kStopped = "The install was stopped.";
 
 Result<void> WriteZipFile(const stdfs::path& zip, const ZipEntry& entry, const stdfs::path& out,
                           Meter& meter) {
@@ -240,10 +245,12 @@ Result<void> WriteZipFile(const stdfs::path& zip, const ZipEntry& entry, const s
     stream.write(reinterpret_cast<const char*>(piece.data()),
                  static_cast<std::streamsize>(piece.size()));
     written = static_cast<bool>(stream);
-    meter.Add(piece.size());
-    return written;
+    return meter.Add(piece.size()) && written;
   }));
   stream.close();
+  if (meter.stopped) {
+    return Fail(std::string(kStopped));
+  }
   if (!written || !stream) {
     return Fail(std::format("cannot write '{}'", out.string()));
   }
@@ -387,7 +394,9 @@ Result<void> Unpack(const fs::IContainerImage& image, const stdfs::path& to, Met
       }
       stream.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(read));
       offset += read;
-      meter.Add(read);
+      if (!meter.Add(read)) {
+        return Fail(std::string(kStopped));
+      }
     }
     stream.close();
     if (!stream) {
@@ -429,7 +438,9 @@ Result<void> CopyFile(const stdfs::path& from, const stdfs::path& to, Meter& met
   while (in && out) {
     in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
     out.write(chunk.data(), in.gcount());
-    meter.Add(static_cast<u64>(in.gcount()));
+    if (!meter.Add(static_cast<u64>(in.gcount()))) {
+      return Fail(std::string(kStopped));
+    }
   }
   out.close();
   if (!in.eof() || !out) {
@@ -638,6 +649,9 @@ Result<InstallReport> Install(const Spec& spec, const Selection& selection,
     }
   }
   for (const Package& addon : addons) {
+    if (meter.stopped) {
+      return Fail(std::string(kStopped));
+    }
     auto added = InstallAddon(addon, work, dest, meter);
     if (added) {
       report.installed_addons.push_back(addon.name);

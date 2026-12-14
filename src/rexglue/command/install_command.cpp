@@ -97,6 +97,7 @@ rex::Result<void> Run(const InstallOptions& args, rex::codegen::ToolApp& tools) 
                   std::printf("%3d%% %.*s\n", percent, static_cast<int>(what.size()), what.data());
                   std::fflush(stdout);
                 }
+                return true;
               }));
   std::printf("game installed: %s\n", report.installed_game ? "yes" : "no (already there)");
   for (const auto& name : report.installed_addons) {

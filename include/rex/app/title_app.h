@@ -11,9 +11,11 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string_view>
 
 #include <rex/app/app.h>
+#include <rex/install/install.h>
 #include <rex/cli.h>
 #include <rex/filesystem/file_system_provider.h>
 #include <rex/ppc/image.h>
@@ -79,6 +81,13 @@ class REX_APP_API TitleApp : public App {
   CreateGameSource();
 
   /**
+   * The packages this title installs from on first run. With install.dir set, the first launch
+   * unpacks them before the launch menu and points title.game_root, title.update_root and
+   * title.content_install_dir into that folder. The default, none, never installs.
+   */
+  [[nodiscard]] virtual std::optional<rex::install::Spec> GetInstallSpec() const;
+
+  /**
    * Runs at every launch after the launch menu closed (or was skipped) and before
    * CreateGameSource: the place to derive settings from the ones the menu changes, such as a
    * frame-rate switch that sets the renderer's pacing. Write derived values at the title layer, so
@@ -139,6 +148,16 @@ class REX_APP_API TitleApp : public App {
    * the next start.
    */
   bool RunLaunchMenu();
+
+  /**
+   * Installs or updates the title's files when install.dir is set, showing progress and errors.
+   *
+   * @return False when the launch must not go on.
+   */
+  bool RunInstall();
+
+  /** Registers the install.* settings, so the command line can give them. */
+  void RegisterInstallSettings();
 
   /** Registers the SDK's own rows and lines of the launch menu. */
   void RegisterLaunchMenuDefaults();

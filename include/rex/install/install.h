@@ -76,8 +76,11 @@ struct Selection {
 
 [[nodiscard]] Selection Select(const Spec& spec, const ScanResult& scan);
 
-/** Bytes unpacked so far, the expected total and the package being unpacked. */
-using Progress = std::function<void(u64 done, u64 total, std::string_view what)>;
+/**
+ * Bytes unpacked so far, the expected total and the package being unpacked. Returning false stops
+ * the install; it starts again the next time.
+ */
+using Progress = std::function<bool(u64 done, u64 total, std::string_view what)>;
 
 struct InstallReport {
   bool installed_game = false;
