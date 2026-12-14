@@ -1707,30 +1707,33 @@ REX_TEST_CASE_METHOD(StepFixture,
   ++rex::test::g_pad_revision;
   // A held button when the screen opens is not an answer; a later press is.
   rex::test::g_pad_buttons = rex::hid::kPadA;
-  std::atomic<bool> stop_needed{false};
-  std::thread presser([&stop_needed] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  const rex::u64 frames = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  ScreenDriver driver([&] {
+    // The screen has seen A held for some frames, then let go: still no answer.
+    if (!ScreenSampled(frames, 10)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
     rex::test::g_pad_buttons = 0;
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    if (!ScreenSampled(rex::app::GameFilesScreenSamples(), 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    // B, held until the screen answers.
     rex::test::g_pad_buttons = rex::hid::kPadB;
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const bool answered = ShutdownSeen();
     rex::test::g_pad_buttons = 0;
-    // A screen that missed the press would wait forever.
-    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (!rex::app::IsShutdownRequested()) {
-      stop_needed = true;
-      rex::app::RequestShutdown(0);
-    }
+    return answered;
   });
   std::chrono::milliseconds took{};
   const auto lines = CaptureLaunch(app, &took);
-  presser.join();
+  driver.Join();
+  rex::test::g_pad_buttons = 0;
   rex::test::g_pads.clear();
   ++rex::test::g_pad_revision;
-  CHECK_FALSE(stop_needed);
-  CHECK(took >= std::chrono::milliseconds(550));
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
   CHECK(AnyLine(lines, "game files check: Wrong title update"));
   CHECK(AnyLine(lines, "the screen is shown"));
   CHECK(AnyLine(lines, rex::ppc::FormatSectionDigest(MadeUpDigest(0x81))));
@@ -1746,32 +1749,52 @@ REX_TEST_CASE_METHOD(StepFixture,
   rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
   rex::test::g_pads = {rex::test::MakePad(1, 0)};
   ++rex::test::g_pad_revision;
-  // Held for over a second, past the menus' key repeat (0.4 s), then let go: only the later
-  // press of B is an answer.
+  // Held for over a second of the screen's frames, past the menus' key repeat (0.4 s), then let
+  // go: only the later press of B is an answer.
   rex::test::g_pad_buttons = rex::hid::kPadDPadDown;
-  std::atomic<bool> stop_needed{false};
-  std::thread presser([&stop_needed] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+  const rex::u64 base = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  std::chrono::milliseconds held{};
+  ScreenDriver driver([&] {
+    if (!ScreenSampled(base, 1)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    // Measured from the screen's first frame: at least 1.2 s and 10 frames of it.
+    const auto shown = std::chrono::steady_clock::now();
+    const rex::u64 first = rex::app::GameFilesScreenSamples();
+    while (std::chrono::steady_clock::now() - shown < std::chrono::milliseconds(1200)) {
+      if (rex::app::IsShutdownRequested()) {
+        quit_early = true;
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!ScreenSampled(first, 10)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
+    held = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                 shown);
     rex::test::g_pad_buttons = 0;
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    if (!ScreenSampled(rex::app::GameFilesScreenSamples(), 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
     rex::test::g_pad_buttons = rex::hid::kPadB;
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const bool answered = ShutdownSeen();
     rex::test::g_pad_buttons = 0;
-    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (!rex::app::IsShutdownRequested()) {
-      stop_needed = true;
-      rex::app::RequestShutdown(0);
-    }
+    return answered;
   });
   std::chrono::milliseconds took{};
   const auto lines = CaptureLaunch(app, &took);
-  presser.join();
+  driver.Join();
+  rex::test::g_pad_buttons = 0;
   rex::test::g_pads.clear();
   ++rex::test::g_pad_revision;
-  CHECK_FALSE(stop_needed);
-  CHECK(took >= std::chrono::milliseconds(1450));
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
+  CHECK(held >= std::chrono::milliseconds(1200));
   CHECK(AnyLine(lines, "the screen is shown"));
   CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }
@@ -1782,14 +1805,23 @@ REX_TEST_CASE_METHOD(StepFixture,
   MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry, MadeUpDigest(0x61)));
   REQUIRE(app.Start({"--launch.menu=true", "--launch.skip=true"}));
   rex::test::WriteTitle(app.Folder() / "game", MadeUpDigest(0x01));
-  std::thread closer([] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  const rex::u64 base = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  ScreenDriver driver([&] {
+    // The window closes while the screen waits.
+    if (!ScreenSampled(base, 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
     rex::app::RequestShutdown(0);
+    return true;
   });
   std::chrono::milliseconds took{};
   const auto lines = CaptureLaunch(app, &took);
-  closer.join();
-  CHECK(took >= std::chrono::milliseconds(250));
+  driver.Join();
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
+  CHECK(AnyLine(lines, "the screen is shown"));
   CHECK(AnyLine(lines, "game files check: Game files do not match"));
   CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kGameFilesMismatch));
 }
@@ -1809,23 +1841,23 @@ REX_TEST_CASE_METHOD(StepFixture,
   ++rex::test::g_pad_revision;
   rex::log::LogCaptureSink sink;
   auto guard = REX_LOGGER().AddSink(sink);
-  std::atomic<bool> stop_needed{false};
-  std::thread presser([&stop_needed] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  const rex::u64 base = rex::app::GameFilesScreenSamples();
+  std::atomic<bool> quit_early{false};
+  ScreenDriver driver([&] {
+    // Pressed once the restart's screen reads the pad, held until it answers.
+    if (!ScreenSampled(base, 3)) {
+      quit_early = rex::app::IsShutdownRequested();
+      return quit_early.load();
+    }
     rex::test::g_pad_buttons = rex::hid::kPadB;
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const bool answered = ShutdownSeen();
     rex::test::g_pad_buttons = 0;
-    for (int i = 0; i < 100 && !rex::app::IsShutdownRequested(); ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (!rex::app::IsShutdownRequested()) {
-      stop_needed = true;
-      rex::app::RequestShutdown(0);
-    }
+    return answered;
   });
   REQUIRE(rex::app::RequestTitleRestart());
   app.Run();
-  presser.join();
+  driver.Join();
+  rex::test::g_pad_buttons = 0;
   guard.Reset();
   rex::test::g_pads.clear();
   ++rex::test::g_pad_revision;
@@ -1835,7 +1867,8 @@ REX_TEST_CASE_METHOD(StepFixture,
   for (const auto& line : captured) {
     lines.push_back(line.text);
   }
-  CHECK_FALSE(stop_needed);
+  CHECK_FALSE(quit_early);
+  CHECK_FALSE(driver.timed_out);
   CHECK(std::ranges::count_if(lines, [](const std::string& line) {
           return line.find("game files check: Game files do not match") != std::string::npos;
         }) == 1);
