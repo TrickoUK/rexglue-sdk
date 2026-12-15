@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -158,6 +159,83 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
   return -1;
 }
 
+// The Xbox bit for an SDL gamepad button, 0 for one without.
+u16 ButtonBit(int sdl_button) {
+  static constexpr std::array<u16, 21> kButtonLookup = {
+      kPadA,
+      kPadB,
+      kPadX,
+      kPadY,
+      kPadBack,
+      kPadGuide,
+      kPadStart,
+      kPadLeftThumb,
+      kPadRightThumb,
+      kPadLeftShoulder,
+      kPadRightShoulder,
+      kPadDPadUp,
+      kPadDPadDown,
+      kPadDPadLeft,
+      kPadDPadRight,
+      kPadGuide,
+      kPadY,
+      kPadB,
+      kPadX,
+      kPadA,
+      kPadGuide,
+  };
+  static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
+  static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
+  if (sdl_button < 0 || static_cast<size_t>(sdl_button) >= kButtonLookup.size()) {
+    return 0;
+  }
+  return kButtonLookup[static_cast<size_t>(sdl_button)];
+}
+
+// Stores one axis value in the pad state the way the axis events do.
+void ApplyAxis(PadState& pad, int axis, i16 value) {
+  switch (axis) {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+      pad.thumb_lx = value;
+      break;
+    case SDL_GAMEPAD_AXIS_LEFTY:
+      pad.thumb_ly = static_cast<i16>(~value);
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+      pad.thumb_rx = value;
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+      pad.thumb_ry = static_cast<i16>(~value);
+      break;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+      pad.left_trigger = static_cast<u8>(value >> 7);
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+      pad.right_trigger = static_cast<u8>(value >> 7);
+      break;
+    default:
+      break;
+  }
+}
+
+// SDL sends button and axis events only for changes, so a button already down when the pad is
+// opened (held through boot) never produces one. Reads the device's present state into the pad
+// state so it counts as held. REXHID_SDL_SEED_HELD=0 turns this off.
+void SeedPadState(SDL_Gamepad* gamepad, PadState& pad) {
+  const char* off = std::getenv("REXHID_SDL_SEED_HELD");
+  if (off && off[0] == '0') {
+    return;
+  }
+  for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+    if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(button))) {
+      pad.buttons = static_cast<u16>(pad.buttons | ButtonBit(button));
+    }
+  }
+  for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
+    ApplyAxis(pad, axis, SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis)));
+  }
+}
+
 }  // namespace
 
 struct SDL3InputDriver::State {
@@ -284,9 +362,10 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
   controller.xinput_slot = GetXInputSlot(gamepad);
-  REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
+  SeedPadState(gamepad, controller.state);
+  REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}, held buttons 0x{:04X}",
                SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
-               SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
+               SDL_GetGamepadProduct(gamepad), controller.xinput_slot, controller.state.buttons);
   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
     i32 free_index = 0;
     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
@@ -314,63 +393,15 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   if (!controller) {
     return;
   }
-  PadState& pad = controller->state;
-  switch (event.gaxis.axis) {
-    case SDL_GAMEPAD_AXIS_LEFTX:
-      pad.thumb_lx = event.gaxis.value;
-      break;
-    case SDL_GAMEPAD_AXIS_LEFTY:
-      pad.thumb_ly = static_cast<i16>(~event.gaxis.value);
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHTX:
-      pad.thumb_rx = event.gaxis.value;
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHTY:
-      pad.thumb_ry = static_cast<i16>(~event.gaxis.value);
-      break;
-    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
-      pad.left_trigger = static_cast<u8>(event.gaxis.value >> 7);
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
-      pad.right_trigger = static_cast<u8>(event.gaxis.value >> 7);
-      break;
-    default:
-      break;
-  }
+  ApplyAxis(controller->state, event.gaxis.axis, event.gaxis.value);
 }
 
 void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
-  static constexpr std::array<u16, 21> kButtonLookup = {
-      kPadA,
-      kPadB,
-      kPadX,
-      kPadY,
-      kPadBack,
-      kPadGuide,
-      kPadStart,
-      kPadLeftThumb,
-      kPadRightThumb,
-      kPadLeftShoulder,
-      kPadRightShoulder,
-      kPadDPadUp,
-      kPadDPadDown,
-      kPadDPadLeft,
-      kPadDPadRight,
-      kPadGuide,
-      kPadY,
-      kPadB,
-      kPadX,
-      kPadA,
-      kPadGuide,
-  };
-  static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
-  static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
-
   Controller* controller = FindByInstance(event.gbutton.which);
-  if (!controller || event.gbutton.button >= kButtonLookup.size()) {
+  if (!controller) {
     return;
   }
-  const u16 bit = kButtonLookup[event.gbutton.button];
+  const u16 bit = ButtonBit(event.gbutton.button);
   if (event.gbutton.down) {
     controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
     controller->presses = static_cast<u16>(controller->presses | bit);

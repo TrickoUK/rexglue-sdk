@@ -25,6 +25,8 @@
 #include <rex/settings_registry.h>
 #include <rex/utility.h>
 
+#include "scoped_env.h"
+
 #include "base/driver_context.h"
 #include "base/module_group.h"
 #include "base/module_registration.h"
@@ -225,4 +227,70 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   SDL_DetachVirtualJoystick(instance);
   driver->Shutdown();
   context.RunPosted();
+}
+
+namespace {
+
+// Attaches a virtual pad with A and the left stick (right) already held, before the driver opens
+// it, and returns the state the driver reads first. This is a pad held through boot.
+rex::hid::PadState FirstReadOfPadHeldBeforeOpen() {
+  rex::ModuleGroup group;
+  REQUIRE(group.Load("rexhid-sdl3").has_value());
+  REQUIRE(group.Connect().has_value());
+  std::unique_ptr<rex::hid::IInputDriver> driver;
+  for (const rex::DriverRegistration* registration :
+       rex::test::GetRegistrations(group, rex::DriverType::kInput)) {
+    if (registration->name == "sdl3") {
+      std::unique_ptr<rex::IDriver> created = registration->create();
+      driver.reset(static_cast<rex::hid::IInputDriver*>(created.release()));
+    }
+  }
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask = 0x7FFF;
+  desc.axis_mask = 0x3F;
+  desc.name = kVirtualPadName;
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
+  const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
+  REQUIRE(instance != 0);
+  SDL_Joystick* joystick = SDL_OpenJoystick(instance);
+  REQUIRE(joystick != nullptr);
+  // Held before the driver has opened the pad: no event will follow for either.
+  REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+  REQUIRE(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 20000));
+
+  const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
+  auto state = driver->GetDeviceState(id);
+  REQUIRE(state.has_value());
+  const rex::hid::PadState result = *state;
+
+  SDL_CloseJoystick(joystick);
+  SDL_DetachVirtualJoystick(instance);
+  driver->Shutdown();
+  context.RunPosted();
+  return result;
+}
+
+}  // namespace
+
+REX_TEST_CASE("sdl3 a button held before the pad is opened reads as held", "[hid][sdl3]") {
+  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen();
+  CHECK((state.buttons & rex::hid::kPadA) != 0);
+  CHECK(state.thumb_lx > 15000);
+}
+
+REX_TEST_CASE("sdl3 REXHID_SDL_SEED_HELD=0 leaves a pad held before open unseeded",
+              "[hid][sdl3]") {
+  rex::test::ScopedEnv off("REXHID_SDL_SEED_HELD", "0");
+  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen();
+  CHECK((state.buttons & rex::hid::kPadA) == 0);
+  CHECK(state.thumb_lx == 0);
 }
