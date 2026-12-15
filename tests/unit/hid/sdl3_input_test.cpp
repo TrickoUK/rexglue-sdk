@@ -349,6 +349,9 @@ bool VirtualPadListedWithOnlyDevice(const char* only_device) {
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "hid.sdl.only_device", only_device)
               .has_value());
+  // Cleared however this returns, so a failing REQUIRE below cannot leave the filter set for later tests.
+  rex::ScopeGuard clear_setting(
+      [] { (void)REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.only_device", ""); });
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexhid-sdl3").has_value());
   REQUIRE(group.Connect().has_value());
@@ -383,7 +386,6 @@ bool VirtualPadListedWithOnlyDevice(const char* only_device) {
   SDL_DetachVirtualJoystick(instance);
   driver->Shutdown();
   context.RunPosted();
-  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.only_device", "").has_value());
   return listed;
 }
 

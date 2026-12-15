@@ -35,8 +35,9 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
   REX_SETTING(std::string, only_device, "",
-              "Open only the gamepad at this device path (e.g. /dev/input/event16; links are "
-              "resolved); empty opens every gamepad. REXHID_SDL_ONLY_DEVICE=0 ignores it",
+              "Open only the gamepad at this evdev path (/dev/input/eventN; links such as "
+              "/dev/input/by-id/... are resolved); empty opens every gamepad. "
+              "REXHID_SDL_ONLY_DEVICE=0 ignores it",
               kInitOnly);
 
   SDL3InputDriver();
