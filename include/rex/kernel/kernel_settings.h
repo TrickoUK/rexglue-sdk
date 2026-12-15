@@ -39,6 +39,21 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
   REX_SETTING(bool, wait_stats, false,
               "Log every 5 s the guest waits with the most blocked time, by thread and caller "
               "(diagnostic)");
+  REX_SETTING(bool, title_device_volumes, true,
+              "IoCreateDevice with a device name mounts a writable volume at that name, so a "
+              "title's own file system driver (older XAPI utility drive) has its device served; "
+              "false = the device object only, as before");
+  REX_SETTING(bool, io_device_full_size, true,
+              "IoCreateDevice fills the device object as the console does (type, size, driver "
+              "object, device type, stack size 1; a title's own driver sends requests through "
+              "them) and gives the extension size asked; false = the old 0x24 byte object with "
+              "only the extension pointer and a 0x1000 byte extension");
+  REX_SETTING(bool, xex_load_image_headers, true,
+              "XexLoadImageHeaders reads an image's XEX2 headers into the caller's buffer (as "
+              "Xenia); false = X_STATUS_NOT_IMPLEMENTED, as before");
+  REX_SETTING(u32, long_wait_report_ms, 0,
+              "Log a guest wait once it has blocked this long (ms) with its timeout not reached: the "
+              "thread, its guest call chain and the objects waited on; 0 = off (diagnostic)");
 
   KernelSettings();
 };

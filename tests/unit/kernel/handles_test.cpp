@@ -13,6 +13,9 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <thread>
+#include <rex/kernel/kernel_settings.h>
+#include <rex/kernel/object/event_object.h>
 #include <memory>
 #include <rex/kernel/types/io.h>
 #include <rex/kernel/types/status.h>
@@ -628,4 +631,26 @@ REX_TEST_CASE("CloseOwned logs a handle that does not close", "[kernel][close_ow
   CHECK(std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
     return message.text.starts_with("Handle F8FFFFF0 did not close, ");
   }));
+}
+
+REX_TEST_CASE("handles: a wait past kernel.long_wait_report_ms is reported and still completes",
+              "[kernel][handles]") {
+  KernelFixture fixture;
+  REQUIRE(fixture.GetRuntime().GetKernelSettings().long_wait_report_ms.Set(50u));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    auto& table = c.GetRuntime().GetObjectTable();
+    auto setter = std::async(std::launch::async, [&table, handle] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      if (auto event = table.Get<rex::kernel::EventObject>(handle)) {
+        event->Set();
+      }
+    });
+    // No timeout: the report after 50 ms must not end the wait.
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, 0}) == 0);
+    setter.get();
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
 }

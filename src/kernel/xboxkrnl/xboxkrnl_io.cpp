@@ -852,31 +852,122 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
   return X_STATUS_SUCCESS;
 }
 
+/** Bytes of a device object: the console's DEVICE_OBJECT ends before 0x50 (fields to 0x24 and
+ * the device queue, lock event and start key). */
+constexpr u32 kDeviceObjectSize = 0x50;
+/** The device object size before kernel.io_device_full_size, short of the console layout. */
+constexpr u32 kOldDeviceObjectSize = 0x24;
+/** Smallest device extension, the buffer the XMountUtilityDrive XAM task writes through +0x18. */
+constexpr u32 kMinDeviceExtension = 0x1000;
+/** Largest device extension taken from the caller; a larger size is read as garbage. */
+constexpr u32 kMaxDeviceExtension = 0x100000;
+
 /**
- * Allocates a device structure for the XMountUtilityDrive XAM task, with a 0x1000 byte buffer
- * pointed to at offset 0x18.
+ * Creates a device object, with a device extension of the requested size (at least 0x1000 bytes)
+ * at offset 0x18. The runtime does not dispatch I/O requests to a title's driver, so a named device
+ * gets a writable memory volume of its own at its name (kernel.title_device_volumes): opens below
+ * the name, or a link to it, reach that volume. Older XAPI builds link their own STFS driver for
+ * the utility drive: they create \Device\cache<n> here and link cache: to it.
  *
- * @param device_struct Unused.
- * @param r4 Unused.
- * @param r5 Unused.
- * @param r6 Unused.
- * @param r7 Unused.
- * @param out_struct Receives the guest address of the device structure.
- * @return X_STATUS_SUCCESS.
+ * @param driver_object The guest driver object, stored in the device.
+ * @param extension_size Bytes of the device extension.
+ * @param device_name The device name, an ANSI string, or 0 for an unnamed device.
+ * @param device_type The device type, stored in the device.
+ * @param characteristics Unused.
+ * @param out_device Receives the guest address of the device object.
+ * @return X_STATUS_SUCCESS, X_STATUS_OBJECT_NAME_COLLISION when another live device has the
+ *         name, or X_STATUS_NO_MEMORY. A name that is already a mount (made by the title layer
+ *         or the config) keeps that mount, which IoDeleteDevice then leaves alone.
  */
-u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
-                         [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
-                         MappedU32 out_struct) {
-  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x24);
+u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
+                         GuestPtrT<X_ANSI_STRING> device_name, u32 device_type,
+                         [[maybe_unused]] u32 characteristics, MappedU32 out_device) {
+  auto& state = kernel::GetCurrentState();
+  auto* memory = state.GetAddressSpace();
+  const bool full_size = state.GetKernelSettings().io_device_full_size.Get();
+  const u32 object_bytes = full_size ? kDeviceObjectSize : kOldDeviceObjectSize;
+  const u32 extension_bytes = full_size && extension_size <= kMaxDeviceExtension
+                                  ? std::max(extension_size, kMinDeviceExtension)
+                                  : kMinDeviceExtension;
 
-  auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
-  memset(out, 0, 0x24);
+  std::string name;
+  if (device_name.GetGuestAddress() && state.GetKernelSettings().title_device_volumes.Get()) {
+    name = rex::string::utf8_canonicalize_guest_path(kernel::TranslateAnsiPath(memory, device_name));
+  }
+  bool own_volume = false;
+  if (!name.empty() && state.GetSTFSDevices().HasTitleDevicePath(name)) {
+    return X_STATUS_OBJECT_NAME_COLLISION;
+  }
+  if (!name.empty()) {
+    auto mounted = state.GetFileSystem()->Mount({name,
+                                                 filesystem::ProviderType::kMemory,
+                                                 {},
+                                                 filesystem::MountFlags::kWritable,
+                                                 {},
+                                                 {},
+                                                 {},
+                                                 {}});
+    if (mounted) {
+      own_volume = true;
+    } else if (filesystem::CodeOf(mounted.error()) == filesystem::FileSystemError::kMountExists) {
+      // A mount the title layer or the config made for the name serves the device as it is.
+      REXKRNL_DEBUG("IoCreateDevice: '{}' is already a mount, the device uses it", name);
+    } else {
+      REXKRNL_WARN("IoCreateDevice: no volume mounted at '{}': {}", name, mounted.error().message);
+      return ToXStatus(mounted.error());
+    }
+  }
 
-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
-  memory::store<be_u32>(out + 0x18, out_guest2);
-
-  *out_struct = out_guest;
+  const u32 device = memory->SystemHeapAlloc(object_bytes);
+  const u32 extension = device ? memory->SystemHeapAlloc(extension_bytes) : 0;
+  if (!device || !extension) {
+    if (device) {
+      memory->SystemHeapFree(device);
+    }
+    if (own_volume) {
+      (void)state.GetFileSystem()->Unmount(name);
+    }
+    return X_STATUS_NO_MEMORY;
+  }
+  auto* bytes = memory->TranslateVirtual<u8*>(device);
+  std::memset(bytes, 0, object_bytes);
+  std::memset(memory->TranslateVirtual<u8*>(extension), 0, extension_bytes);
+  memory::store<be_u32>(bytes + 0x18, extension);
+  if (full_size) {
+    // A title's own driver code reads these: it sends requests to the device through
+    // DriverObject's dispatch table, with StackSize stack locations (GRID's XAPI 6534 cache
+    // driver waits forever without both).
+    constexpr u16 kIoTypeDevice = 3;
+    memory::store<be_u16>(bytes + 0x00, kIoTypeDevice);
+    memory::store<be_u16>(bytes + 0x02, static_cast<u16>(object_bytes));
+    memory::store<be_u32>(bytes + 0x08, driver_object);
+    bytes[0x1C] = static_cast<u8>(device_type);
+    bytes[0x1E] = 1;  // StackSize
+  }
+  REXKRNL_DEBUG("IoCreateDevice: '{}' type {:#x}, device {:08X} ({:#x} bytes), extension {:08X} "
+                "({:#x} bytes, {:#x} asked){}",
+                name, device_type, device, object_bytes, extension, extension_bytes,
+                extension_size, own_volume ? ", served by a memory volume" : "");
+  if (own_volume) {
+    state.GetSTFSDevices().AddTitleDevice(device, name);
+  }
+  *out_device = device;
   return X_STATUS_SUCCESS;
+}
+
+/**
+ * Deletes a device that IoCreateDevice created, with the volume mounted at its name.
+ *
+ * @param device_object The guest address of the device object.
+ */
+void IoDeleteDevice_entry(u32 device_object) {
+  auto& state = kernel::GetCurrentState();
+  if (auto name = state.GetSTFSDevices().TakeTitleDevice(device_object)) {
+    if (auto unmounted = state.GetFileSystem()->Unmount(*name); !unmounted) {
+      REXKRNL_DEBUG("IoDeleteDevice: '{}' was not unmounted, {}", *name,
+                    unmounted.error().message);
+    }
+  }
 }
 
 /** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
@@ -1144,6 +1235,7 @@ REX_EXPORT(__imp__FscGetCacheElementCount, rex::kernel::xboxkrnl::FscGetCacheEle
 REX_EXPORT(__imp__FscSetCacheElementCount, rex::kernel::xboxkrnl::FscSetCacheElementCount_entry)
 REX_EXPORT(__imp__NtDeviceIoControlFile, rex::kernel::xboxkrnl::NtDeviceIoControlFile_entry)
 REX_EXPORT(__imp__IoCreateDevice, rex::kernel::xboxkrnl::IoCreateDevice_entry)
+REX_EXPORT(__imp__IoDeleteDevice, rex::kernel::xboxkrnl::IoDeleteDevice_entry)
 REX_EXPORT(__imp__IoDismountVolumeByFileHandle,
            rex::kernel::xboxkrnl::IoDismountVolumeByFileHandle_entry)
 REX_EXPORT(__imp__IoDismountVolumeByName, rex::kernel::xboxkrnl::IoDismountVolumeByName_entry)
@@ -1161,7 +1253,6 @@ REX_EXPORT_STUB(__imp__IoCallDriver);
 REX_EXPORT_STUB(__imp__IoCheckShareAccess);
 REX_EXPORT_STUB(__imp__IoCompleteRequest);
 REX_EXPORT_STUB(__imp__IoCreateFile);
-REX_EXPORT_STUB(__imp__IoDeleteDevice);
 REX_EXPORT_STUB(__imp__IoDismountVolume);
 REX_EXPORT_STUB(__imp__IoFreeIrp);
 REX_EXPORT_STUB(__imp__IoInitializeIrp);

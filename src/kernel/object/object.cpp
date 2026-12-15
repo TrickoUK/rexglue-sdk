@@ -15,6 +15,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <format>
+#include <span>
+#include <string>
 #include <mutex>
 #include <type_traits>
 #include <variant>
@@ -86,9 +89,66 @@ WaitTarget TargetOf(TitleRuntime& runtime, const ObjectPin& object) {
   return target;
 }
 
+rex::platform::WaitResult CodeOf(rex::platform::WaitResult result) {
+  return result;
+}
+rex::platform::WaitResult CodeOf(const std::pair<rex::platform::WaitResult, size_t>& result) {
+  return result.first;
+}
+
+/** kernel.long_wait_report_ms, read once per wait; 0 when no runtime is bound. */
+u32 LongWaitReportMs() {
+  ThreadState* state = ThreadState::Get();
+  TitleRuntime* runtime = state ? state->GetRuntime() : nullptr;
+  return runtime ? runtime->GetKernelSettings().long_wait_report_ms.Get() : 0;
+}
+
+/** Describes the objects of a wait for the long-wait report. */
+std::string DescribeObjects(std::span<const ObjectPin> objects) {
+  std::string text;
+  for (const ObjectPin& object : objects) {
+    const KernelObject& body = object.GetKernelObject();
+    text += std::format(" [handle {:08X} type {} guest {:08X}{}{}]", object.GetHandle(),
+                        static_cast<u32>(object.GetType()), body.guest_ptr,
+                        body.name.empty() ? "" : " name ", body.name);
+  }
+  return text;
+}
+
+/**
+ * Logs a guest wait that has blocked for kernel.long_wait_report_ms with time left: the thread,
+ * the guest return addresses from its stack back chain and the objects (diagnostic).
+ */
+void ReportLongWait(u32 waited_ms, i64 timeout_ms, const std::string& objects) {
+  ThreadState* state = ThreadState::Get();
+  std::string chain;
+  u32 thread_id = 0;
+  if (state && state->GetContext() && state->GetAddressSpace()) {
+    thread_id = state->GetThreadID();
+    const ::PPCContext& ctx = *state->GetContext();
+    chain = std::format("{:08X}", static_cast<u32>(ctx.lr));
+    auto* memory = state->GetAddressSpace();
+    u32 sp = ctx.r1.u32;
+    for (int depth = 0; depth < 16 && sp >= 0x1000 && sp < 0xF0000000; ++depth) {
+      const u32 back = *memory->TranslateVirtual<const be_u32*>(sp);
+      if (back <= sp || back - sp > 0x100000) {
+        break;
+      }
+      chain += std::format(" {:08X}", static_cast<u32>(*memory->TranslateVirtual<const be_u32*>(back - 8)));
+      sp = back;
+    }
+  }
+  KernelThread* thread = KernelThread::GetCallingThread();
+  REXKRNL_WARN("kernel.long_wait_report_ms: thread {:08X} '{}' blocked {} ms (timeout {}) on{}; "
+               "guest return addresses: {}",
+               thread_id, thread ? thread->GetName() : std::string(), waited_ms,
+               timeout_ms < 0 ? std::string("none") : std::format("{} ms", timeout_ms), objects,
+               chain);
+}
+
 template <typename Wait, typename IsCallback>
 auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
-               IsCallback is_callback) {
+               IsCallback is_callback, std::span<const ObjectPin> report_objects = {}) {
   using Result = decltype(wait(timeout));
   if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
     if constexpr (std::is_same_v<Result, rex::platform::WaitResult>) {
@@ -100,8 +160,24 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
   using clock = std::chrono::steady_clock;
   const bool infinite = timeout == std::chrono::milliseconds::max();
   const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
+  // Polls (timeout 0) skip the setting read.
+  u32 report_ms =
+      report_objects.empty() || timeout.count() == 0 ? 0 : LongWaitReportMs();
+  if (report_ms && timeout <= std::chrono::milliseconds(report_ms)) {
+    report_ms = 0;
+  }
   while (true) {
-    auto result = wait(timeout);
+    auto result = wait(report_ms ? std::chrono::milliseconds(report_ms) : timeout);
+    if (report_ms && CodeOf(result) == rex::platform::WaitResult::kTimeout) {
+      ReportLongWait(report_ms, infinite ? -1 : static_cast<i64>(timeout.count()),
+                     DescribeObjects(report_objects));
+      report_ms = 0;
+      if (!infinite) {
+        timeout = std::max(std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()),
+                           std::chrono::milliseconds(0));
+      }
+      continue;
+    }
     if (!is_callback(result)) {
       return result;
     }
@@ -264,7 +340,7 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
       [&](std::chrono::milliseconds left) {
         return rex::platform::Wait(target.handle, true, left);
       },
-      IsCallback);
+      IsCallback, std::span<const ObjectPin>(&object, 1));
   probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   const X_STATUS status = MapResult(result);
@@ -296,7 +372,7 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
         signaled = true;
         return rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
       },
-      IsCallback);
+      IsCallback, std::span<const ObjectPin>(&wait_object, 1));
   probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   const X_STATUS status = MapResult(result);
@@ -340,7 +416,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
           [&](std::chrono::milliseconds left) {
             return rex::platform::WaitAny(wait_handles.data(), wait_handles.size(), true, left);
           },
-          [](const auto& r) { return IsCallback(r.first); });
+          [](const auto& r) { return IsCallback(r.first); }, objects);
       probe.Finish(result.first == rex::platform::WaitResult::kTimeout);
     } else if (!wait_handles.empty()) {
       const auto polled = rex::platform::WaitAny(wait_handles.data(), wait_handles.size(), true,
@@ -377,7 +453,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
       [&](std::chrono::milliseconds left) {
         return rex::platform::WaitAll(wait_handles.data(), wait_handles.size(), true, left);
       },
-      IsCallback);
+      IsCallback, objects);
   probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
   switch (result) {
