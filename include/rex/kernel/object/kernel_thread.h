@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <rex/assert.h>
 #include <rex/kernel/types/status.h>
@@ -182,6 +184,11 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   bool IsRunning() const { return running_; }
 
   u32 GetThreadID() const { return thread_id_; }
+
+  /** Returns the guest stack's lowest and one-past-highest addresses, 0 and 0 without a stack. */
+  std::pair<u32, u32> GetStackBounds() const {
+    return {std::min(stack_limit_, stack_base_), std::max(stack_limit_, stack_base_)};
+  }
 
   u32 GetLastError() override;
 

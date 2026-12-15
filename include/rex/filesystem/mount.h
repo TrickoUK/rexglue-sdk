@@ -104,6 +104,8 @@ struct MountEntry {
    * ignores it and takes its writes in place when flags holds kWritable.
    */
   std::filesystem::path vfs_write_overlay;
+  /** Capacity in bytes of a kMemory mount, 0 for the memory layer's default. */
+  u64 memory_capacity = 0;
 };
 
 }  // namespace rex::filesystem

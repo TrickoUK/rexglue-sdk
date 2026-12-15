@@ -1568,11 +1568,24 @@ class PosixCondition<Thread> : public PosixConditionBase {
       return true;
     }
     std::unique_lock lock(state_mutex_);
-    suspend_count_ = 0;
-    token_owed_ = false;
-    state_ = State::kRunning;
+    // Undo only this call's count: a Suspend that came in meanwhile keeps the thread suspended.
+    if (suspend_count_ > 0) {
+      --suspend_count_;
+    }
+    if (suspend_count_ == 0) {
+      token_owed_ = false;
+      state_ = State::kRunning;
+    } else {
+      // The Suspend that came in found the count raised and relied on this call's park, which
+      // was refused: park the thread for it, as Suspend does, so the Resume's token is taken.
+      park_requests_.fetch_add(1, std::memory_order_acq_rel);
+      if (pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) != 0) {
+        park_requests_.fetch_sub(1, std::memory_order_acq_rel);
+      }
+      token_owed_ = true;
+    }
     // A thread that was just resumed from its suspended start can still be in ThreadStartRoutine,
-    // waiting for suspend_count_ 0 again after this call raised it to 1: wake it, or the reset
+    // waiting for suspend_count_ 0 again after this call raised it to 1: wake it, or the undo
     // above never reaches it and it stays suspended (REX_SUSPENDIF_NOTIFY=0 turns this off).
     if (NotifyOnRefusedSuspend()) {
       state_signal_.notify_all();

@@ -637,6 +637,9 @@ REX_TEST_CASE("handles: a wait past kernel.long_wait_report_ms is reported and s
               "[kernel][handles]") {
   KernelFixture fixture;
   REQUIRE(fixture.GetRuntime().GetKernelSettings().long_wait_report_ms.Set(50u));
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const u64 mark = sink.GetLatestSequence();
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 handle_ptr = c.Alloc(4);
     REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
@@ -651,6 +654,32 @@ REX_TEST_CASE("handles: a wait past kernel.long_wait_report_ms is reported and s
     // No timeout: the report after 50 ms must not end the wait.
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, 0}) == 0);
     setter.get();
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(mark, captured);
+  const auto reports = std::ranges::count_if(captured, [](const auto& message) {
+    return message.text.find("kernel.long_wait_report_ms") != std::string::npos &&
+           message.text.find("(timeout none)") != std::string::npos;
+  });
+  CHECK(reports == 1);
+}
+
+REX_TEST_CASE("handles: a long-wait report does not make a timed wait run past its timeout",
+              "[kernel][handles]") {
+  KernelFixture fixture;
+  REQUIRE(fixture.GetRuntime().GetKernelSettings().long_wait_report_ms.Set(100u));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    const auto start = std::chrono::steady_clock::now();
+    // 150 ms: the report comes at 100 ms, the wait still ends at 150 ms.
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-1500000)}) == kTimeout);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed >= std::chrono::milliseconds(145));
+    CHECK(elapsed < std::chrono::milliseconds(1000));
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }

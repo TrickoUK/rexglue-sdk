@@ -128,13 +128,20 @@ void ReportLongWait(u32 waited_ms, i64 timeout_ms, const std::string& objects) {
     const ::PPCContext& ctx = *state->GetContext();
     chain = std::format("{:08X}", static_cast<u32>(ctx.lr));
     auto* memory = state->GetAddressSpace();
+    // Only words inside the thread's own guest stack are read, so a corrupt chain cannot fault.
+    KernelThread* self = KernelThread::GetCallingThread();
+    const auto [low, high] = self ? self->GetStackBounds() : std::pair<u32, u32>{0, 0};
+    const auto in_stack = [low, high](u32 address) {
+      return address >= low && address <= high && high - address >= 4;
+    };
     u32 sp = ctx.r1.u32;
-    for (int depth = 0; depth < 16 && sp >= 0x1000 && sp < 0xF0000000; ++depth) {
+    for (int depth = 0; depth < 16 && in_stack(sp); ++depth) {
       const u32 back = *memory->TranslateVirtual<const be_u32*>(sp);
-      if (back <= sp || back - sp > 0x100000) {
+      if (back <= sp || back < 8 || !in_stack(back) || !in_stack(back - 8)) {
         break;
       }
-      chain += std::format(" {:08X}", static_cast<u32>(*memory->TranslateVirtual<const be_u32*>(back - 8)));
+      chain += std::format(" {:08X}",
+                           static_cast<u32>(*memory->TranslateVirtual<const be_u32*>(back - 8)));
       sp = back;
     }
   }
@@ -166,11 +173,20 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
   if (report_ms && timeout <= std::chrono::milliseconds(report_ms)) {
     report_ms = 0;
   }
+  const auto report_at =
+      report_ms ? clock::now() + std::chrono::milliseconds(report_ms) : clock::time_point::max();
+  const i64 timeout_ms = infinite ? -1 : static_cast<i64>(timeout.count());
   while (true) {
-    auto result = wait(report_ms ? std::chrono::milliseconds(report_ms) : timeout);
-    if (report_ms && CodeOf(result) == rex::platform::WaitResult::kTimeout) {
-      ReportLongWait(report_ms, infinite ? -1 : static_cast<i64>(timeout.count()),
-                     DescribeObjects(report_objects));
+    // Each wait ends at the report time or the remaining timeout, whichever comes first.
+    auto slice = timeout;
+    if (report_ms) {
+      slice = std::min(slice, std::max(std::chrono::ceil<std::chrono::milliseconds>(
+                                           report_at - clock::now()),
+                                       std::chrono::milliseconds(0)));
+    }
+    auto result = wait(slice);
+    if (report_ms && slice < timeout && CodeOf(result) == rex::platform::WaitResult::kTimeout) {
+      ReportLongWait(report_ms, timeout_ms, DescribeObjects(report_objects));
       report_ms = 0;
       if (!infinite) {
         timeout = std::max(std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()),

@@ -95,13 +95,6 @@ std::optional<std::string> STFSDeviceRegistry::TakeTitleDevice(u32 device_object
   return path;
 }
 
-bool STFSDeviceRegistry::HasTitleDevicePath(std::string_view mount_path) const {
-  std::lock_guard lock(mutex_);
-  return std::ranges::any_of(title_devices_, [mount_path](const auto& entry) {
-    return rex::string::utf8_equal_case(entry.second, mount_path);
-  });
-}
-
 void STFSDeviceRegistry::Reset() {
   std::lock_guard lock(mutex_);
   volumes_.clear();

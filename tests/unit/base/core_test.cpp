@@ -30,6 +30,7 @@
 #include <rex/platform/sync.h>
 #include <stdexcept>
 #include <chrono>
+#include <thread>
 #include <latch>
 #include <rex/platform/timer.h>
 #include <rex/chrono.h>
@@ -357,4 +358,57 @@ REX_TEST_CASE("A refused SuspendIf right after Resume lets a thread created susp
     CHECK(ran.load());
   }
   CHECK(stuck == 0);
+}
+
+namespace {
+struct HeldRefusal {
+  std::atomic<bool> in_filter{false};
+  std::atomic<bool> other_suspended{false};
+};
+
+/** Refuses, after another thread has suspended the target while this refusal was pending. */
+bool RefuseAfterOtherSuspend(rex::u64, void* context) {
+  auto* held = static_cast<HeldRefusal*>(context);
+  held->in_filter.store(true);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  while (!held->other_suspended.load() && std::chrono::steady_clock::now() < deadline) {
+  }
+  return false;
+}
+}  // namespace
+
+REX_TEST_CASE("A Suspend that lands while a refused SuspendIf is pending keeps the thread suspended",
+              "[base][thread]") {
+  std::atomic<rex::u64> progress{0};
+  std::atomic<bool> stop{false};
+  auto thread = rex::platform::Thread::Create({}, [&] {
+    while (!stop.load()) {
+      progress.fetch_add(1);
+    }
+  });
+  REQUIRE(thread != nullptr);
+  while (progress.load() == 0) {
+    std::this_thread::yield();
+  }
+  HeldRefusal held;
+  std::thread other([&] {
+    while (!held.in_filter.load()) {
+      std::this_thread::yield();
+    }
+    thread->Suspend();
+    held.other_suspended.store(true);
+  });
+  CHECK_FALSE(thread->SuspendIf(&RefuseAfterOtherSuspend, &held));
+  other.join();
+  // Only the refused call's count is undone: the other Suspend still holds the thread.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const rex::u64 parked = progress.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(progress.load() == parked);
+  thread->Resume();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK(progress.load() > parked);
+  stop.store(true);
+  CHECK(rex::platform::Wait(thread.get(), false, std::chrono::milliseconds(2000)) ==
+        rex::platform::WaitResult::kSuccess);
 }

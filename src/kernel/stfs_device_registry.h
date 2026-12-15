@@ -81,9 +81,6 @@ class STFSDeviceRegistry : public NonCopyable {
    */
   [[nodiscard]] std::optional<std::string> TakeTitleDevice(u32 device_object);
 
-  /** True when a live title device has its volume at a mount path (case-insensitive). */
-  [[nodiscard]] bool HasTitleDevicePath(std::string_view mount_path) const;
-
   /** Removes every volume, every count and every title device. */
   void Reset();
 

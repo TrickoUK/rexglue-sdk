@@ -280,8 +280,8 @@ u32 XexLoadImageHeaders_entry(GuestPtrT<X_ANSI_STRING> path, u32 header, u32 buf
       return ToXStatus(rest.error());
     }
   }
-  // The caller reads the security info through the field at 0x10 as an address (XAPI 6534's
-  // utility drive code copies the media ID from it + 0x140), so it is relocated to the buffer.
+  // Callers read the security info through the field at 0x10 as an address (a utility drive
+  // library copies the media ID from it + 0x140), so it is relocated into the buffer.
   const u32 security_offset = memory::load<be_u32>(out + 0x10);
   if (security_offset >= header_size) {
     return kInvalidImageFormat;

@@ -1363,11 +1363,16 @@ REX_TEST_CASE("files: a title mounts an STFS device over a cache partition", "[k
   });
 }
 
-/** Creates a device with IoCreateDevice, as an older XAPI's own STFS driver does. */
-static u32 CreateTitleDevice(Caller& c, std::string_view name, u32 extension_size) {
+/** Creates a device with IoCreateDevice, as a file system driver linked into a title does. */
+static u32 CreateTitleDevice(Caller& c, std::string_view name, u32 extension_size,
+                             u32 device_type = 0x3D, u32* status_out = nullptr) {
   const u32 out = c.Alloc(4);
-  const u32 status =
-      c.Kernel("IoCreateDevice", {0x82000100, extension_size, AllocAnsi(c, name), 0x3D, 0x2000, out});
+  const u32 status = c.Kernel("IoCreateDevice", {0x82000100, extension_size,
+                                                 name.empty() ? 0 : AllocAnsi(c, name),
+                                                 device_type, 0x2000, out});
+  if (status_out) {
+    *status_out = status;
+  }
   return status == 0 ? c.Load32(out) : 0;
 }
 
@@ -1391,6 +1396,12 @@ REX_TEST_CASE("files: a named device from IoCreateDevice is a volume a link reac
                    {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache1")}) == 0);
     CHECK(c.Kernel("NtCreateFile", {c.Alloc(4), 0x80100000, c.AllocAttributes("cache:\\$cache$"),
                                     c.Alloc(8), 0, 0, 3, 2, 0x21}) == 0);
+    // The volume is bounded (512 MB), not the 2 GB of a cache partition.
+    const u32 root = OpenFileHandle(c, "cache:\\", 0x100001, 3, 0x800021);
+    const u32 info = c.Alloc(0x18);
+    CHECK(c.Kernel("NtQueryVolumeInformationFile", {root, c.Alloc(8), info, 0x18, 3}) == 0);
+    CHECK(u64{c.Load32(info + 4)} * c.Load32(info + 0x10) * c.Load32(info + 0x14) == 0x20000000);
+    CHECK(c.Kernel("NtClose", {root}) == 0);
     const u32 bytes = FillBytes(c, 16, 0x70);
     WriteCacheFile(c, "cache:\\$cache$\\c.bin", bytes);
     CheckCacheFile(c, "cache:\\$cache$\\c.bin", bytes);
@@ -1407,7 +1418,7 @@ REX_TEST_CASE("files: a named device from IoCreateDevice is a volume a link reac
   });
 }
 
-REX_TEST_CASE("files: IoCreateDevice keeps a mount the title layer made at the device name",
+REX_TEST_CASE("files: IoCreateDevice refuses a name that is already a mount",
               "[kernel][files]") {
   KernelFixture fixture;
   REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
@@ -1419,11 +1430,10 @@ REX_TEST_CASE("files: IoCreateDevice keeps a mount the title layer made at the d
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 bytes = FillBytes(c, 16, 0x30);
     WriteCacheFile(c, "\\Device\\cache0\\before.bin", bytes);
-    const u32 device = CreateTitleDevice(c, "\\Device\\cache0", 0x330);
-    REQUIRE(device != 0);
+    u32 status = 0;
+    CHECK(CreateTitleDevice(c, "\\Device\\cache0", 0x330, 0x3D, &status) == 0);
+    CHECK(status == rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
     CheckCacheFile(c, "\\Device\\cache0\\before.bin", bytes);
-    c.Kernel("IoDeleteDevice", {device});
-    CHECK(CacheFileExists(c, "\\Device\\cache0\\before.bin"));
   });
 }
 
@@ -1436,14 +1446,19 @@ u32 AllocatedSize(Caller& c, u32 address) {
   return heap && heap->QuerySize(address, &size) ? size : 0;
 }
 
-/** True when an unnamed device of extension 0x2400 has room for it and the console's fields. */
+/**
+ * True when an unnamed device of extension 0x2400 is laid out as Xenia Canary builds it: the
+ * extension right after the 0x50 byte object, Size 0x50 plus the extension, type 3, the driver,
+ * MountedOrSelfDevice 0 for type 0x3D, flags 0x10, the device type and stack size 1.
+ */
 bool DeviceHasRoom(Caller& c) {
   const u32 device = CreateTitleDevice(c, "", 0x2400);
   REQUIRE(device != 0);
   const u32 extension = c.Load32(device + 0x18);
   REQUIRE(extension != 0);
-  return AllocatedSize(c, device) >= 0x50 && AllocatedSize(c, extension) >= 0x2400 &&
-         c.Load32(device + 8) == 0x82000100 && (c.Load32(device) >> 16) == 3 &&
+  return extension == device + 0x50 && AllocatedSize(c, device) >= 0x50 + 0x2400 &&
+         c.Load32(device) == 0x00032450 && c.Load32(device + 8) == 0x82000100 &&
+         c.Load32(device + 0x0C) == 0 && c.Load32(device + 0x14) == 0x10 &&
          (c.Load32(device + 0x1C) >> 24) == 0x3D && ((c.Load32(device + 0x1C) >> 8) & 0xFF) == 1;
 }
 }  // namespace
@@ -1454,7 +1469,27 @@ REX_TEST_CASE("files: IoCreateDevice gives the extension size asked and fills th
   fixture.RunOnGuestThread([](Caller& c) { CHECK(DeviceHasRoom(c)); });
 }
 
-REX_TEST_CASE("files: kernel.io_device_full_size=false keeps the old 0x1000 byte extension",
+REX_TEST_CASE("files: IoCreateDevice points a device at itself, names flags and sizes as asked",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 plain = CreateTitleDevice(c, "", 0, 0x20);
+    REQUIRE(plain != 0);
+    CHECK(c.Load32(plain + 0x0C) == plain);
+    CHECK(c.Load32(plain + 0x18) == 0);
+    CHECK((c.Load32(plain) & 0xFFFF) == 0x50);
+    const u32 named = CreateTitleDevice(c, "\\Device\\cache1", 8, 0x20);
+    REQUIRE(named != 0);
+    CHECK(c.Load32(named + 0x14) == 0x18);
+    c.Kernel("IoDeleteDevice", {named});
+    u32 status = 0;
+    CHECK(CreateTitleDevice(c, "", 0x90000000, 0x20, &status) == 0);
+    CHECK(status == rex::kernel::X_STATUS_NO_MEMORY);
+  });
+}
+
+REX_TEST_CASE("files: kernel.io_device_full_size=false keeps the old object and extension",
               "[kernel][files]") {
   KernelFixture fixture;
   REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().io_device_full_size.Set(false));

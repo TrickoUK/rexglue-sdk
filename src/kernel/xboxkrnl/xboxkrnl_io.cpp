@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -852,22 +853,40 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
   return X_STATUS_SUCCESS;
 }
 
-/** Bytes of a device object: the console's DEVICE_OBJECT ends before 0x50 (fields to 0x24 and
- * the device queue, lock event and start key). */
+/** Bytes of the console's DEVICE_OBJECT (fields to 0x24, the device queue, lock event, start key). */
 constexpr u32 kDeviceObjectSize = 0x50;
 /** The device object size before kernel.io_device_full_size, short of the console layout. */
 constexpr u32 kOldDeviceObjectSize = 0x24;
-/** Smallest device extension, the buffer the XMountUtilityDrive XAM task writes through +0x18. */
-constexpr u32 kMinDeviceExtension = 0x1000;
-/** Largest device extension taken from the caller; a larger size is read as garbage. */
-constexpr u32 kMaxDeviceExtension = 0x100000;
+/** The extension size before kernel.io_device_full_size, whatever the caller asked. */
+constexpr u32 kOldDeviceExtension = 0x1000;
+/**
+ * Capacity of the volume served at a named device (kernel.title_device_volumes). The volume lives
+ * in host memory, so it is bounded well below the console's 2 GB cache partitions.
+ */
+constexpr u64 kDeviceVolumeCapacity = 0x20000000;
 
 /**
- * Creates a device object, with a device extension of the requested size (at least 0x1000 bytes)
- * at offset 0x18. The runtime does not dispatch I/O requests to a title's driver, so a named device
- * gets a writable memory volume of its own at its name (kernel.title_device_volumes): opens below
- * the name, or a link to it, reach that volume. Older XAPI builds link their own STFS driver for
- * the utility drive: they create \Device\cache<n> here and link cache: to it.
+ * True for the device types whose MountedOrSelfDevice stays 0. The list follows Xenia Canary's
+ * IoCreateDevice (src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc, "from 17559").
+ */
+bool DeviceTypeNotSelfMounted(u32 device_type) {
+  constexpr std::array<u32, 17> kTypes = {7,  58, 62, 45, 2,  60, 61, 36, 64,
+                                          65, 66, 67, 68, 69, 70, 72, 73};
+  return std::ranges::find(kTypes, device_type) != kTypes.end();
+}
+
+/**
+ * Creates a device object as Xenia Canary does (src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc): one
+ * block of 0x50 bytes plus the extension asked, which follows the object at +0x50 (no extension
+ * for 0). Type 3, Size 0x50 plus the extension size, the driver object, MountedOrSelfDevice the
+ * object itself except for the device types Canary lists, Flags 0x10 (0x18 when named), the
+ * device type and a stack size of 1 (kernel.io_device_full_size; a title's own driver sends
+ * requests to its device through the driver object and stack size).
+ *
+ * The runtime does not dispatch I/O requests to a title's driver, so with
+ * kernel.title_device_volumes a named device gets a writable memory volume of its own at its name:
+ * opens below the name, or a link to it, reach that volume. A driver that serves a utility drive
+ * this way creates \Device\cache<n> and links cache: to it.
  *
  * @param driver_object The guest driver object, stored in the device.
  * @param extension_size Bytes of the device extension.
@@ -875,9 +894,8 @@ constexpr u32 kMaxDeviceExtension = 0x100000;
  * @param device_type The device type, stored in the device.
  * @param characteristics Unused.
  * @param out_device Receives the guest address of the device object.
- * @return X_STATUS_SUCCESS, X_STATUS_OBJECT_NAME_COLLISION when another live device has the
- *         name, or X_STATUS_NO_MEMORY. A name that is already a mount (made by the title layer
- *         or the config) keeps that mount, which IoDeleteDevice then leaves alone.
+ * @return X_STATUS_SUCCESS, X_STATUS_OBJECT_NAME_COLLISION when the name is already a mount (a
+ *         live device's volume or any other), or X_STATUS_NO_MEMORY.
  */
 u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
                          GuestPtrT<X_ANSI_STRING> device_name, u32 device_type,
@@ -885,70 +903,67 @@ u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
   auto& state = kernel::GetCurrentState();
   auto* memory = state.GetAddressSpace();
   const bool full_size = state.GetKernelSettings().io_device_full_size.Get();
-  const u32 object_bytes = full_size ? kDeviceObjectSize : kOldDeviceObjectSize;
-  const u32 extension_bytes = full_size && extension_size <= kMaxDeviceExtension
-                                  ? std::max(extension_size, kMinDeviceExtension)
-                                  : kMinDeviceExtension;
+  const u64 block_bytes = full_size ? kDeviceObjectSize + ((u64{extension_size} + 7) & ~u64{7})
+                                    : kOldDeviceObjectSize;
+  if (block_bytes > 0x7FFFFFFF) {
+    return X_STATUS_NO_MEMORY;
+  }
 
   std::string name;
   if (device_name.GetGuestAddress() && state.GetKernelSettings().title_device_volumes.Get()) {
     name = rex::string::utf8_canonicalize_guest_path(kernel::TranslateAnsiPath(memory, device_name));
   }
-  bool own_volume = false;
-  if (!name.empty() && state.GetSTFSDevices().HasTitleDevicePath(name)) {
-    return X_STATUS_OBJECT_NAME_COLLISION;
-  }
   if (!name.empty()) {
-    auto mounted = state.GetFileSystem()->Mount({name,
-                                                 filesystem::ProviderType::kMemory,
-                                                 {},
-                                                 filesystem::MountFlags::kWritable,
-                                                 {},
-                                                 {},
-                                                 {},
-                                                 {}});
-    if (mounted) {
-      own_volume = true;
-    } else if (filesystem::CodeOf(mounted.error()) == filesystem::FileSystemError::kMountExists) {
-      // A mount the title layer or the config made for the name serves the device as it is.
-      REXKRNL_DEBUG("IoCreateDevice: '{}' is already a mount, the device uses it", name);
-    } else {
+    // Mount fails with kMountExists for any mount already at the name, so the check and the
+    // mount are one step.
+    filesystem::MountEntry entry;
+    entry.path = name;
+    entry.type = filesystem::ProviderType::kMemory;
+    entry.flags = filesystem::MountFlags::kWritable;
+    entry.memory_capacity = kDeviceVolumeCapacity;
+    if (auto mounted = state.GetFileSystem()->Mount(entry); !mounted) {
+      if (filesystem::CodeOf(mounted.error()) == filesystem::FileSystemError::kMountExists) {
+        return X_STATUS_OBJECT_NAME_COLLISION;
+      }
       REXKRNL_WARN("IoCreateDevice: no volume mounted at '{}': {}", name, mounted.error().message);
       return ToXStatus(mounted.error());
     }
   }
 
-  const u32 device = memory->SystemHeapAlloc(object_bytes);
-  const u32 extension = device ? memory->SystemHeapAlloc(extension_bytes) : 0;
-  if (!device || !extension) {
+  const u32 device = memory->SystemHeapAlloc(static_cast<u32>(block_bytes));
+  const u32 extension =
+      !device ? 0
+      : full_size ? (extension_size ? device + kDeviceObjectSize : 0)
+                  : memory->SystemHeapAlloc(kOldDeviceExtension);
+  if (!device || (!full_size && !extension)) {
     if (device) {
       memory->SystemHeapFree(device);
     }
-    if (own_volume) {
+    if (!name.empty()) {
       (void)state.GetFileSystem()->Unmount(name);
     }
     return X_STATUS_NO_MEMORY;
   }
   auto* bytes = memory->TranslateVirtual<u8*>(device);
-  std::memset(bytes, 0, object_bytes);
-  std::memset(memory->TranslateVirtual<u8*>(extension), 0, extension_bytes);
+  std::memset(bytes, 0, static_cast<size_t>(block_bytes));
   memory::store<be_u32>(bytes + 0x18, extension);
   if (full_size) {
-    // A title's own driver code reads these: it sends requests to the device through
-    // DriverObject's dispatch table, with StackSize stack locations (GRID's XAPI 6534 cache
-    // driver waits forever without both).
     constexpr u16 kIoTypeDevice = 3;
     memory::store<be_u16>(bytes + 0x00, kIoTypeDevice);
-    memory::store<be_u16>(bytes + 0x02, static_cast<u16>(object_bytes));
+    memory::store<be_u16>(bytes + 0x02, static_cast<u16>(kDeviceObjectSize + extension_size));
     memory::store<be_u32>(bytes + 0x08, driver_object);
+    memory::store<be_u32>(bytes + 0x0C, DeviceTypeNotSelfMounted(device_type) ? 0 : device);
+    memory::store<be_u32>(bytes + 0x14, device_name.GetGuestAddress() ? 0x18u : 0x10u);
     bytes[0x1C] = static_cast<u8>(device_type);
     bytes[0x1E] = 1;  // StackSize
+  } else {
+    std::memset(memory->TranslateVirtual<u8*>(extension), 0, kOldDeviceExtension);
   }
   REXKRNL_DEBUG("IoCreateDevice: '{}' type {:#x}, device {:08X} ({:#x} bytes), extension {:08X} "
-                "({:#x} bytes, {:#x} asked){}",
-                name, device_type, device, object_bytes, extension, extension_bytes,
-                extension_size, own_volume ? ", served by a memory volume" : "");
-  if (own_volume) {
+                "({:#x} asked){}",
+                name, device_type, device, block_bytes, extension, extension_size,
+                name.empty() ? "" : ", served by a memory volume");
+  if (!name.empty()) {
     state.GetSTFSDevices().AddTitleDevice(device, name);
   }
   *out_device = device;
