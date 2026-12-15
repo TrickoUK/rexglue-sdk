@@ -1374,6 +1374,7 @@ static u32 CreateTitleDevice(Caller& c, std::string_view name, u32 extension_siz
 REX_TEST_CASE("files: a named device from IoCreateDevice is a volume a link reaches",
               "[kernel][files]") {
   KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 device = CreateTitleDevice(c, "\\Device\\cache1", 0x2400);
     REQUIRE(device != 0);
@@ -1409,6 +1410,7 @@ REX_TEST_CASE("files: a named device from IoCreateDevice is a volume a link reac
 REX_TEST_CASE("files: IoCreateDevice keeps a mount the title layer made at the device name",
               "[kernel][files]") {
   KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
   rex::filesystem::MountEntry entry;
   entry.path = "\\Device\\cache0";
   entry.type = rex::filesystem::ProviderType::kMemory;
@@ -1459,10 +1461,9 @@ REX_TEST_CASE("files: kernel.io_device_full_size=false keeps the old 0x1000 byte
   fixture.RunOnGuestThread([](Caller& c) { CHECK_FALSE(DeviceHasRoom(c)); });
 }
 
-REX_TEST_CASE("files: kernel.title_device_volumes=false leaves a named device without a volume",
+REX_TEST_CASE("files: by default a named device from IoCreateDevice has no volume",
               "[kernel][files]") {
   KernelFixture fixture;
-  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(false));
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 device = CreateTitleDevice(c, "\\Device\\cache0", 0x100);
     REQUIRE(device != 0);

@@ -39,10 +39,11 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
   REX_SETTING(bool, wait_stats, false,
               "Log every 5 s the guest waits with the most blocked time, by thread and caller "
               "(diagnostic)");
-  REX_SETTING(bool, title_device_volumes, true,
+  REX_SETTING(bool, title_device_volumes, false,
               "IoCreateDevice with a device name mounts a writable volume at that name, so a "
               "title's own file system driver (older XAPI utility drive) has its device served; "
-              "false = the device object only, as before");
+              "off by default (Syndicate's utility drive cache then asserts on a missing cached "
+              "file), a title that needs it sets it as a title default");
   REX_SETTING(bool, io_device_full_size, true,
               "IoCreateDevice fills the device object as the console does (type, size, driver "
               "object, device type, stack size 1; a title's own driver sends requests through "
