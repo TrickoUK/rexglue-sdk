@@ -10,6 +10,7 @@
  */
 
 #include "hid/sdl3/sdl3_input_driver.h"
+#include "hid/sdl3/pad_path.h"
 
 #include <algorithm>
 #include <array>
@@ -245,6 +246,8 @@ struct SDL3InputDriver::State {
 
   IDriverContext* context = nullptr;
   bool seed_held = true;
+  // hid.sdl.only_device at Initialize (empty: every pad). REXHID_SDL_ONLY_DEVICE=0 clears it.
+  std::string only_device;
   std::atomic<u64> revision{1};
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
@@ -350,11 +353,21 @@ void SDL3InputDriver::State::OnJoystickAddedLocked(const SDL_Event& event) {
 }
 
 void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
-  SDL_Gamepad* gamepad = SDL_OpenGamepad(event.gdevice.which);
+  const SDL_JoystickID which = event.gdevice.which;
+  const char* path = SDL_GetGamepadPathForID(which);
+  const char* name = SDL_GetGamepadNameForID(which);
+  if (!PadPathMatches(only_device, path ? path : "")) {
+    REXHID_INFO("SDL: ignoring gamepad \"{}\" at {} (hid.sdl.only_device={})", name ? name : "?",
+                path ? path : "(no path)", only_device);
+    return;
+  }
+  SDL_Gamepad* gamepad = SDL_OpenGamepad(which);
   if (!gamepad) {
     REXHID_WARN("SDL: cannot open gamepad: {}", SDL_GetError());
     return;
   }
+  REXHID_INFO("SDL: opened gamepad \"{}\" at {}{}", name ? name : "?", path ? path : "(no path)",
+              only_device.empty() ? "" : " (hid.sdl.only_device)");
   Controller controller;
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
@@ -382,7 +395,11 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
 void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
   Controller* controller = FindByInstance(event.gdevice.which);
   if (!controller) {
-    REXHID_WARN("SDL GamepadRemoved: ignored, instance {} not in use.", event.gdevice.which);
+    if (only_device.empty()) {
+      REXHID_WARN("SDL GamepadRemoved: ignored, instance {} not in use.", event.gdevice.which);
+    } else {  // most likely a pad hid.sdl.only_device kept out
+      REXHID_DEBUG("SDL GamepadRemoved: instance {} was not opened.", event.gdevice.which);
+    }
     return;
   }
   SDL_CloseGamepad(controller->sdl);
@@ -451,6 +468,17 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   {
     const char* off = std::getenv("REXHID_SDL_SEED_HELD");
     state_->seed_held = !(off && off[0] == '0');
+  }
+  state_->only_device = only_device.Get();
+  if (const char* off = std::getenv("REXHID_SDL_ONLY_DEVICE");
+      off && off[0] == '0' && !state_->only_device.empty()) {
+    REXHID_WARN("SDL: REXHID_SDL_ONLY_DEVICE=0: hid.sdl.only_device={} ignored, every gamepad opens",
+                state_->only_device);
+    state_->only_device.clear();
+  }
+  if (!state_->only_device.empty()) {
+    REXHID_INFO("SDL: only the gamepad at {} will be opened (hid.sdl.only_device)",
+                state_->only_device);
   }
   state_->running = true;
 

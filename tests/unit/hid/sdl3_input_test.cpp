@@ -11,6 +11,8 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
@@ -26,10 +28,12 @@
 #include <rex/utility.h>
 
 #include "scoped_env.h"
+#include "temp_folder.h"
 
 #include "base/driver_context.h"
 #include "base/module_group.h"
 #include "base/module_registration.h"
+#include "hid/sdl3/pad_path.h"
 
 namespace {
 
@@ -299,4 +303,101 @@ REX_TEST_CASE("sdl3 REXHID_SDL_SEED_HELD=0 leaves a pad held before open unseede
   const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen(&presses);
   CHECK((state.buttons & rex::hid::kPadA) == 0);
   CHECK(state.thumb_lx == 0);
+}
+
+REX_TEST_CASE("sdl3 PadPathMatches: an empty hid.sdl.only_device lets every pad through",
+              "[hid][sdl3]") {
+  using rex::hid::sdl3::PadPathMatches;
+  CHECK(PadPathMatches("", "/dev/input/event16"));
+  CHECK(PadPathMatches("", ""));
+}
+
+REX_TEST_CASE("sdl3 PadPathMatches: equal paths match, other paths and no path do not",
+              "[hid][sdl3]") {
+  using rex::hid::sdl3::PadPathMatches;
+  CHECK(PadPathMatches("/dev/input/event16", "/dev/input/event16"));
+  CHECK_FALSE(PadPathMatches("/dev/input/event16", "/dev/input/event17"));
+  CHECK_FALSE(PadPathMatches("/dev/input/event1", "/dev/input/event16"));
+  CHECK_FALSE(PadPathMatches("/dev/input/event16", ""));
+  // Paths that do not exist are compared as written, after removing . and .. parts.
+  CHECK(PadPathMatches("/no/such/dir/../event16", "/no/such/event16"));
+}
+
+REX_TEST_CASE("sdl3 PadPathMatches: a link matches the node it names, as realpath resolves it",
+              "[hid][sdl3]") {
+  using rex::hid::sdl3::PadPathMatches;
+  rex::test::TempFolder folder("rex_padpath_");
+  const std::filesystem::path node = folder.path / "event16";
+  const std::filesystem::path other = folder.path / "event17";
+  std::ofstream(node) << "pad";
+  std::ofstream(other) << "pad";
+  std::filesystem::create_directories(folder.path / "by-id");
+  const std::filesystem::path link = folder.path / "by-id" / "usb-pad-event-joystick";
+  std::error_code ec;
+  std::filesystem::create_symlink("../event16", link, ec);
+  REQUIRE_FALSE(ec);
+  CHECK(PadPathMatches(link.string(), node.string()));
+  CHECK(PadPathMatches(node.string(), link.string()));
+  CHECK_FALSE(PadPathMatches(link.string(), other.string()));
+}
+
+namespace {
+
+// Initializes the driver with hid.sdl.only_device set, attaches a virtual pad (SDL gives virtual
+// pads no device path, so a set filter never matches one), and reports whether the driver lists it.
+bool VirtualPadListedWithOnlyDevice(const char* only_device) {
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "hid.sdl.only_device", only_device)
+              .has_value());
+  rex::ModuleGroup group;
+  REQUIRE(group.Load("rexhid-sdl3").has_value());
+  REQUIRE(group.Connect().has_value());
+  std::unique_ptr<rex::hid::IInputDriver> driver;
+  for (const rex::DriverRegistration* registration :
+       rex::test::GetRegistrations(group, rex::DriverType::kInput)) {
+    if (registration->name == "sdl3") {
+      std::unique_ptr<rex::IDriver> created = registration->create();
+      driver.reset(static_cast<rex::hid::IInputDriver*>(created.release()));
+    }
+  }
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  auto found = REX_SETTINGS().Find("hid.sdl.only_device");
+  REQUIRE(found.has_value());
+  CHECK((*found)->GetText() == only_device);
+
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask = 0x7FFF;
+  desc.axis_mask = 0x3F;
+  desc.name = kVirtualPadName;
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
+  const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
+  REQUIRE(instance != 0);
+  const bool listed = FindNewPad(context, *driver, host_pads) != rex::hid::kInvalidPadDeviceID;
+
+  SDL_DetachVirtualJoystick(instance);
+  driver->Shutdown();
+  context.RunPosted();
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.only_device", "").has_value());
+  return listed;
+}
+
+}  // namespace
+
+REX_TEST_CASE("sdl3 hid.sdl.only_device keeps out a pad at another path", "[hid][sdl3]") {
+  CHECK_FALSE(VirtualPadListedWithOnlyDevice("/dev/input/rex-test-no-such-pad"));
+}
+
+REX_TEST_CASE("sdl3 an empty hid.sdl.only_device opens the virtual pad", "[hid][sdl3]") {
+  CHECK(VirtualPadListedWithOnlyDevice(""));
+}
+
+REX_TEST_CASE("sdl3 REXHID_SDL_ONLY_DEVICE=0 ignores hid.sdl.only_device", "[hid][sdl3]") {
+  rex::test::ScopedEnv off("REXHID_SDL_ONLY_DEVICE", "0");
+  CHECK(VirtualPadListedWithOnlyDevice("/dev/input/rex-test-no-such-pad"));
 }

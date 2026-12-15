@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include <rex/hid/input_driver.h>
@@ -33,6 +34,10 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
+  REX_SETTING(std::string, only_device, "",
+              "Open only the gamepad at this device path (e.g. /dev/input/event16; links are "
+              "resolved); empty opens every gamepad. REXHID_SDL_ONLY_DEVICE=0 ignores it",
+              kInitOnly);
 
   SDL3InputDriver();
 
