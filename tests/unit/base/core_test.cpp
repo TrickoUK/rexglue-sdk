@@ -332,3 +332,29 @@ REX_TEST_CASE("every SDK setting name is lowercase dotted", "[base][settings]") 
 }
 
 }  // namespace core_settings_tests
+
+REX_TEST_CASE("A refused SuspendIf right after Resume lets a thread created suspended start",
+              "[base][thread]") {
+  // The thread is still in its suspended start when SuspendIf raises the count and then undoes
+  // it; without the wake-up on undo it never starts (REX_SUSPENDIF_NOTIFY=0 shows the hang).
+  const auto refuse = [](rex::u64, void*) { return false; };
+  int stuck = 0;
+  for (int i = 0; i < 50 && stuck == 0; ++i) {
+    rex::platform::Thread::CreationParameters params;
+    params.create_suspended = true;
+    std::atomic<bool> ran{false};
+    auto thread = rex::platform::Thread::Create(params, [&ran] { ran.store(true); });
+    REQUIRE(thread != nullptr);
+    thread->Resume();
+    (void)thread->SuspendIf(refuse, nullptr);
+    if (rex::platform::Wait(thread.get(), false, std::chrono::milliseconds(2000)) !=
+        rex::platform::WaitResult::kSuccess) {
+      ++stuck;
+      thread->Suspend();  // Resume notifies the start wait: lets it go so the test can end
+      thread->Resume();
+      (void)rex::platform::Wait(thread.get(), false, std::chrono::milliseconds(2000));
+    }
+    CHECK(ran.load());
+  }
+  CHECK(stuck == 0);
+}

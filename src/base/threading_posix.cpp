@@ -34,6 +34,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <optional>
 #include <span>
 #include <string>
+#include <cstdlib>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -1513,6 +1514,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
       park_requests_.fetch_sub(1, std::memory_order_acq_rel);
       --suspend_count_;
       state_ = prev_state;
+      if (NotifyOnRefusedSuspend()) {
+        state_signal_.notify_all();
+      }
       return false;
     }
     token_owed_ = true;
@@ -1546,6 +1550,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
         suspend_count_ = 0;
         token_owed_ = false;
         state_ = State::kRunning;
+        if (NotifyOnRefusedSuspend()) {
+          state_signal_.notify_all();
+        }
         return false;
       }
     }
@@ -1564,6 +1571,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
     suspend_count_ = 0;
     token_owed_ = false;
     state_ = State::kRunning;
+    // A thread that was just resumed from its suspended start can still be in ThreadStartRoutine,
+    // waiting for suspend_count_ 0 again after this call raised it to 1: wake it, or the reset
+    // above never reaches it and it stays suspended (REX_SUSPENDIF_NOTIFY=0 turns this off).
+    if (NotifyOnRefusedSuspend()) {
+      state_signal_.notify_all();
+    }
     return false;
   }
 
@@ -1633,6 +1646,18 @@ class PosixCondition<Thread> : public PosixConditionBase {
     pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
     target();
 #endif
+  }
+
+  /**
+   * True unless REX_SUSPENDIF_NOTIFY=0: a suspension that is undone wakes the threads waiting on
+   * state_signal_ for suspend_count_ 0 (the start of a thread created suspended).
+   */
+  static bool NotifyOnRefusedSuspend() {
+    static const bool enabled = [] {
+      const char* value = std::getenv("REX_SUSPENDIF_NOTIFY");
+      return !(value && std::string_view(value) == "0");
+    }();
+    return enabled;
   }
 
   void WaitStarted() const {
