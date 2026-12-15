@@ -556,7 +556,7 @@ bool TitleApp::RunLaunchMenu() {
     bool other = false;
     // The first sample only primes the reader: a button already held at open (the one that
     // brought the menu back) is not a press.
-    std::vector<launch::MenuKey> keys = reader.Sample(pads.buttons, pads.x, pads.y, now, &other);
+    std::vector<launch::MenuKey> keys = reader.Sample(pads.buttons, pads.x, pads.y, now, &other, pads.any_pad);
     if (!first_sample) {
       for (launch::MenuKey key : keys) {
         state.Press(key, now);

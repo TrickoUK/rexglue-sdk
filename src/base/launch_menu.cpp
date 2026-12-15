@@ -506,8 +506,12 @@ bool LaunchMenuState::NeedsRestart() const {
 // ---- pad keys ----
 
 std::vector<MenuKey> PadKeyReader::Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now,
-                                          bool* any_change) {
+                                          bool* any_change, bool pad_present) {
   std::vector<MenuKey> keys;
+  if (pad_present && !pad_seen_) {
+    pad_seen_ = true;
+    held_ = buttons;
+  }
   const u16 pressed = static_cast<u16>(buttons & ~held_);
   held_ = buttons;
   // The direction held now: the d-pad first, then the left stick past its threshold.

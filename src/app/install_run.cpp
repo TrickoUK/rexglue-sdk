@@ -187,6 +187,17 @@ u16 HeldButtons(hid::IInputSystem* input) {
   return buttons;
 }
 
+bool AnyPad(hid::IInputSystem* input) {
+  if (input) {
+    for (u32 user = 0; user < 4; ++user) {
+      if (input->GetPadInfo(user)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 Result<void> TitleApp::PrepareInstall(const InstallPaths&, const PrepareReport&) {
@@ -300,7 +311,7 @@ bool TitleApp::RunInstall() {
         bool other = false;
         const f64 now =
             std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        for (launch::MenuKey key : stop_reader.Sample(HeldButtons(input), 0, 0, now, &other)) {
+        for (launch::MenuKey key : stop_reader.Sample(HeldButtons(input), 0, 0, now, &other, AnyPad(input))) {
           if (stop_primed && open && key == launch::MenuKey::kBack) {
             cancel = true;
           }
@@ -346,7 +357,7 @@ bool TitleApp::RunInstall() {
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count();
         bool other = false;
-        for (launch::MenuKey key : reader.Sample(HeldButtons(input), 0, 0, now, &other)) {
+        for (launch::MenuKey key : reader.Sample(HeldButtons(input), 0, 0, now, &other, AnyPad(input))) {
           // A button already held when the message appeared is not an answer.
           retry = retry || (primed && key == launch::MenuKey::kAccept);
           quit = quit || (primed && key == launch::MenuKey::kBack);

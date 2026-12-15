@@ -233,7 +233,7 @@ namespace {
 
 // Attaches a virtual pad with A and the left stick (right) already held, before the driver opens
 // it, and returns the state the driver reads first. This is a pad held through boot.
-rex::hid::PadState FirstReadOfPadHeldBeforeOpen() {
+rex::hid::PadState FirstReadOfPadHeldBeforeOpen(u16* presses) {
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexhid-sdl3").has_value());
   REQUIRE(group.Connect().has_value());
@@ -265,12 +265,14 @@ rex::hid::PadState FirstReadOfPadHeldBeforeOpen() {
   // Held before the driver has opened the pad: no event will follow for either.
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   REQUIRE(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 20000));
+  REQUIRE(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY, 12000));
 
   const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
   REQUIRE(id != rex::hid::kInvalidPadDeviceID);
   auto state = driver->GetDeviceState(id);
   REQUIRE(state.has_value());
   const rex::hid::PadState result = *state;
+  *presses = driver->TakeDevicePresses(id);
 
   SDL_CloseJoystick(joystick);
   SDL_DetachVirtualJoystick(instance);
@@ -282,15 +284,19 @@ rex::hid::PadState FirstReadOfPadHeldBeforeOpen() {
 }  // namespace
 
 REX_TEST_CASE("sdl3 a button held before the pad is opened reads as held", "[hid][sdl3]") {
-  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen();
+  u16 presses = 0xFFFF;
+  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen(&presses);
   CHECK((state.buttons & rex::hid::kPadA) != 0);
   CHECK(state.thumb_lx > 15000);
+  CHECK(state.thumb_ly == static_cast<i16>(~12000));  // the y axis is inverted
+  CHECK(presses == 0);  // held, not a press
 }
 
 REX_TEST_CASE("sdl3 REXHID_SDL_SEED_HELD=0 leaves a pad held before open unseeded",
               "[hid][sdl3]") {
   rex::test::ScopedEnv off("REXHID_SDL_SEED_HELD", "0");
-  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen();
+  u16 presses = 0;
+  const rex::hid::PadState state = FirstReadOfPadHeldBeforeOpen(&presses);
   CHECK((state.buttons & rex::hid::kPadA) == 0);
   CHECK(state.thumb_lx == 0);
 }

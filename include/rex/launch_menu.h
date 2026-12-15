@@ -301,12 +301,17 @@ class REX_API PadKeyReader {
    * @param stick_y Left stick y, up positive.
    * @param now The time in seconds.
    * @param any_change Set true when anything went down that maps to no key.
+   * @param pad_present A real pad exists now. The sample in which a pad first exists primes the
+   *        reader: what it holds (a button held through boot, read from the pad as it opens)
+   *        is already held, not a press, until it is released and pressed again.
    * @return The keys, in order.
    */
-  std::vector<MenuKey> Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now, bool* any_change);
+  std::vector<MenuKey> Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now, bool* any_change,
+                              bool pad_present = true);
 
  private:
   u16 held_ = 0;
+  bool pad_seen_ = false;
   i32 dir_ = -1;  /**< The held direction, as MenuKey, -1 for none. */
   f64 next_repeat_ = 0;
 };

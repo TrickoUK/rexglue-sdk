@@ -523,6 +523,22 @@ REX_TEST_CASE("launch menu pad keys: edges, repeat while held, stick and other b
   CHECK(other);
 }
 
+REX_TEST_CASE("launch menu pad keys: a button held as the pad appears is not a press",
+              "[app][launch_menu]") {
+  using namespace rex::hid;
+  rex::launch::PadKeyReader reader;
+  bool other = false;
+  // No pad yet, then a pad that opens with A held through boot.
+  CHECK(reader.Sample(0, 0, 0, 0.0, &other, false).empty());
+  CHECK(reader.Sample(0, 0, 0, 0.1, &other, false).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 0.2, &other, true).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 0.3, &other, true).empty());
+  // Released and pressed again: one press.
+  CHECK(reader.Sample(0, 0, 0, 0.4, &other, true).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 0.5, &other, true) == std::vector<MenuKey>{MenuKey::kAccept});
+  CHECK(reader.Sample(kPadA, 0, 0, 0.6, &other, true).empty());
+}
+
 // ---- applying and saving ----
 
 REX_TEST_CASE("launch menu: a filtered save writes and removes only the named settings",

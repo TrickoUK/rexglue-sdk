@@ -222,10 +222,6 @@ void ApplyAxis(PadState& pad, int axis, i16 value) {
 // opened (held through boot) never produces one. Reads the device's present state into the pad
 // state so it counts as held. REXHID_SDL_SEED_HELD=0 turns this off.
 void SeedPadState(SDL_Gamepad* gamepad, PadState& pad) {
-  const char* off = std::getenv("REXHID_SDL_SEED_HELD");
-  if (off && off[0] == '0') {
-    return;
-  }
   for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
     if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(button))) {
       pad.buttons = static_cast<u16>(pad.buttons | ButtonBit(button));
@@ -248,6 +244,7 @@ struct SDL3InputDriver::State {
   };
 
   IDriverContext* context = nullptr;
+  bool seed_held = true;
   std::atomic<u64> revision{1};
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
@@ -362,10 +359,14 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
   controller.xinput_slot = GetXInputSlot(gamepad);
-  SeedPadState(gamepad, controller.state);
-  REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}, held buttons 0x{:04X}",
-               SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
-               SDL_GetGamepadProduct(gamepad), controller.xinput_slot, controller.state.buttons);
+  if (seed_held) {
+    SeedPadState(gamepad, controller.state);
+  }
+  REXHID_DEBUG(
+      "SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}, "
+      "held buttons 0x{:04X}",
+      SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
+      controller.xinput_slot, controller.state.buttons);
   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
     i32 free_index = 0;
     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
@@ -447,6 +448,10 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
 
   state_ = std::make_shared<State>();
   state_->context = &context;
+  {
+    const char* off = std::getenv("REXHID_SDL_SEED_HELD");
+    state_->seed_held = !(off && off[0] == '0');
+  }
   state_->running = true;
 
   std::filesystem::path mappings = mappings_file.Get();
