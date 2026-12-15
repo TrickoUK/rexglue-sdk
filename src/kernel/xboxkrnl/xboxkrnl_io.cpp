@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -852,31 +853,148 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
   return X_STATUS_SUCCESS;
 }
 
+/** Bytes of the console's DEVICE_OBJECT (fields to 0x24, the device queue, lock event, start key). */
+constexpr u32 kDeviceObjectSize = 0x50;
+/** The device object size before kernel.io_device_full_size, short of the console layout. */
+constexpr u32 kOldDeviceObjectSize = 0x24;
+/** The extension size before kernel.io_device_full_size, whatever the caller asked. */
+constexpr u32 kOldDeviceExtension = 0x1000;
 /**
- * Allocates a device structure for the XMountUtilityDrive XAM task, with a 0x1000 byte buffer
- * pointed to at offset 0x18.
- *
- * @param device_struct Unused.
- * @param r4 Unused.
- * @param r5 Unused.
- * @param r6 Unused.
- * @param r7 Unused.
- * @param out_struct Receives the guest address of the device structure.
- * @return X_STATUS_SUCCESS.
+ * Capacity of the volume served at a named device (kernel.title_device_volumes). The volume lives
+ * in host memory, so it is bounded well below the console's 2 GB cache partitions.
  */
-u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
-                         [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
-                         MappedU32 out_struct) {
-  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x24);
+constexpr u64 kDeviceVolumeCapacity = 0x20000000;
 
-  auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
-  memset(out, 0, 0x24);
+/**
+ * True for the device types whose MountedOrSelfDevice stays 0. The list follows Xenia Canary's
+ * IoCreateDevice (src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc, "from 17559").
+ */
+bool DeviceTypeNotSelfMounted(u32 device_type) {
+  constexpr std::array<u32, 17> kTypes = {7,  58, 62, 45, 2,  60, 61, 36, 64,
+                                          65, 66, 67, 68, 69, 70, 72, 73};
+  return std::ranges::find(kTypes, device_type) != kTypes.end();
+}
 
-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
-  memory::store<be_u32>(out + 0x18, out_guest2);
+/**
+ * Creates a device object as Xenia Canary does (src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc): one
+ * block of 0x50 bytes plus the extension asked, which follows the object at +0x50 (no extension
+ * for 0). Type 3, Size 0x50 plus the extension size, the driver object, MountedOrSelfDevice the
+ * object itself except for the device types Canary lists, Flags 0x10 (0x18 when named), the
+ * device type and a stack size of 1 (kernel.io_device_full_size; a title's own driver sends
+ * requests to its device through the driver object and stack size).
+ *
+ * The runtime does not dispatch I/O requests to a title's driver, so with
+ * kernel.title_device_volumes a named device gets a writable memory volume of its own at its name:
+ * opens below the name, or a link to it, reach that volume. A driver that serves a utility drive
+ * this way creates \Device\cache<n> and links cache: to it.
+ *
+ * @param driver_object The guest driver object, stored in the device.
+ * @param extension_size Bytes of the device extension.
+ * @param device_name The device name, an ANSI string, or 0 for an unnamed device.
+ * @param device_type The device type, stored in the device.
+ * @param characteristics Unused.
+ * @param out_device Receives the guest address of the device object.
+ * @return X_STATUS_SUCCESS, X_STATUS_OBJECT_NAME_COLLISION when the name is already a mount (a
+ *         live device's volume or any other), or X_STATUS_NO_MEMORY.
+ */
+u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
+                         GuestPtrT<X_ANSI_STRING> device_name, u32 device_type,
+                         [[maybe_unused]] u32 characteristics, MappedU32 out_device) {
+  auto& state = kernel::GetCurrentState();
+  auto* memory = state.GetAddressSpace();
+  const bool full_size = state.GetKernelSettings().io_device_full_size.Get();
+  const u64 block_bytes = full_size ? kDeviceObjectSize + ((u64{extension_size} + 7) & ~u64{7})
+                                    : kOldDeviceObjectSize;
+  if (block_bytes > 0x7FFFFFFF) {
+    return X_STATUS_NO_MEMORY;
+  }
 
-  *out_struct = out_guest;
+  std::string name;
+  if (device_name.GetGuestAddress() && state.GetKernelSettings().title_device_volumes.Get()) {
+    name = rex::string::utf8_canonicalize_guest_path(kernel::TranslateAnsiPath(memory, device_name));
+  }
+  if (!name.empty()) {
+    // Mount fails with kMountExists for any mount already at the name, so the check and the
+    // mount are one step.
+    filesystem::MountEntry entry;
+    entry.path = name;
+    entry.type = filesystem::ProviderType::kMemory;
+    entry.flags = filesystem::MountFlags::kWritable;
+    entry.memory_capacity = kDeviceVolumeCapacity;
+    if (auto mounted = state.GetFileSystem()->Mount(entry); !mounted) {
+      if (filesystem::CodeOf(mounted.error()) == filesystem::FileSystemError::kMountExists) {
+        return X_STATUS_OBJECT_NAME_COLLISION;
+      }
+      REXKRNL_WARN("IoCreateDevice: no volume mounted at '{}': {}", name, mounted.error().message);
+      return ToXStatus(mounted.error());
+    }
+  }
+
+  const u32 device = memory->SystemHeapAlloc(static_cast<u32>(block_bytes));
+  const u32 extension =
+      !device ? 0
+      : full_size ? (extension_size ? device + kDeviceObjectSize : 0)
+                  : memory->SystemHeapAlloc(kOldDeviceExtension);
+  if (!device || (!full_size && !extension)) {
+    if (device) {
+      memory->SystemHeapFree(device);
+    }
+    if (!name.empty()) {
+      (void)state.GetFileSystem()->Unmount(name);
+    }
+    return X_STATUS_NO_MEMORY;
+  }
+  auto* bytes = memory->TranslateVirtual<u8*>(device);
+  std::memset(bytes, 0, static_cast<size_t>(block_bytes));
+  memory::store<be_u32>(bytes + 0x18, extension);
+  if (full_size) {
+    constexpr u16 kIoTypeDevice = 3;
+    memory::store<be_u16>(bytes + 0x00, kIoTypeDevice);
+    memory::store<be_u16>(bytes + 0x02, static_cast<u16>(kDeviceObjectSize + extension_size));
+    memory::store<be_u32>(bytes + 0x08, driver_object);
+    memory::store<be_u32>(bytes + 0x0C, DeviceTypeNotSelfMounted(device_type) ? 0 : device);
+    memory::store<be_u32>(bytes + 0x14, device_name.GetGuestAddress() ? 0x18u : 0x10u);
+    bytes[0x1C] = static_cast<u8>(device_type);
+    bytes[0x1E] = 1;  // StackSize
+  } else {
+    std::memset(memory->TranslateVirtual<u8*>(extension), 0, kOldDeviceExtension);
+  }
+  REXKRNL_DEBUG("IoCreateDevice: '{}' type {:#x}, device {:08X} ({:#x} bytes), extension {:08X} "
+                "({:#x} asked){}",
+                name, device_type, device, block_bytes, extension, extension_size,
+                name.empty() ? "" : ", served by a memory volume");
+  if (full_size || !name.empty()) {
+    // Recorded so IoDeleteDevice frees the block (and unmounts a volume); the old layout keeps
+    // its old behaviour and is not freed.
+    state.GetSTFSDevices().AddTitleDevice(device, name);
+  }
+  *out_device = device;
   return X_STATUS_SUCCESS;
+}
+
+/**
+ * Deletes a device that IoCreateDevice created: unmounts the volume at its name and frees the
+ * block of the object and its extension. Addresses IoCreateDevice did not return are ignored.
+ *
+ * @param device_object The guest address of the device object.
+ */
+void IoDeleteDevice_entry(u32 device_object) {
+  auto& state = kernel::GetCurrentState();
+  auto name = state.GetSTFSDevices().TakeTitleDevice(device_object);
+  if (!name) {
+    return;
+  }
+  if (!name->empty()) {
+    if (auto unmounted = state.GetFileSystem()->Unmount(*name); !unmounted) {
+      REXKRNL_DEBUG("IoDeleteDevice: '{}' was not unmounted, {}", *name,
+                    unmounted.error().message);
+    }
+  }
+  // The object and its extension are one block (kernel.io_device_full_size), freed as Xenia
+  // Canary's IoDeleteDevice frees it. An old-layout device without a name was never recorded.
+  if (state.GetKernelSettings().io_device_full_size.Get()) {
+    state.GetAddressSpace()->SystemHeapFree(device_object);
+  }
 }
 
 /** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
@@ -1144,6 +1262,7 @@ REX_EXPORT(__imp__FscGetCacheElementCount, rex::kernel::xboxkrnl::FscGetCacheEle
 REX_EXPORT(__imp__FscSetCacheElementCount, rex::kernel::xboxkrnl::FscSetCacheElementCount_entry)
 REX_EXPORT(__imp__NtDeviceIoControlFile, rex::kernel::xboxkrnl::NtDeviceIoControlFile_entry)
 REX_EXPORT(__imp__IoCreateDevice, rex::kernel::xboxkrnl::IoCreateDevice_entry)
+REX_EXPORT(__imp__IoDeleteDevice, rex::kernel::xboxkrnl::IoDeleteDevice_entry)
 REX_EXPORT(__imp__IoDismountVolumeByFileHandle,
            rex::kernel::xboxkrnl::IoDismountVolumeByFileHandle_entry)
 REX_EXPORT(__imp__IoDismountVolumeByName, rex::kernel::xboxkrnl::IoDismountVolumeByName_entry)
@@ -1161,7 +1280,6 @@ REX_EXPORT_STUB(__imp__IoCallDriver);
 REX_EXPORT_STUB(__imp__IoCheckShareAccess);
 REX_EXPORT_STUB(__imp__IoCompleteRequest);
 REX_EXPORT_STUB(__imp__IoCreateFile);
-REX_EXPORT_STUB(__imp__IoDeleteDevice);
 REX_EXPORT_STUB(__imp__IoDismountVolume);
 REX_EXPORT_STUB(__imp__IoFreeIrp);
 REX_EXPORT_STUB(__imp__IoInitializeIrp);

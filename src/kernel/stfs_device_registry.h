@@ -66,7 +66,22 @@ class STFSDeviceRegistry : public NonCopyable {
    */
   [[nodiscard]] std::vector<std::string> TakeLocks();
 
-  /** Removes every volume and every count. */
+  /**
+   * Records the mount that IoCreateDevice made for a named device of a title's own driver.
+   *
+   * @param device_object The guest address of the device object.
+   * @param mount_path The mount path, the device name.
+   */
+  void AddTitleDevice(u32 device_object, std::string_view mount_path);
+
+  /**
+   * Forgets the mount of a device object that IoCreateDevice made.
+   *
+   * @return The mount path, nothing when the device has no mount of its own.
+   */
+  [[nodiscard]] std::optional<std::string> TakeTitleDevice(u32 device_object);
+
+  /** Removes every volume, every count and every title device. */
   void Reset();
 
  private:
@@ -81,6 +96,8 @@ class STFSDeviceRegistry : public NonCopyable {
   /** The lowercase device mount path of each lock count, keyed by the thread that holds it. */
   std::vector<std::pair<std::thread::id, std::string>> locks_;
   u64 next_serial_ = 1;
+  /** The device mount path of each title device object (AddTitleDevice). */
+  std::unordered_map<u32, std::string> title_devices_;
 };
 
 }  // namespace rex::kernel

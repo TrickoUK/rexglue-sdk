@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -1362,6 +1363,182 @@ REX_TEST_CASE("files: a title mounts an STFS device over a cache partition", "[k
   });
 }
 
+/** Creates a device with IoCreateDevice, as a file system driver linked into a title does. */
+static u32 CreateTitleDevice(Caller& c, std::string_view name, u32 extension_size,
+                             u32 device_type = 0x3D, u32* status_out = nullptr) {
+  const u32 out = c.Alloc(4);
+  const u32 status = c.Kernel("IoCreateDevice", {0x82000100, extension_size,
+                                                 name.empty() ? 0 : AllocAnsi(c, name),
+                                                 device_type, 0x2000, out});
+  if (status_out) {
+    *status_out = status;
+  }
+  return status == 0 ? c.Load32(out) : 0;
+}
+
+REX_TEST_CASE("files: a named device from IoCreateDevice is a volume a link reaches",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 device = CreateTitleDevice(c, "\\Device\\cache1", 0x2400);
+    REQUIRE(device != 0);
+    CHECK((c.Load32(device) >> 16) == 3);
+    CHECK(c.Load32(device + 8) == 0x82000100);
+    const u32 extension = c.Load32(device + 0x18);
+    CHECK(extension != 0);
+    // The title writes the whole extension it asked for, and fields past 0x24 of the device.
+    c.Store32(extension + 0x2400 - 4, 0x11223344);
+    c.Store32(device + 0x24, 0x200);
+    CHECK(c.Load32(extension + 0x2400 - 4) == 0x11223344);
+
+    CHECK(c.Kernel("ObCreateSymbolicLink",
+                   {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache1")}) == 0);
+    CHECK(c.Kernel("NtCreateFile", {c.Alloc(4), 0x80100000, c.AllocAttributes("cache:\\$cache$"),
+                                    c.Alloc(8), 0, 0, 3, 2, 0x21}) == 0);
+    // The volume is bounded (512 MB), not the 2 GB of a cache partition.
+    const u32 root = OpenFileHandle(c, "cache:\\", 0x100001, 3, 0x800021);
+    const u32 info = c.Alloc(0x18);
+    CHECK(c.Kernel("NtQueryVolumeInformationFile", {root, c.Alloc(8), info, 0x18, 3}) == 0);
+    CHECK(u64{c.Load32(info + 4)} * c.Load32(info + 0x10) * c.Load32(info + 0x14) == 0x20000000);
+    CHECK(c.Kernel("NtClose", {root}) == 0);
+    const u32 bytes = FillBytes(c, 16, 0x70);
+    WriteCacheFile(c, "cache:\\$cache$\\c.bin", bytes);
+    CheckCacheFile(c, "cache:\\$cache$\\c.bin", bytes);
+
+    // A second device of the same name is refused while the first one lives.
+    CHECK(CreateTitleDevice(c, "\\Device\\cache1", 0x100) == 0);
+    CHECK(c.Kernel("ObDeleteSymbolicLink", {AllocAnsi(c, "\\??\\cache:")}) == 0);
+    c.Kernel("IoDeleteDevice", {device});
+    CHECK_FALSE(CacheFileExists(c, "\\Device\\cache1\\$cache$\\c.bin"));
+    const u32 again = CreateTitleDevice(c, "\\Device\\cache1", 0x100);
+    CHECK(again != 0);
+    CHECK_FALSE(CacheFileExists(c, "\\Device\\cache1\\$cache$\\c.bin"));
+    c.Kernel("IoDeleteDevice", {again});
+  });
+}
+
+REX_TEST_CASE("files: IoCreateDevice refuses a name that is already a mount",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  rex::filesystem::MountEntry entry;
+  entry.path = "\\Device\\cache0";
+  entry.type = rex::filesystem::ProviderType::kMemory;
+  entry.flags = rex::filesystem::MountFlags::kWritable;
+  REQUIRE(fixture.GetRuntime().GetFileSystem().Mount(entry));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 bytes = FillBytes(c, 16, 0x30);
+    WriteCacheFile(c, "\\Device\\cache0\\before.bin", bytes);
+    u32 status = 0;
+    CHECK(CreateTitleDevice(c, "\\Device\\cache0", 0x330, 0x3D, &status) == 0);
+    CHECK(status == rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
+    CheckCacheFile(c, "\\Device\\cache0\\before.bin", bytes);
+  });
+}
+
+namespace {
+/** Bytes the guest heap holds at an address, 0 when it holds nothing there. */
+u32 AllocatedSize(Caller& c, u32 address) {
+  auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+  auto* heap = memory->LookupHeap(address);
+  u32 size = 0;
+  return heap && heap->QuerySize(address, &size) ? size : 0;
+}
+
+/**
+ * True when an unnamed device of extension 0x2400 is laid out as Xenia Canary builds it: the
+ * extension right after the 0x50 byte object, Size 0x50 plus the extension, type 3, the driver,
+ * MountedOrSelfDevice 0 for type 0x3D, flags 0x10, the device type and stack size 1.
+ */
+bool DeviceHasRoom(Caller& c) {
+  const u32 device = CreateTitleDevice(c, "", 0x2400);
+  REQUIRE(device != 0);
+  const u32 extension = c.Load32(device + 0x18);
+  REQUIRE(extension != 0);
+  return extension == device + 0x50 && AllocatedSize(c, device) >= 0x50 + 0x2400 &&
+         c.Load32(device) == 0x00032450 && c.Load32(device + 8) == 0x82000100 &&
+         c.Load32(device + 0x0C) == 0 && c.Load32(device + 0x14) == 0x10 &&
+         (c.Load32(device + 0x1C) >> 24) == 0x3D && ((c.Load32(device + 0x1C) >> 8) & 0xFF) == 1;
+}
+}  // namespace
+
+REX_TEST_CASE("files: IoCreateDevice gives the extension size asked and fills the device header",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) { CHECK(DeviceHasRoom(c)); });
+}
+
+REX_TEST_CASE("files: IoCreateDevice points a device at itself, names flags and sizes as asked",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 plain = CreateTitleDevice(c, "", 0, 0x20);
+    REQUIRE(plain != 0);
+    CHECK(c.Load32(plain + 0x0C) == plain);
+    CHECK(c.Load32(plain + 0x18) == 0);
+    CHECK((c.Load32(plain) & 0xFFFF) == 0x50);
+    const u32 named = CreateTitleDevice(c, "\\Device\\cache1", 8, 0x20);
+    REQUIRE(named != 0);
+    CHECK(c.Load32(named + 0x14) == 0x18);
+    c.Kernel("IoDeleteDevice", {named});
+    u32 status = 0;
+    CHECK(CreateTitleDevice(c, "", 0x90000000, 0x20, &status) == 0);
+    CHECK(status == rex::kernel::X_STATUS_NO_MEMORY);
+  });
+}
+
+REX_TEST_CASE("files: IoDeleteDevice frees the block IoCreateDevice made", "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 first = CreateTitleDevice(c, "", 0x3000, 0x20);
+    REQUIRE(first != 0);
+    CHECK(AllocatedSize(c, first) >= 0x3050);
+    c.Kernel("IoDeleteDevice", {first});
+    CHECK(AllocatedSize(c, first) == 0);
+    // Many creates and deletes, named and unnamed, leave the heap's reserved pages where they
+    // were (the name and the out pointer are allocated before the count is taken).
+    const u32 name = AllocAnsi(c, "\\Device\\cache1");
+    const u32 out = c.Alloc(4);
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeap(first);
+    REQUIRE(heap != nullptr);
+    const u32 reserved = heap->GetReservedPageCount();
+    for (int i = 0; i < 64; ++i) {
+      REQUIRE(c.Kernel("IoCreateDevice", {0x82000100, 0x3000, i % 2 ? name : 0, 0x20, 0, out}) == 0);
+      const u32 device = c.Load32(out);
+      CHECK(AllocatedSize(c, device) >= 0x3050);
+      c.Kernel("IoDeleteDevice", {device});
+      CHECK(AllocatedSize(c, device) == 0);
+    }
+    CHECK(heap->GetReservedPageCount() == reserved);
+    // An address IoCreateDevice did not return is left alone.
+    const u32 other = c.Alloc(0x100);
+    c.Kernel("IoDeleteDevice", {other});
+  });
+}
+
+REX_TEST_CASE("files: kernel.io_device_full_size=false keeps the old object and extension",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().io_device_full_size.Set(false));
+  fixture.RunOnGuestThread([](Caller& c) { CHECK_FALSE(DeviceHasRoom(c)); });
+}
+
+REX_TEST_CASE("files: by default a named device from IoCreateDevice has no volume",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 device = CreateTitleDevice(c, "\\Device\\cache0", 0x100);
+    REQUIRE(device != 0);
+    CHECK(c.Load32(device + 0x18) != 0);
+    CHECK(c.Kernel("ObCreateSymbolicLink",
+                   {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache0")}) == 0);
+    CHECK_FALSE(CacheFileExists(c, "cache:\\"));
+  });
+}
+
 REX_TEST_CASE("files: StfsCreateDevice keeps the files for its own descriptor and refuses another",
               "[kernel][files]") {
   KernelFixture fixture;
@@ -2222,4 +2399,63 @@ REX_TEST_CASE("files: MoveFileA and RemoveDirectoryA set the last error when the
     CHECK(thread->GetLastError() != 0);
   });
   CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "n.bin"));
+}
+
+namespace {
+/** Writes a made-up XEX2 header of 0x1000 bytes to a file and returns its path. */
+std::string WriteFakeXex(Caller& c, std::string_view path, u32 magic) {
+  const u32 bytes = c.Alloc(0x1000);
+  for (u32 offset = 0; offset < 0x1000; offset += 4) {
+    c.Store32(bytes + offset, 0xA0000000 | offset);
+  }
+  c.Store32(bytes, magic);
+  c.Store32(bytes + 8, 0x1000);      // header size
+  c.Store32(bytes + 0x10, 0x200);    // security info offset
+  const u32 handle = CreateFileHandle(c, path, kReadWriteAccess, 0, 2, 0x20);
+  CHECK(WriteAt(c, handle, bytes, 0x1000, 0) == 0);
+  CHECK(c.Kernel("NtClose", {handle}) == 0);
+  return std::string(path);
+}
+
+void MountWritableCache(KernelFixture& fixture) {
+  rex::filesystem::MountEntry entry;
+  entry.path = "\\Device\\cache0";
+  entry.type = rex::filesystem::ProviderType::kMemory;
+  entry.flags = rex::filesystem::MountFlags::kWritable;
+  REQUIRE(fixture.GetRuntime().GetFileSystem().Mount(entry));
+}
+}  // namespace
+
+REX_TEST_CASE("files: XexLoadImageHeaders reads the headers of an image", "[kernel][files]") {
+  KernelFixture fixture;
+  MountWritableCache(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const std::string good = WriteFakeXex(c, "\\Device\\cache0\\a.xex", 0x58455832);
+    const std::string bad = WriteFakeXex(c, "\\Device\\cache0\\b.xex", 0x58455831);
+    const u32 buffer = c.Alloc(0x10000);
+    CHECK(c.Kernel("XexLoadImageHeaders", {AllocAnsi(c, good), buffer, 0x10000}) == 0);
+    CHECK(c.Load32(buffer) == 0x58455832);
+    CHECK(c.Load32(buffer + 8) == 0x1000);
+    CHECK(c.Load32(buffer + 0x10) == buffer + 0x200);
+    CHECK(c.Load32(c.Load32(buffer + 0x10) + 0x140) == (0xA0000000 | 0x340));
+    CHECK(c.Load32(buffer + 0xFFC) == (0xA0000000 | 0xFFC));
+    CHECK(c.Kernel("XexLoadImageHeaders", {AllocAnsi(c, good), buffer, 0x800}) ==
+          rex::kernel::X_STATUS_BUFFER_TOO_SMALL);
+    CHECK(c.Kernel("XexLoadImageHeaders", {AllocAnsi(c, bad), buffer, 0x10000}) == 0xC000007B);
+    CHECK(c.Kernel("XexLoadImageHeaders",
+                   {AllocAnsi(c, "\\Device\\cache0\\none.xex"), buffer, 0x10000}) != 0);
+  });
+}
+
+REX_TEST_CASE("files: kernel.xex_load_image_headers=false leaves XexLoadImageHeaders unimplemented",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  MountWritableCache(fixture);
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().xex_load_image_headers.Set(false));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const std::string good = WriteFakeXex(c, "\\Device\\cache0\\a.xex", 0x58455832);
+    const u32 buffer = c.Alloc(0x10000);
+    CHECK(c.Kernel("XexLoadImageHeaders", {AllocAnsi(c, good), buffer, 0x10000}) == 0xC0000002);
+    CHECK(c.Load32(buffer) != 0x58455832);
+  });
 }

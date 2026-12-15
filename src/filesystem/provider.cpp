@@ -156,7 +156,11 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
     }
     case ProviderType::kMemory: {
       const bool writable = HasFlags(entry.flags, MountFlags::kWritable);
-      provider->layers_.push_back(std::make_unique<MemoryLayer>(MemoryLayerOptions{}));
+      MemoryLayerOptions options;
+      if (entry.memory_capacity) {
+        options.capacity = entry.memory_capacity;
+      }
+      provider->layers_.push_back(std::make_unique<MemoryLayer>(options));
       provider->write_layer_ = writable ? 0 : kNoLayer;
       break;
     }

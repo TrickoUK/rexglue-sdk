@@ -79,10 +79,27 @@ std::vector<std::string> STFSDeviceRegistry::TakeLocks() {
   return taken;
 }
 
+void STFSDeviceRegistry::AddTitleDevice(u32 device_object, std::string_view mount_path) {
+  std::lock_guard lock(mutex_);
+  title_devices_[device_object] = std::string(mount_path);
+}
+
+std::optional<std::string> STFSDeviceRegistry::TakeTitleDevice(u32 device_object) {
+  std::lock_guard lock(mutex_);
+  auto found = title_devices_.find(device_object);
+  if (found == title_devices_.end()) {
+    return std::nullopt;
+  }
+  std::string path = std::move(found->second);
+  title_devices_.erase(found);
+  return path;
+}
+
 void STFSDeviceRegistry::Reset() {
   std::lock_guard lock(mutex_);
   volumes_.clear();
   locks_.clear();
+  title_devices_.clear();
 }
 
 }  // namespace rex::kernel

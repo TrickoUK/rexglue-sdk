@@ -24,6 +24,13 @@
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
 #include <rex/kernel/types/xex.h>
+#include <rex/kernel/types/io.h>
+#include <rex/kernel/kernel_settings.h>
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/file_system.h>
+#include <rex/memory.h>
+#include <span>
+#include <string>
 #include <rex/kernel/object/object_table.h>
 
 namespace rex::kernel::xboxkrnl {
@@ -217,9 +224,72 @@ void ExRegisterTitleTerminateNotification_entry(GuestPtrT<X_EX_TITLE_TERMINATE_R
   }
 }
 
-u32 XexLoadImageHeaders_entry(MappedString path, [[maybe_unused]] MappedVoid headers) {
-  REX_KERNEL_STUB("XexLoadImageHeaders({})", path.GetValue());
-  return X_STATUS_NOT_IMPLEMENTED;
+/**
+ * Reads the headers of an executable image into a buffer, as Xenia does: the first 0x800 bytes,
+ * which must start with XEX2, then the rest of the header size they give (0x800 to 0x10000 in steps
+ * of 0x800). The security info offset at 0x10 becomes its guest address in the buffer, which is how
+ * the only known caller reads it (Xenia leaves it an offset, and that caller then reads near
+ * address 0). kernel.xex_load_image_headers=false keeps the old answer, X_STATUS_NOT_IMPLEMENTED.
+ *
+ * @param path The image path, an ANSI string.
+ * @param header Receives the headers.
+ * @param buffer_size The bytes the buffer holds.
+ * @return The status: X_STATUS_BUFFER_TOO_SMALL below 0x800 or below the header size,
+ *         X_STATUS_INVALID_IMAGE_FORMAT (0xC000007B) for a file that is no XEX2 image, or the
+ *         open or read error.
+ */
+u32 XexLoadImageHeaders_entry(GuestPtrT<X_ANSI_STRING> path, u32 header, u32 buffer_size) {
+  auto& state = kernel::GetCurrentState();
+  auto* memory = state.GetAddressSpace();
+  const std::string target = kernel::TranslateAnsiPath(memory, path);
+  if (!state.GetKernelSettings().xex_load_image_headers.Get()) {
+    REX_KERNEL_STUB("XexLoadImageHeaders({})", target);
+    return X_STATUS_NOT_IMPLEMENTED;
+  }
+  constexpr u32 kFirstRead = 0x800;
+  constexpr u32 kLargestHeader = 0x10000;
+  constexpr u32 kXex2Magic = 0x58455832;  // "XEX2"
+  constexpr X_STATUS kInvalidImageFormat = 0xC000007B;
+  if (buffer_size < kFirstRead || !header) {
+    return X_STATUS_BUFFER_TOO_SMALL;
+  }
+  auto opened = state.GetFileSystem()->Open(target, {});
+  if (!opened) {
+    REXKRNL_DEBUG("XexLoadImageHeaders('{}'): {}", target, opened.error().message);
+    return ToXStatus(opened.error());
+  }
+  auto& file = *opened->file;
+  u8* out = memory->TranslateVirtual<u8*>(header);
+  auto read = file.Read(std::span<u8>(out, kFirstRead), 0);
+  if (!read || *read < 0x18) {
+    return read ? kInvalidImageFormat : ToXStatus(read.error());
+  }
+  if (memory::load<be_u32>(out) != kXex2Magic) {
+    return kInvalidImageFormat;
+  }
+  const u32 header_size = memory::load<be_u32>(out + 8);
+  if (header_size < kFirstRead || header_size > kLargestHeader || (header_size & 0x7FF) != 0) {
+    return kInvalidImageFormat;
+  }
+  if (header_size > buffer_size) {
+    return X_STATUS_BUFFER_TOO_SMALL;
+  }
+  if (header_size > kFirstRead) {
+    auto rest = file.Read(std::span<u8>(out + kFirstRead, header_size - kFirstRead), kFirstRead);
+    if (!rest) {
+      return ToXStatus(rest.error());
+    }
+  }
+  // Callers read the security info through the field at 0x10 as an address (a utility drive
+  // library copies the media ID from it + 0x140), so it is relocated into the buffer.
+  const u32 security_offset = memory::load<be_u32>(out + 0x10);
+  if (security_offset >= header_size) {
+    return kInvalidImageFormat;
+  }
+  memory::store<be_u32>(out + 0x10, header + security_offset);
+  REXKRNL_DEBUG("XexLoadImageHeaders('{}'): {:#x} header bytes at {:08X}, security info at {:08X}",
+                target, header_size, header, header + security_offset);
+  return X_STATUS_SUCCESS;
 }
 
 }  // namespace rex::kernel::xboxkrnl
