@@ -508,8 +508,9 @@ bool LaunchMenuState::NeedsRestart() const {
 std::vector<MenuKey> PadKeyReader::Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now,
                                           bool* any_change, bool pad_present) {
   std::vector<MenuKey> keys;
-  if (pad_present && !pad_seen_) {
-    pad_seen_ = true;
+  const bool priming = pad_present && !pad_seen_;
+  pad_seen_ = pad_present;  // a pad that went away is primed again when it comes back
+  if (priming) {
     held_ = buttons;
   }
   const u16 pressed = static_cast<u16>(buttons & ~held_);
@@ -535,7 +536,11 @@ std::vector<MenuKey> PadKeyReader::Sample(u16 buttons, i32 stick_x, i32 stick_y,
   } else if (stick_x <= -kStickThreshold) {
     dir = static_cast<i32>(MenuKey::kLeft);
   }
-  if (dir != dir_) {
+  if (priming) {
+    // Held as the pad appeared: no key, and no repeat until it is let go.
+    dir_ = dir;
+    next_repeat_ = std::numeric_limits<f64>::infinity();
+  } else if (dir != dir_) {
     dir_ = dir;
     if (dir >= 0) {
       keys.push_back(static_cast<MenuKey>(dir));

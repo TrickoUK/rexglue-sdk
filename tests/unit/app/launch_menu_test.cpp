@@ -539,6 +539,31 @@ REX_TEST_CASE("launch menu pad keys: a button held as the pad appears is not a p
   CHECK(reader.Sample(kPadA, 0, 0, 0.6, &other, true).empty());
 }
 
+REX_TEST_CASE("launch menu pad keys: a direction held as the pad appears is no key; a reconnect "
+              "primes again",
+              "[app][launch_menu]") {
+  using namespace rex::hid;
+  rex::launch::PadKeyReader reader;
+  bool other = false;
+  CHECK(reader.Sample(0, 0, 0, 0.0, &other, false).empty());
+  // The pad appears with the d-pad down held: no key, and no repeat while it stays held.
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 0.1, &other, true).empty());
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 0.2, &other, true).empty());
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 5.0, &other, true).empty());
+  CHECK(reader.Sample(0, 0, 0, 5.1, &other, true).empty());
+  CHECK(reader.Sample(kPadDPadDown, 0, 0, 5.2, &other, true) ==
+        std::vector<MenuKey>{MenuKey::kDown});
+  // The same for a stick held as the pad appears.
+  rex::launch::PadKeyReader stick;
+  CHECK(stick.Sample(0, 0, 30000, 0.1, &other, true).empty());
+  CHECK(stick.Sample(0, 0, 30000, 3.0, &other, true).empty());
+  // The pad goes away and comes back with A held: primed again, no press.
+  CHECK(reader.Sample(0, 0, 0, 6.0, &other, false).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 6.1, &other, true).empty());
+  CHECK(reader.Sample(0, 0, 0, 6.2, &other, true).empty());
+  CHECK(reader.Sample(kPadA, 0, 0, 6.3, &other, true) == std::vector<MenuKey>{MenuKey::kAccept});
+}
+
 // ---- applying and saving ----
 
 REX_TEST_CASE("launch menu: a filtered save writes and removes only the named settings",

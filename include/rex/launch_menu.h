@@ -303,7 +303,10 @@ class REX_API PadKeyReader {
    * @param any_change Set true when anything went down that maps to no key.
    * @param pad_present A real pad exists now. The sample in which a pad first exists primes the
    *        reader: what it holds (a button held through boot, read from the pad as it opens)
-   *        is already held, not a press, until it is released and pressed again.
+   *        is already held, not a press, until it is released and pressed again; so is a
+   *        d-pad direction or stick held then. The default (true) primes on the very first
+   *        sample, so a button held then is not a press. A false sample forgets the pad: it is
+   *        primed again when it comes back.
    * @return The keys, in order.
    */
   std::vector<MenuKey> Sample(u16 buttons, i32 stick_x, i32 stick_y, f64 now, bool* any_change,
