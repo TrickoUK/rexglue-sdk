@@ -1489,6 +1489,36 @@ REX_TEST_CASE("files: IoCreateDevice points a device at itself, names flags and 
   });
 }
 
+REX_TEST_CASE("files: IoDeleteDevice frees the block IoCreateDevice made", "[kernel][files]") {
+  KernelFixture fixture;
+  REQUIRE(StateOf(fixture.GetRuntime()).GetKernelSettings().title_device_volumes.Set(true));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 first = CreateTitleDevice(c, "", 0x3000, 0x20);
+    REQUIRE(first != 0);
+    CHECK(AllocatedSize(c, first) >= 0x3050);
+    c.Kernel("IoDeleteDevice", {first});
+    CHECK(AllocatedSize(c, first) == 0);
+    // Many creates and deletes, named and unnamed, leave the heap's reserved pages where they
+    // were (the name and the out pointer are allocated before the count is taken).
+    const u32 name = AllocAnsi(c, "\\Device\\cache1");
+    const u32 out = c.Alloc(4);
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeap(first);
+    REQUIRE(heap != nullptr);
+    const u32 reserved = heap->GetReservedPageCount();
+    for (int i = 0; i < 64; ++i) {
+      REQUIRE(c.Kernel("IoCreateDevice", {0x82000100, 0x3000, i % 2 ? name : 0, 0x20, 0, out}) == 0);
+      const u32 device = c.Load32(out);
+      CHECK(AllocatedSize(c, device) >= 0x3050);
+      c.Kernel("IoDeleteDevice", {device});
+      CHECK(AllocatedSize(c, device) == 0);
+    }
+    CHECK(heap->GetReservedPageCount() == reserved);
+    // An address IoCreateDevice did not return is left alone.
+    const u32 other = c.Alloc(0x100);
+    c.Kernel("IoDeleteDevice", {other});
+  });
+}
+
 REX_TEST_CASE("files: kernel.io_device_full_size=false keeps the old object and extension",
               "[kernel][files]") {
   KernelFixture fixture;

@@ -370,7 +370,7 @@ struct HeldRefusal {
 bool RefuseAfterOtherSuspend(rex::u64, void* context) {
   auto* held = static_cast<HeldRefusal*>(context);
   held->in_filter.store(true);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
   while (!held->other_suspended.load() && std::chrono::steady_clock::now() < deadline) {
   }
   return false;
@@ -400,6 +400,8 @@ REX_TEST_CASE("A Suspend that lands while a refused SuspendIf is pending keeps t
   });
   CHECK_FALSE(thread->SuspendIf(&RefuseAfterOtherSuspend, &held));
   other.join();
+  // The other Suspend landed while the refusal was pending, not after it.
+  CHECK(held.other_suspended.load());
   // Only the refused call's count is undone: the other Suspend still holds the thread.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   const rex::u64 parked = progress.load();

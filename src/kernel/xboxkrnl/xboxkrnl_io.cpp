@@ -963,7 +963,9 @@ u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
                 "({:#x} asked){}",
                 name, device_type, device, block_bytes, extension, extension_size,
                 name.empty() ? "" : ", served by a memory volume");
-  if (!name.empty()) {
+  if (full_size || !name.empty()) {
+    // Recorded so IoDeleteDevice frees the block (and unmounts a volume); the old layout keeps
+    // its old behaviour and is not freed.
     state.GetSTFSDevices().AddTitleDevice(device, name);
   }
   *out_device = device;
@@ -971,17 +973,27 @@ u32 IoCreateDevice_entry(u32 driver_object, u32 extension_size,
 }
 
 /**
- * Deletes a device that IoCreateDevice created, with the volume mounted at its name.
+ * Deletes a device that IoCreateDevice created: unmounts the volume at its name and frees the
+ * block of the object and its extension. Addresses IoCreateDevice did not return are ignored.
  *
  * @param device_object The guest address of the device object.
  */
 void IoDeleteDevice_entry(u32 device_object) {
   auto& state = kernel::GetCurrentState();
-  if (auto name = state.GetSTFSDevices().TakeTitleDevice(device_object)) {
+  auto name = state.GetSTFSDevices().TakeTitleDevice(device_object);
+  if (!name) {
+    return;
+  }
+  if (!name->empty()) {
     if (auto unmounted = state.GetFileSystem()->Unmount(*name); !unmounted) {
       REXKRNL_DEBUG("IoDeleteDevice: '{}' was not unmounted, {}", *name,
                     unmounted.error().message);
     }
+  }
+  // The object and its extension are one block (kernel.io_device_full_size), freed as Xenia
+  // Canary's IoDeleteDevice frees it. An old-layout device without a name was never recorded.
+  if (state.GetKernelSettings().io_device_full_size.Get()) {
+    state.GetAddressSpace()->SystemHeapFree(device_object);
   }
 }
 
