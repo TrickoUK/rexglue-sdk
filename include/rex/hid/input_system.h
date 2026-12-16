@@ -52,9 +52,9 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * counts once, from the driver listed first in hid.drivers. User 0 always has a pad, a neutral
  * one when nothing else is present. Without focus or input capture the keyboard and mouse source
  * reads neutral. Without focus the pads read neutral unless background_input is on.
- * AcquireUIBlock makes every user neutral. Any thread.
+ * AcquireUIBlock makes every user neutral, except to ReadUIPad. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 9)
+REX_DECLARE_INTERFACE(IInputSystem, 10)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -67,6 +67,12 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
      * background_input is on, and for the keyboard and mouse source without focus or capture.
      */
     PadState state;
+  };
+
+  /** A user's controllers as the host's own UI reads them, see ReadUIPad. */
+  struct UIPadReading {
+    PadState state;  /**< After deadzone and guide masking, the UI block ignored. */
+    u16 presses = 0; /**< The buttons that went down since the last ReadUIPad, short taps too. */
   };
 
   virtual InputSettings& GetSettings() = 0;
@@ -88,6 +94,20 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    * @return The button bits of PadButton, or kNotFound when no pad is assigned to the user.
    */
   [[nodiscard]] virtual Result<u16> TakePadPresses(u32 user) = 0;
+
+  /**
+   * Reads a user's controllers for a dialog of the host, which shows while a UI block hides them
+   * from the title. A UI block does not change the result. Focus and background_input count as in
+   * GetState. What a controller holds at the first read since it connected, or since the focus came
+   * back, is at rest here until it is let go: it was not pressed for the dialog. The keyboard and
+   * mouse source is left out: a dialog gets keys as window events. The
+   * title's view is untouched: its packets, its presses (TakePadPresses) and what is masked after a
+   * block. One consumer takes the presses.
+   *
+   * @param user Slot 0 to 3.
+   * @return The reading, or kNotFound when the user has no controller.
+   */
+  [[nodiscard]] virtual Result<UIPadReading> ReadUIPad(u32 user) = 0;
 
   /**
    * Returns the capabilities of a user's pad, with the guide bit cleared when guide_button is off,
@@ -137,6 +157,10 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    */
   virtual void AcquireUIBlock() = 0;
 
+  /**
+   * Ends one block. What is held as the last one ends (buttons, sticks, triggers) stays at rest for
+   * the title until it is let go.
+   */
   virtual void ReleaseUIBlock() = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;

@@ -761,6 +761,214 @@ REX_TEST_CASE("a text prompt returns the accepted text", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("the pad answers a prompt that hides it from the title", "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  int calls = 0;
+  rex::ui::PromptResult answer;
+  ui.ShowPrompt({.title = "Pick",
+                 .buttons = {"First", "Second", "Third"},
+                 .default_button = 1,
+                 .cancelable = true},
+                [&](rex::ui::PromptResult result) {
+                  ++calls;
+                  answer = std::move(result);
+                });
+  // A is held as the prompt opens: no answer.
+  Frames(app, ui, renderer, 4);
+  CHECK(calls == 0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  g_fake[0].states[1] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadDPadRight);
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 0);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  g_fake[0].presses[1] = rex::hid::kPadA;
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK_FALSE(answer.canceled);
+  CHECK(answer.button == 2);
+  CHECK_FALSE(ui.HasDialogs());
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  // The press that answered is not one the title sees, while it is held or after.
+  CHECK(input.GetState(0)->state.buttons == 0);
+  CHECK(*input.TakePadPresses(0) == 0);
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  CHECK(*input.TakePadPresses(0) == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a stick held as a prompt closes does not reach the title", "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  int calls = 0;
+  ui.ShowPrompt({.title = "Pick", .buttons = {"First", "Second"}},
+                [&](const rex::ui::PromptResult&) { ++calls; });
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  g_fake[0].states[1].thumb_ly = -32000;
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK(input.GetState(0)->state.thumb_ly == 0);
+  CHECK_FALSE(input.GetKeystroke(0, rex::hid::KeystrokeSource::kPad).has_value());
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.thumb_ly == 0);
+  g_fake[0].states[1].thumb_ly = -32000;
+  CHECK(input.GetState(0)->state.thumb_ly == -32000);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a button held as its pad connects or the focus returns answers no prompt",
+              "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  ui.ShowPrompt({.title = "Pick", .buttons = {"First", "Second"}},
+                [&](const rex::ui::PromptResult&) { ++calls; });
+  Frames(app, ui, renderer, 2);
+
+  // A second pad, with A down.
+  g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+  g_fake[0].devices.push_back(rex::test_input::MakePad(2, 1));
+  ++g_fake[0].revision;
+  Frames(app, ui, renderer, 3);
+  CHECK(calls == 0);
+  g_fake[0].states[2] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 0);
+
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverFocus(true);
+  app.Pump();
+  Frames(app, ui, renderer, 3);
+  CHECK(calls == 0);
+
+  g_fake[0].states[1] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 1);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a title polling its pad does not block a prompt", "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  // As SDL's driver, whose read of a pad goes through the UI thread.
+  g_fake[0].on_pump = [] { (void)g_fake[0].context->RunOnUIThread([] {}); };
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  ui.ShowPrompt({.title = "Pick", .buttons = {"First", "Second"}},
+                [&](const rex::ui::PromptResult&) { ++calls; });
+  std::atomic<bool> stop{false};
+  std::atomic<bool> stopped{false};
+  std::atomic<int> reads{0};
+  std::thread title([&] {
+    while (!stop) {
+      (void)app.GetInput().GetState(0);
+      ++reads;
+    }
+    stopped = true;
+  });
+  for (int i = 0; i < 100 || reads < 10; ++i) {
+    Frames(app, ui, renderer, 1);
+  }
+  stop = true;
+  while (!stopped) {
+    app.Pump();  // The last read waits for this thread.
+  }
+  title.join();
+  CHECK(calls == 0);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  Frames(app, ui, renderer, 3);
+  CHECK(calls == 1);
+  g_fake[0].on_pump = nullptr;
+  app.Shutdown();
+}
+
+REX_TEST_CASE("Esc cancels a cancelable prompt and leaves another open", "[ui][prompt]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  for (const bool cancelable : {false, true}) {
+    int calls = 0;
+    bool canceled = false;
+    ui.ShowPrompt({.title = "Pick", .buttons = {"A", "B"}, .cancelable = cancelable},
+                  [&](const rex::ui::PromptResult& result) {
+                    ++calls;
+                    canceled = result.canceled;
+                  });
+    Frames(app, ui, renderer, 4);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kEscape);
+    app.Pump();
+    Frames(app, ui, renderer, 2);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kEscape);
+    app.Pump();
+    Frames(app, ui, renderer, 2);
+    CHECK(calls == (cancelable ? 1 : 0));
+    CHECK(ui.HasDialogs() == !cancelable);
+    ui.CancelPrompts();
+    CHECK(calls == 1);
+    CHECK(canceled);
+  }
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a text prompt asks the window for typed characters", "[ui][prompt]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  ui.ShowPrompt({.title = "Pick"}, [](const rex::ui::PromptResult&) {});
+  Frames(app, ui, renderer, 3);
+  CHECK_FALSE(g_ui.text_input);
+  ui.CancelPrompts();
+  ui.ShowPrompt({.title = "Name", .text_input = true}, [](const rex::ui::PromptResult&) {});
+  Frames(app, ui, renderer, 3);
+  CHECK(g_ui.text_input);
+  ui.CancelPrompts();
+  CHECK_FALSE(g_ui.text_input);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("with no ImGui context current the window opens, takes input and closes",
               "[ui][imgui]") {
   RunWithCallerContext(nullptr);

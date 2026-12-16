@@ -115,11 +115,13 @@ void CheckNoFailures() {
 class FixtureApp final : public rex::test::ObjectApp<codegen::ToolApp> {
  public:
   FixtureApp(std::string_view app_name, std::filesystem::path app_root,
-             std::vector<IModule*> providers, std::string audio_driver, std::string ui_driver)
+             std::vector<IModule*> providers, std::string audio_driver, std::string ui_driver,
+             std::string input_driver)
       : ObjectApp(app_name, std::move(app_root)),
         providers_(std::move(providers)),
         audio_driver_(std::move(audio_driver)),
-        ui_driver_(std::move(ui_driver)) {}
+        ui_driver_(std::move(ui_driver)),
+        input_driver_(std::move(input_driver)) {}
 
   bool Pump() { return RunFrame(); }
 
@@ -146,6 +148,10 @@ class FixtureApp final : public rex::test::ObjectApp<codegen::ToolApp> {
     if (!ui_driver_.empty()) {
       REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, ui_driver_));
     }
+    if (!input_driver_.empty()) {
+      // A tool app locks the drivers to none.
+      REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(SettingLayer::kLock, input_driver_));
+    }
     return Ok();
   }
 
@@ -153,6 +159,7 @@ class FixtureApp final : public rex::test::ObjectApp<codegen::ToolApp> {
   std::vector<IModule*> providers_;
   std::string audio_driver_;
   std::string ui_driver_;
+  std::string input_driver_;
 };
 
 u32 Caller::Call(kernel::ExportModule module, std::string_view name,
@@ -296,9 +303,10 @@ struct KernelFixture::Impl {
   };
 
   Impl(const std::function<void(const std::filesystem::path&)>& populate,
-       std::vector<IModule*> providers, std::string audio_driver, std::string ui_driver)
+       std::vector<IModule*> providers, std::string audio_driver, std::string ui_driver,
+       std::string input_driver)
       : app("kernel_fixture", app_root.path, std::move(providers), std::move(audio_driver),
-            std::move(ui_driver)),
+            std::move(ui_driver), std::move(input_driver)),
         tool((ReleaseTestMemory(), BuildTool(app, root.path, populate))) {}
 
   ThreadDrain drain;
@@ -310,9 +318,9 @@ struct KernelFixture::Impl {
 
 KernelFixture::KernelFixture(const std::function<void(const std::filesystem::path&)>& populate,
                              std::vector<IModule*> providers, std::string audio_driver,
-                             std::string ui_driver)
+                             std::string ui_driver, std::string input_driver)
     : impl_(std::make_unique<Impl>(populate, std::move(providers), std::move(audio_driver),
-                                   std::move(ui_driver))) {
+                                   std::move(ui_driver), std::move(input_driver))) {
   auto* dispatcher = &kernel::GetFunctionDispatcher(GetRuntime());
   REQUIRE(dispatcher->InitializeFunctionTable(kCodeBase, kCodeSize, kCodeBase, kImageSize,
                                               /*is_entrypoint=*/true));
@@ -331,6 +339,10 @@ rex::apu::IAudioSystem& KernelFixture::GetAudio() {
 
 rex::ui::IUISystem& KernelFixture::GetUI() {
   return impl_->app.GetUI();
+}
+
+rex::hid::IInputSystem& KernelFixture::GetInput() {
+  return impl_->app.GetInput();
 }
 
 ui::IUIControl* KernelFixture::GetUIControl() {

@@ -48,6 +48,9 @@ struct FakeState {
   std::map<u64, u16> presses;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
+  std::function<void()> on_pump;
+  /** The context of the running driver, to wait for the UI thread in on_pump as SDL's does. */
+  rex::IDriverContext* context = nullptr;
 };
 
 inline std::array<FakeState, 2> g_fake;
@@ -64,8 +67,16 @@ template <int N>
 class FakeDriver final : public rex::hid::IInputDriver {
  public:
   std::string_view GetName() const override { return N == 0 ? "fake_a" : "fake_b"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
+  rex::Result<void> Initialize(rex::IDriverContext& context) override {
+    g_fake[N].context = &context;
+    return {};
+  }
   void Shutdown() override {}
+  void PumpDevices() override {
+    if (g_fake[N].on_pump) {
+      g_fake[N].on_pump();
+    }
+  }
   u64 GetDeviceRevision() const override { return g_fake[N].revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {

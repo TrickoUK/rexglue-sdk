@@ -130,6 +130,8 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
                                   rex::string::PathToUTF8(game_root)));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle,
                                                       display_ ? "fake" : "none"));
+    // Not the pads of this machine, which would answer a prompt.
+    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "none"));
     return rex::Ok();
   }
 

@@ -10,6 +10,9 @@
 
 #include "rex_test.h"
 
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include "input_harness.h"
 #include "../ui/ui_harness.h"
 
@@ -699,6 +702,268 @@ REX_TEST_CASE("pad presses are dropped while a UI block is held", "[hid]") {
   });
 }
 
+REX_TEST_CASE("ReadUIPad reads a pad that a UI block hides from the title", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.ReadUIPad(0).has_value());
+    const rex::u32 packet = input.GetState(0)->packet;
+
+    input.AcquireUIBlock();
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].presses[1] = rex::hid::kPadA | rex::hid::kPadDPadDown;
+    // The title polls first and sees nothing.
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    auto reading = input.ReadUIPad(0);
+    REQUIRE(reading);
+    CHECK(reading->state.buttons == rex::hid::kPadA);
+    CHECK(reading->presses == (rex::hid::kPadA | rex::hid::kPadDPadDown));
+    CHECK(input.ReadUIPad(0)->presses == 0);
+    CHECK(input.GetState(0)->packet == packet);
+
+    // A held when the block ends stays hidden from the title until it is released.
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+  });
+}
+
+REX_TEST_CASE("ReadUIPad leaves the title's presses alone", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.TakePadPresses(0).has_value());
+    g_fake[0].presses[1] = rex::hid::kPadX | rex::hid::kPadGuide;
+    CHECK(input.ReadUIPad(0)->presses == rex::hid::kPadX);
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadX);
+  });
+}
+
+REX_TEST_CASE("ReadUIPad has no pad for a user without a controller", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+    // User 0 still reads for the title: the keyboard and the idle pad.
+    CHECK(input.GetState(0).has_value());
+    CHECK_FALSE(input.ReadUIPad(0).has_value());
+    CHECK_FALSE(input.ReadUIPad(1).has_value());
+    CHECK_FALSE(input.ReadUIPad(7).has_value());
+  });
+}
+
+REX_TEST_CASE("ReadUIPad is neutral without focus, as GetState", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  REQUIRE(input.ReadUIPad(0).has_value());
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.ReadUIPad(0)->state.buttons == rex::hid::kPadA);
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  g_fake[0].presses[1] = rex::hid::kPadB;
+  auto reading = input.ReadUIPad(0);
+  REQUIRE(reading);
+  CHECK(reading->state.buttons == 0);
+  CHECK((reading->presses & rex::hid::kPadB) == 0);
+  REQUIRE(input.GetSettings().background_input.Set(true));
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.ReadUIPad(0)->state.buttons == 0);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.ReadUIPad(0)->state.buttons == rex::hid::kPadA);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("ReadUIPad leaves out what a second pad holds as it connects", "[hid]") {
+  for (const bool shared : {false, true}) {
+    Run(
+        "fake_a",
+        [](rex::hid::IInputSystem& input) {
+          const auto read = [&input] {
+            rex::hid::IInputSystem::UIPadReading all;
+            for (rex::u32 user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) {
+              if (const auto reading = input.ReadUIPad(user)) {
+                all.state.buttons |= reading->state.buttons;
+                all.state.thumb_ly =
+                    static_cast<i16>(all.state.thumb_ly + reading->state.thumb_ly);
+                all.presses |= reading->presses;
+              }
+            }
+            return all;
+          };
+          g_fake[0].devices = {MakePad(1, 0)};
+          g_fake[0].states[1] = Buttons(0);
+          CHECK(read().state.buttons == 0);
+
+          g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+          g_fake[0].states[2].thumb_ly = -32000;
+          g_fake[0].presses[2] = rex::hid::kPadA;
+          g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+          ++g_fake[0].revision;
+          for (int i = 0; i < 3; ++i) {
+            const auto held = read();
+            CHECK(held.state.buttons == 0);
+            CHECK(held.state.thumb_ly == 0);
+            CHECK(held.presses == 0);
+          }
+          // Another button of that pad, and A on the first one, count.
+          g_fake[0].states[2].buttons = rex::hid::kPadA | rex::hid::kPadB;
+          CHECK(read().state.buttons == rex::hid::kPadB);
+          g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+          auto other = read();
+          CHECK(other.state.buttons == (rex::hid::kPadA | rex::hid::kPadB));
+          CHECK(other.presses == rex::hid::kPadA);
+          g_fake[0].states[1] = Buttons(0);
+
+          // Let go and pressed again: first with no read in between, then with one.
+          g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+          CHECK(read().state.buttons == 0);
+          g_fake[0].presses[2] = rex::hid::kPadA;
+          other = read();
+          CHECK(other.state.buttons == rex::hid::kPadA);
+          CHECK(other.presses == rex::hid::kPadA);
+          g_fake[0].states[2] = Buttons(0);
+          CHECK(read().state.buttons == 0);
+          g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+          g_fake[0].states[2].thumb_ly = -32000;
+          other = read();
+          CHECK(other.state.buttons == rex::hid::kPadA);
+          CHECK(other.state.thumb_ly == -32000);
+          CHECK(other.presses == rex::hid::kPadA);
+        },
+        shared);
+  }
+}
+
+REX_TEST_CASE("ReadUIPad leaves out what is held as the focus returns", "[hid]") {
+  for (const bool read_without_focus : {false, true}) {
+    rex::test_ui::UIApp app;
+    app.input_drivers = "fake_a";
+    REQUIRE(app.Start());
+    rex::hid::IInputSystem& input = app.GetInput();
+    g_fake[0] = {};
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.ReadUIPad(0).has_value());
+    rex::test_ui::DeliverFocus(false);
+    app.Pump();
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].presses[1] = rex::hid::kPadA;
+    if (read_without_focus) {
+      CHECK(input.ReadUIPad(0)->state.buttons == 0);
+    }
+    rex::test_ui::DeliverFocus(true);
+    app.Pump();
+    for (int i = 0; i < 2; ++i) {
+      const auto held = input.ReadUIPad(0);
+      CHECK(held->state.buttons == 0);
+      CHECK(held->presses == 0);
+    }
+    // The title reads the pad as before.
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.ReadUIPad(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    const auto pressed = input.ReadUIPad(0);
+    CHECK(pressed->state.buttons == rex::hid::kPadA);
+    CHECK(pressed->presses == rex::hid::kPadA);
+
+    // With background_input the pads never stopped counting.
+    REQUIRE(input.GetSettings().background_input.Set(true));
+    rex::test_ui::DeliverFocus(false);
+    rex::test_ui::DeliverFocus(true);
+    app.Pump();
+    CHECK(input.ReadUIPad(0)->state.buttons == rex::hid::kPadA);
+    app.Shutdown();
+  }
+}
+
+REX_TEST_CASE("sticks and triggers held as a UI block ends stay at rest until let go", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+    const auto keystroke = [&input] {
+      return input.GetKeystroke(0, rex::hid::KeystrokeSource::kPad);
+    };
+
+    input.AcquireUIBlock();
+    rex::hid::PadState held;
+    held.thumb_ly = -32000;
+    held.thumb_rx = 32000;
+    held.left_trigger = 255;
+    held.right_trigger = 255;
+    g_fake[0].states[1] = held;
+    input.ReleaseUIBlock();
+    for (int i = 0; i < 2; ++i) {
+      const rex::hid::PadState read = input.GetState(0)->state;
+      CHECK(read.thumb_ly == 0);
+      CHECK(read.thumb_rx == 0);
+      CHECK(read.left_trigger == 0);
+      CHECK(read.right_trigger == 0);
+      CHECK_FALSE(keystroke().has_value());
+    }
+
+    // Each comes back on its own, once it has been at rest.
+    g_fake[0].states[1].thumb_ly = 500;
+    g_fake[0].states[1].left_trigger = 0;
+    rex::hid::PadState read = input.GetState(0)->state;
+    CHECK(read.thumb_ly == 500);
+    CHECK(read.thumb_rx == 0);
+    CHECK(read.right_trigger == 0);
+    g_fake[0].states[1].thumb_ly = -32000;
+    g_fake[0].states[1].left_trigger = 255;
+    read = input.GetState(0)->state;
+    CHECK(read.thumb_ly == -32000);
+    CHECK(read.left_trigger == 255);
+    CHECK(read.thumb_rx == 0);
+    CHECK(read.right_trigger == 0);
+    CHECK(keystroke().has_value());
+
+    // A pad that disconnects takes what it held along.
+    g_fake[0].devices.clear();
+    ++g_fake[0].revision;
+    (void)input.GetState(0);
+    g_fake[0].devices = {MakePad(1, 0)};
+    ++g_fake[0].revision;
+    read = input.GetState(0)->state;
+    CHECK(read.thumb_rx == 32000);
+    CHECK(read.right_trigger == 255);
+  });
+}
+
+REX_TEST_CASE("a key that repeats after a dialog took its press is no pad button", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(input.TakePadPresses(0).has_value());
+  const auto key = [&app](rex::InputEvent::Type type, bool repeat) {
+    rex::test_ui::DeliverKey(type, rex::VirtualKey::kSpace, repeat);
+    app.Pump();
+  };
+
+  key(rex::InputEvent::Type::kKeyDown, true);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  CHECK(*input.TakePadPresses(0) == 0);
+  key(rex::InputEvent::Type::kKeyUp, false);
+  key(rex::InputEvent::Type::kKeyDown, false);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+  key(rex::InputEvent::Type::kKeyDown, true);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  CHECK(*input.TakePadPresses(0) == 0);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("pad presses mask guide when off", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
@@ -723,6 +988,43 @@ REX_TEST_CASE("shared pads send every pad press to user 0", "[hid]") {
         CHECK_FALSE(input.TakePadPresses(1).has_value());
       },
       true);
+}
+
+REX_TEST_CASE("a driver that waits for the UI thread does not keep it from reading a pad",
+              "[hid]") {
+  // SDL's driver pumps the events on the UI thread. A title's thread waits there in its read, while
+  // the UI thread itself reads a pad (the end of a UI block, a dialog).
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    REQUIRE(input.GetState(0).has_value());
+    std::atomic<bool> waiting{false};
+    std::atomic<bool> read{false};
+    std::atomic<bool> timed_out{false};
+    const std::thread::id here = std::this_thread::get_id();
+    g_fake[0].on_pump = [&] {
+      if (std::this_thread::get_id() == here) {
+        return;
+      }
+      waiting = true;
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!read && !timed_out) {
+        timed_out = std::chrono::steady_clock::now() > until;
+        std::this_thread::yield();
+      }
+    };
+    std::thread title([&] { (void)input.GetState(0); });
+    while (!waiting) {
+      std::this_thread::yield();
+    }
+    input.AcquireUIBlock();
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0).has_value());
+    read = true;
+    title.join();
+    g_fake[0].on_pump = nullptr;
+    CHECK_FALSE(timed_out);
+  });
 }
 
 REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {

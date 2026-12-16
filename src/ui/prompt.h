@@ -13,12 +13,14 @@
 #include <concepts>
 #include <string>
 #include <type_traits>
-#include <vector>
 
 #include <rex/types.h>
 #include <rex/ui/ui_system.h>
 #include <rex/ui/dialog.h>
 #include <rex/utility.h>
+
+#include "ui/menu_input.h"
+#include "ui/prompt_state.h"
 
 namespace rex::ui {
 
@@ -58,26 +60,45 @@ class PromptDone : public rex::MoveOnly {
   rex::MoveOnlyFunction<void(PromptResult)> done_;
 };
 
+struct PromptLayout;
+
+/**
+ * Draws a PromptState in the middle of the window, sized by the window's height, and feeds it the
+ * pads, the keyboard and the mouse. The pads are read past the UI block that hides them from the
+ * title while the prompt is open.
+ */
 class PromptDialog final : public DialogBase {
  public:
-  PromptDialog(PromptConfig config, PromptDone done);
+  /**
+   * @param input Where the pads are read, or null for a prompt without pads.
+   */
+  PromptDialog(PromptConfig config, PromptDone done, hid::IInputSystem* input = nullptr);
   ~PromptDialog() override;
 
-  void Choose(u32 button, std::string text);
-  std::string GetText() const;
+  /** Presses a button. */
+  void Choose(u32 button);
+  std::string GetText() const { return state_.GetText(); }
+  const PromptState& GetState() const { return state_; }
 
   bool Draw(ImGuiIO& io) override;
 
  private:
   void Complete(PromptResult result);
-  void DrawButtons();
-  void DrawInput();
+  /** Completes the prompt when the state has an answer. */
+  void Finish();
+  void ReadInput(ImGuiIO& io, bool first_draw);
+  void RequestTyping();
+  void ReadTyping(ImGuiIO& io);
+  std::string GetHint() const;
+  f32 DrawButtons(const PromptLayout& layout, ImVec2 at);
+  f32 DrawKeys(const PromptLayout& layout, ImVec2 at);
 
-  PromptConfig config_;
+  PromptState state_;
   PromptDone done_;
-  std::vector<std::string> buttons_;
-  std::vector<char> buffer_;
+  hid::IInputSystem* input_;
+  MenuPadReader pads_;
   std::string label_;
+  bool pad_seen_ = false;
   bool opened_ = false;
   bool closing_ = false;
 };

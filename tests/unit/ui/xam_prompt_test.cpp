@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -20,7 +21,9 @@
 
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/io.h>
+#include <rex/hid/input_system.h>
 #include <rex/kernel/heap.h>
+#include <rex/logging/logger.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/string/text.h>
 #include <rex/ui/window.h>
@@ -32,6 +35,7 @@
 
 #include "kernel/kernel_fixture.h"
 #include "ui_harness.h"
+#include "../hid/input_harness.h"
 #include "kernel/title_state.h"
 
 using namespace rex::kernel;
@@ -152,10 +156,10 @@ void Click(rex::test::KernelFixture& fixture, rex::i32 x, rex::i32 y) {
   Frames(fixture, 2);
 }
 
-void AttachUI(rex::test::KernelFixture& fixture) {
+void AttachUI(rex::test::KernelFixture& fixture, rex::hid::IInputSystem* input = nullptr) {
   rex::ui::IUISystem& ui = fixture.GetUI();
   REQUIRE(StateOf(fixture.GetRuntime())
-              .AttachSystems(nullptr, &ui, fixture.GetUIControl(), nullptr, nullptr,
+              .AttachSystems(nullptr, &ui, fixture.GetUIControl(), input, nullptr,
                              ui.GetVideoMode()));
 }
 
@@ -176,6 +180,62 @@ void WaitForGuest(rex::test::KernelFixture& fixture, const std::atomic<bool>& fi
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   REQUIRE(finished.load());
+}
+
+/** Holds pad buttons for a few frames, then lets them go. */
+void PadPress(rex::test::KernelFixture& fixture, rex::u16 buttons) {
+  rex::test_input::g_fake[0].states[1] = rex::test_input::Buttons(buttons);
+  Frames(fixture, 2);
+  rex::test_input::g_fake[0].states[1] = rex::test_input::Buttons(0);
+  Frames(fixture, 2);
+}
+
+struct BoxAnswer {
+  rex::u32 status = 0xFFFFFFFF;
+  rex::u32 picked = 0xFFFFFFFF;
+  std::vector<std::string> log;
+};
+
+/** Shows a message box ("No", "Yes") opening on a button, answers it with one pad press. */
+BoxAnswer AnswerBoxWithPad(rex::u32 active_button, rex::u16 buttons) {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_input::g_fake = {};
+  rex::test_ui::FakeUIProvider ui_provider;
+  rex::test_input::FakeProvider input_provider;
+  rex::test::KernelFixture fixture({}, {&ui_provider, &input_provider}, {}, "fake", "fake_a");
+  rex::test_input::g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  rex::test_input::g_fake[0].states[1] = rex::test_input::Buttons(0);
+  ++rex::test_input::g_fake[0].revision;
+  AttachUI(fixture, &fixture.GetInput());
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  std::atomic<bool> finished{false};
+  BoxAnswer answer;
+  std::thread guest([&] {
+    fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+      const rex::u32 result_ptr = caller.Alloc(4);
+      answer.picked = CallMessageBox(caller, fixture.GetRuntime(), u"Pick", u"Line 1\nLine 2",
+                                     active_button, result_ptr, &answer.status);
+    });
+    finished = true;
+  });
+  WaitForDialog(fixture);
+  PadPress(fixture, buttons);
+  WaitForGuest(fixture, finished);
+  guest.join();
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  for (const rex::log::CapturedMessage& message : messages) {
+    answer.log.push_back(message.text);
+  }
+  return answer;
+}
+
+bool HasLine(const BoxAnswer& answer, std::string_view text) {
+  return std::ranges::any_of(answer.log, [&](const std::string& line) {
+    return line.find(text) != std::string::npos;
+  });
 }
 
 }  // namespace
@@ -296,4 +356,86 @@ REX_TEST_CASE("xam keyboard prompt returns typed text", "[ui][xam]") {
   guest.join();
   CHECK(completion == 0);
   CHECK(text == u"hi");
+}
+
+REX_TEST_CASE("xam message box opens on the title's default button and A picks it", "[ui][xam]") {
+  const BoxAnswer answer = AnswerBoxWithPad(1, rex::hid::kPadA);
+  CHECK(answer.status == 0);
+  CHECK(answer.picked == 1);
+  // The test harness fails a run on this line (tools/harness/lib/common.sh).
+  CHECK(HasLine(answer, "guest dialog shown: Pick: Line 1 Line 2 [No | Yes (default)]"));
+  CHECK(HasLine(answer, "guest dialog answered: button 1"));
+}
+
+REX_TEST_CASE("canceling a xam message box gives the title its default button", "[ui][xam]") {
+  // Not X_ERROR_CANCELLED, as Xenia Canary gives: the answer games have had so far (xam_ui.cpp).
+  for (const rex::u32 active : {0u, 1u}) {
+    const BoxAnswer answer = AnswerBoxWithPad(active, rex::hid::kPadB);
+    CHECK(answer.status == 0);
+    CHECK(answer.picked == active);
+    CHECK(HasLine(answer, "guest dialog answered: canceled"));
+  }
+}
+
+REX_TEST_CASE("xam keyboard prompt holds the buffer length less its terminator", "[ui][xam]") {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_ui::FakeUIProvider provider;
+  rex::test::KernelFixture fixture({}, {&provider}, {}, "fake");
+  AttachUI(fixture);
+  std::atomic<bool> finished{false};
+  std::u16string text;
+  std::thread guest([&] {
+    fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+      const rex::u32 buffer = caller.Alloc(32);
+      const rex::u32 overlapped = caller.Alloc(0x1C);
+      caller.XAM("XamShowKeyboardUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"\u00E9t"), 0,
+                                       0, buffer, 5, overlapped});
+      CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
+      text = ReadWide(fixture.GetRuntime(), buffer);
+    });
+    finished = true;
+  });
+  WaitForDialog(fixture);
+  for (const char16_t character : {u'\u00E9', u'a', u'b', u'c'}) {
+    Type(fixture, character);
+  }
+  Press(fixture, rex::VirtualKey::kReturn);
+  WaitForGuest(fixture, finished);
+  guest.join();
+  CHECK(text == u"\u00E9t\u00E9a");
+}
+
+REX_TEST_CASE("xam keyboard prompt returns text typed on the on-screen keys", "[ui][xam]") {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_input::g_fake = {};
+  rex::test_ui::FakeUIProvider ui_provider;
+  rex::test_input::FakeProvider input_provider;
+  rex::test::KernelFixture fixture({}, {&ui_provider, &input_provider}, {}, "fake", "fake_a");
+  rex::test_input::g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  rex::test_input::g_fake[0].states[1] = rex::test_input::Buttons(0);
+  ++rex::test_input::g_fake[0].revision;
+  AttachUI(fixture, &fixture.GetInput());
+  std::atomic<bool> finished{false};
+  std::u16string text;
+  std::thread guest([&] {
+    fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+      const rex::u32 buffer = caller.Alloc(32);
+      const rex::u32 overlapped = caller.Alloc(0x1C);
+      caller.XAM("XamShowKeyboardUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"ab"), 0, 0,
+                                       buffer, 16, overlapped});
+      CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
+      text = ReadWide(fixture.GetRuntime(), buffer);
+    });
+    finished = true;
+  });
+  WaitForDialog(fixture);
+  PadPress(fixture, rex::hid::kPadY);  // Opens the keys on Q.
+  PadPress(fixture, rex::hid::kPadX);
+  PadPress(fixture, rex::hid::kPadA);
+  PadPress(fixture, rex::hid::kPadDPadRight);
+  PadPress(fixture, rex::hid::kPadA);
+  PadPress(fixture, rex::hid::kPadStart);
+  WaitForGuest(fixture, finished);
+  guest.join();
+  CHECK(text == u"aqw");
 }

@@ -263,7 +263,8 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     g_ui.has_display = display;
   }
 
-  std::string input_drivers;
+  /** Not the pads of this machine, which would answer a prompt. "fake_a" for a FakeInput. */
+  std::string input_drivers = "none";
   bool without_input = false;
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
@@ -301,7 +302,7 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     if (display_) {
       REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "fake"));
     }
-    if (!input_drivers.empty()) {
+    if (!without_input) {
       test_input::g_fake = {};
       REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(SettingLayer::kTitle, input_drivers));
     }

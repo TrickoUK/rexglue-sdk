@@ -294,11 +294,15 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
     unflushed = 0;
   }
+  {
+    std::lock_guard<std::mutex> guard(event_mutex);
+    pending.push_back(event);
+  }
+  // After the event is queued: a reader that sees the new revision enumerates once, and must find
+  // the pad then.
   if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
     ++revision;
   }
-  std::lock_guard<std::mutex> guard(event_mutex);
-  pending.push_back(event);
 }
 
 std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
@@ -565,11 +569,16 @@ void SDL3InputDriver::Shutdown() {
   }
 }
 
+void SDL3InputDriver::PumpDevices() {
+  if (state_) {
+    state_->Pump();
+  }
+}
+
 u64 SDL3InputDriver::GetDeviceRevision() const {
   if (!state_) {
     return 0;
   }
-  state_->Pump();
   return state_->revision.load();
 }
 
@@ -578,7 +587,6 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
   if (!state_ || !state_->gamepad_up) {
     return;
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   for (const State::Controller& controller : state_->controllers) {
     SDL_Gamepad* sdl = controller.sdl;
@@ -602,7 +610,6 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {
@@ -627,7 +634,6 @@ Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {
@@ -676,7 +682,6 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {

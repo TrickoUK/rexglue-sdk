@@ -42,6 +42,7 @@ class TrackingContext final : public rex::IDriverContext {
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
   rex::ILogger& GetLogger() override { return REX_LOGGER(); }
   rex::Result<void> RunOnUIThread(rex::MoveOnlyFunction<void()> fn) override {
+    ++ui_thread_calls;
     fn();
     return rex::Ok();
   }
@@ -58,6 +59,7 @@ class TrackingContext final : public rex::IDriverContext {
   }
 
   std::vector<rex::MoveOnlyFunction<void()>> posted;
+  int ui_thread_calls = 0;
 };
 
 struct Fixture {
@@ -93,6 +95,7 @@ rex::hid::PadDeviceID FindNewPad(TrackingContext& context, rex::hid::IInputDrive
   std::vector<rex::hid::PadDevice> devices;
   for (int attempt = 0; attempt < 10; ++attempt) {
     context.RunPosted();
+    driver.PumpDevices();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
       if (std::ranges::find(known, device.id) == known.end() && device.name == kVirtualPadName) {
@@ -110,6 +113,7 @@ std::vector<rex::hid::PadDeviceID> ListPads(TrackingContext& context,
   std::vector<rex::hid::PadDevice> devices;
   for (int attempt = 0; attempt < 3; ++attempt) {
     context.RunPosted();
+    driver.PumpDevices();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
       if (std::ranges::find(ids, device.id) == ids.end()) {
@@ -182,11 +186,52 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   CHECK((before->buttons & rex::hid::kPadA) == 0);
 
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+  driver->PumpDevices();
   auto after = driver->GetDeviceState(id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) != 0);
 
   SDL_CloseJoystick(joystick);
+  SDL_DetachVirtualJoystick(instance);
+  driver->Shutdown();
+  context.RunPosted();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 only PumpDevices waits for the UI thread", "[hid][sdl3]") {
+  // The input system makes every other call with its lock held, which the UI thread may want.
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask = 0x7FFF;
+  desc.axis_mask = 0x3F;
+  desc.name = kVirtualPadName;
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
+  const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
+  REQUIRE(instance != 0);
+  const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
+
+  const int before = context.ui_thread_calls;
+  driver->PumpDevices();
+  CHECK(context.ui_thread_calls > before);
+
+  const int pumped = context.ui_thread_calls;
+  (void)driver->GetDeviceRevision();
+  std::vector<rex::hid::PadDevice> devices;
+  driver->EnumerateDevices(devices);
+  CHECK(driver->GetDeviceState(id).has_value());
+  (void)driver->TakeDevicePresses(id);
+  CHECK(driver->GetDeviceCapabilities(id).has_value());
+  (void)driver->SetDeviceVibration(id, {});
+  CHECK(context.ui_thread_calls == pumped);
+
   SDL_DetachVirtualJoystick(instance);
   driver->Shutdown();
   context.RunPosted();
@@ -221,6 +266,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   SDL_UpdateJoysticks();
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+  driver->PumpDevices();
   auto after = driver->GetDeviceState(id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) == 0);
@@ -273,6 +319,7 @@ rex::hid::PadState FirstReadOfPadHeldBeforeOpen(u16* presses) {
 
   const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
   REQUIRE(id != rex::hid::kInvalidPadDeviceID);
+  driver->PumpDevices();
   auto state = driver->GetDeviceState(id);
   REQUIRE(state.has_value());
   const rex::hid::PadState result = *state;

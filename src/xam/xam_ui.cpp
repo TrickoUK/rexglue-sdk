@@ -9,14 +9,17 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -80,6 +83,44 @@ struct PromptWait {
   std::unique_ptr<rex::platform::Event> done = rex::platform::Event::CreateManualResetEvent(false);
 };
 
+/** Puts a text of the game on one line of the log. */
+std::string OneLine(std::string_view text) {
+  std::string line;
+  for (const char c : text) {
+    if (static_cast<u8>(c) >= 0x20) {
+      line.push_back(c);
+    } else if (!line.empty() && line.back() != ' ') {
+      line.push_back(' ');
+    }
+  }
+  return line;
+}
+
+/**
+ * Logs a dialog the player must answer. The test harness fails a run on the words "guest dialog
+ * shown" (tools/harness/lib/common.sh), as nobody answers it there: keep them.
+ */
+void LogShown(const ui::PromptConfig& config) {
+  std::string buttons;
+  for (size_t i = 0; i < config.buttons.size(); ++i) {
+    buttons += std::format("{}{}{}", i == 0 ? "" : " | ", OneLine(config.buttons[i]),
+                           !config.text_input && i == config.default_button ? " (default)" : "");
+  }
+  REXXAM_INFO("guest dialog shown: {}: {}{} [{}]", OneLine(config.title), OneLine(config.body),
+              config.text_input ? std::format(" (text, default \"{}\", up to {})",
+                                              OneLine(config.default_text), config.max_length)
+                                : "",
+              buttons);
+}
+
+void LogAnswer(const ui::PromptResult& prompt) {
+  if (prompt.canceled) {
+    REXXAM_INFO("guest dialog answered: canceled");
+  } else {
+    REXXAM_INFO("guest dialog answered: button {}", prompt.button);
+  }
+}
+
 class PromptShown : public rex::NonCopyable {
  public:
   explicit PromptShown(PromptWait& wait) : wait_(wait) { CurrentXAM().IncrementShownPrompts(); }
@@ -98,11 +139,13 @@ kernel::X_RESULT XAMPromptAndWait(const ui::PromptConfig& config, const F& compl
   ScopedTitleInputBlock input_block;
   auto wait = std::make_shared<PromptWait>();
   PromptShown shown(*wait);
+  LogShown(config);
   CurrentXAM().GetUI()->ShowPrompt(config, [wait, &complete](const ui::PromptResult& prompt) {
     std::lock_guard lock(wait->mutex);
     if (wait->abandoned) {
       return;
     }
+    LogAnswer(prompt);
     wait->result = complete(prompt);
     wait->done->Set();
   });
@@ -231,8 +274,14 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
     };
     result = XAMDispatchHeadless(run, overlapped.GetGuestAddress());
   } else {
-    ui::PromptConfig config{
-        .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
+    ui::PromptConfig config{.title = title.empty() ? "Message Box" : title,
+                            .body = text_str,
+                            .buttons = buttons,
+                            .default_button = active_button,
+                            .cancelable = true};
+    // Canceling (B or Esc) gives the game its own default button, not X_ERROR_CANCELLED as Xenia
+    // Canary does: the answer every game has been run with so far, and the one a headless run gets.
+    // Change it only for a game shown to need the error.
     auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
       *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
       return kernel::X_ERROR_SUCCESS;
@@ -313,9 +362,9 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
         extended_error = kernel::X_ERROR_CANCELLED;
         return kernel::X_ERROR_SUCCESS;
       }
-      std::string padded = prompt.text;
-      padded.resize(static_cast<size_t>(buffer_length) + 1, '\0');
-      auto text = rex::string::ToUTF16(padded);
+      // Padded with zeros to the whole buffer.
+      std::u16string text = rex::string::ToUTF16(prompt.text);
+      text.resize(buffer_length);
       rex::string::CopyAndSwapTruncating(buffer, text, buffer_length);
       extended_error = kernel::X_ERROR_SUCCESS;
       return kernel::X_ERROR_SUCCESS;
@@ -347,7 +396,9 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
                             .buttons = {"OK", "Cancel"},
                             .text_input = true,
                             .default_text = def_text_str,
-                            .max_length = buffer_length};
+                            // buffer_length counts the terminator.
+                            .max_length = std::max(buffer_length, 2u) - 1,
+                            .cancelable = true};
     result = XAMDispatchPrompt(std::move(config), close, overlapped.GetGuestAddress());
   }
   return result;

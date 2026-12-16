@@ -29,6 +29,10 @@ bool PastDeadzone(i16 axis) {
   return std::abs(static_cast<int>(axis)) >= kThumbDeadzone;
 }
 
+bool PastDeadzone(i16 axis_x, i16 axis_y) {
+  return PastDeadzone(axis_x) || PastDeadzone(axis_y);
+}
+
 void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
   if (percentage <= 0.0 || percentage >= 1.0) {
     return;
@@ -64,8 +68,39 @@ bool IsNeutral(const rex::hid::PadState& state) {
   if (state.left_trigger >= kTriggerThreshold || state.right_trigger >= kTriggerThreshold) {
     return false;
   }
-  return !PastDeadzone(state.thumb_lx) && !PastDeadzone(state.thumb_ly) &&
-         !PastDeadzone(state.thumb_rx) && !PastDeadzone(state.thumb_ry);
+  return !PastDeadzone(state.thumb_lx, state.thumb_ly) &&
+         !PastDeadzone(state.thumb_rx, state.thumb_ry);
+}
+
+void AddHeld(HeldInput& held, const rex::hid::PadState& state) {
+  held.buttons = static_cast<u16>(held.buttons | state.buttons);
+  held.left_stick |= PastDeadzone(state.thumb_lx, state.thumb_ly);
+  held.right_stick |= PastDeadzone(state.thumb_rx, state.thumb_ry);
+  held.left_trigger |= state.left_trigger >= kTriggerThreshold;
+  held.right_trigger |= state.right_trigger >= kTriggerThreshold;
+}
+
+void HideHeld(HeldInput& held, rex::hid::PadState& state) {
+  held.buttons = static_cast<u16>(held.buttons & state.buttons);
+  held.left_stick = held.left_stick && PastDeadzone(state.thumb_lx, state.thumb_ly);
+  held.right_stick = held.right_stick && PastDeadzone(state.thumb_rx, state.thumb_ry);
+  held.left_trigger = held.left_trigger && state.left_trigger >= kTriggerThreshold;
+  held.right_trigger = held.right_trigger && state.right_trigger >= kTriggerThreshold;
+  state.buttons = static_cast<u16>(state.buttons & ~held.buttons);
+  if (held.left_stick) {
+    state.thumb_lx = 0;
+    state.thumb_ly = 0;
+  }
+  if (held.right_stick) {
+    state.thumb_rx = 0;
+    state.thumb_ry = 0;
+  }
+  if (held.left_trigger) {
+    state.left_trigger = 0;
+  }
+  if (held.right_trigger) {
+    state.right_trigger = 0;
+  }
 }
 
 void ApplyDeadzones(rex::hid::PadState& state, f64 left, f64 right) {

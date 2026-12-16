@@ -15,6 +15,7 @@ add_library(
   overlay/overlay_registry.cpp
   overlay/settings_overlay.cpp
   prompt.cpp
+  prompt_state.cpp
   style.cpp
   ui_event.cpp
   ui_module.cpp
