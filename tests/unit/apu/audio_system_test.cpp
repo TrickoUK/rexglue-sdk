@@ -35,6 +35,7 @@
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
+#include <rex/logging/logger.h>
 
 #include "apu/mix.h"
 #include "pull_device.h"
@@ -534,6 +535,47 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
     CHECK(audible);
     audio.CloseStream(*stream);
   });
+}
+
+REX_TEST_CASE("a stream that stays not finite is reported once, and once when it recovers",
+              "[apu]") {
+  struct Sink final : rex::log::ILogSink {
+    std::atomic<int> bad{0};
+    std::atomic<int> again{0};
+    void Write(const rex::log::Message& message) override {
+      bad += message.text.find("samples that are not finite") != std::string_view::npos;
+      again += message.text.find("finite again") != std::string_view::npos;
+    }
+    void Flush() override {}
+  } sink;
+  auto attached = REX_LOGGER().AddSink(sink);
+  Run({{"apu.driver", "fake"}}, [&](rex::apu::IAudioSystem& audio) {
+    std::atomic<int> played{0};
+    auto stream = audio.OpenStream([&played] { ++played; });
+    REQUIRE(stream);
+    Frame bad = Constant(0.25f);
+    bad[700] = std::nanf("");
+    const auto play = [&](const Frame& frame, int count) {
+      for (int i = 0; i < count; ++i) {
+        const int before = played;
+        REQUIRE(audio.Submit(*stream, frame));
+        REQUIRE(WaitFor([&] { return played > before; }));
+      }
+    };
+    // A short burst is silenced without a report.
+    play(bad, 20);
+    play(Constant(0.25f), 2);
+    CHECK(sink.bad == 0);
+    CHECK(sink.again == 0);
+    play(bad, 200);
+    REQUIRE(WaitFor([&] { return sink.bad >= 1; }));
+    play(Constant(0.25f), 2);
+    REQUIRE(WaitFor([&] { return sink.again >= 1; }));
+    CHECK(sink.bad == 1);
+    CHECK(sink.again == 1);
+    audio.CloseStream(*stream);
+  });
+  attached.Reset();
 }
 
 REX_TEST_CASE("peak guard after two periods", "[apu]") {

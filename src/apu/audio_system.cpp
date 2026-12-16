@@ -28,6 +28,8 @@ constexpr auto kPeriod = std::chrono::nanoseconds(1'000'000'000LL * rex::apu::kA
                                                   rex::apu::kAudioSampleRate);
 constexpr u32 kReopenPeriods = 188;
 constexpr auto kDeviceWatch = std::chrono::milliseconds(20);
+/** Periods in a row with samples that are not finite before a stream is reported, about 0.5 s. */
+constexpr u32 kNonFiniteReportPeriods = 94;
 
 struct QueuedFrame {
   std::array<f32, rex::apu::kAudioFrameSamples> samples;
@@ -238,7 +240,18 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       if (!have[i]) {
         continue;
       }
+      const u32 bad_before = slot.guard.GetNonFinitePeriods();
       slot.guard.Apply(taken[i].samples, limit);
+      const u32 bad = slot.guard.GetNonFinitePeriods();
+      if (bad == kNonFiniteReportPeriods && bad_before != bad) {
+        // A NaN in the state of a title's filter never leaves it, so this is usually for good.
+        REXAPU_WARN(
+            "audio stream {}: every frame of the last {} held samples that are not finite (NaN or "
+            "infinity), silence plays in their place; a NaN reached the title's mixer",
+            i, bad);
+      } else if (bad == 0 && bad_before >= kNonFiniteReportPeriods) {
+        REXAPU_WARN("audio stream {}: samples are finite again after {} frames", i, bad_before);
+      }
       for (u32 k = 0; k < rex::apu::kAudioFrameSamples; ++k) {
         s.planar[k] += taken[i].samples[k];
       }

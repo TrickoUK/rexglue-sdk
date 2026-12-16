@@ -90,9 +90,13 @@ class StreamGuard {
    */
   void Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 peak_limit);
 
+  /** Returns how many frames in a row, up to the last one, held a sample that is not finite. */
+  u32 GetNonFinitePeriods() const { return non_finite_periods_; }
+
  private:
   f32 applied_ = 1.0f;
   u32 over_periods_ = 0;
+  u32 non_finite_periods_ = 0;
   bool silenced_ = false;
 };
 

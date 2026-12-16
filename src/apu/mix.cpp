@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace rex::apu {
 
@@ -68,8 +69,12 @@ void StreamGuard::Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 
     over_periods_ = kPeakPeriods;
     silenced_ = true;
     applied_ = 0.0f;
+    if (non_finite_periods_ != std::numeric_limits<u32>::max()) {
+      ++non_finite_periods_;
+    }
     return;
   }
+  non_finite_periods_ = 0;
   if (peak_limit > 0.0 && peak > static_cast<f32>(peak_limit)) {
     if (++over_periods_ >= kPeakPeriods) {
       silenced_ = true;
