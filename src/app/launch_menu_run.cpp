@@ -271,6 +271,31 @@ class LaunchMenuDialog final : public ui::DialogBase {
       }
       ImGui::PopFont();
 
+      // Work going on behind the menu (stage 6: the renderer's shader compile), above the
+      // countdown: one line each, with a bar when it reports a fraction.
+      const std::vector<launch::LaunchStatus> status = launch::GetLaunchMenu().GetStatusLines();
+      if (!status.empty()) {
+        ImGui::PushFont(nullptr, 18.0f * unit);
+        const f32 line_h = ImGui::GetTextLineHeightWithSpacing() + 10.0f * unit;
+        f32 y = size.y - 140.0f * unit - line_h * static_cast<f32>(status.size() - 1);
+        for (const launch::LaunchStatus& line : status) {
+          ImGui::SetCursorPosY(y);
+          centred(line.text, kDim);
+          if (line.fraction >= 0.0f) {
+            const f32 bar_w = size.x * 0.30f;
+            const f32 x0 = (size.x - bar_w) * 0.5f;
+            const f32 y0 = ImGui::GetCursorScreenPos().y + 2.0f * unit;
+            const f32 fill = std::clamp(line.fraction, 0.0f, 1.0f);
+            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bar_w, y0 + 5.0f * unit),
+                                IM_COL32(40, 44, 52, 255), 2.0f * unit);
+            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bar_w * fill, y0 + 5.0f * unit),
+                                kAccent, 2.0f * unit);
+          }
+          y += line_h;
+        }
+        ImGui::PopFont();
+      }
+
       // Countdown, then the button legend at the bottom.
       if (const auto left_s = state_.GetSecondsLeft(now)) {
         ImGui::PushFont(nullptr, 24.0f * unit);
@@ -374,9 +399,24 @@ size_t CountWaitingSaves(const std::filesystem::path& folder, u32 title_id) {
   return names.size();
 }
 
+// The title ID in the entry executable's header, before the title loads: empty for a package or
+// disc image game source, or when the file is missing.
+std::optional<u32> EntryTitleId(rex::kernel::TitleRuntime& title) {
+  const auto& paths = title.GetTitlePaths();
+  const std::filesystem::path game_root = paths.game_root.Get();
+  std::error_code ec;
+  if (game_root.empty() || !std::filesystem::is_directory(game_root, ec)) {
+    return std::nullopt;
+  }
+  std::string entry = paths.entry.Get();
+  std::ranges::replace(entry, '\\', '/');
+  return ReadXexTitleId(rex::platform::ResolveEntryCase(game_root, entry));
+}
+
 // Offers the saves waiting in title.save_import_dir, so that they are imported only when the player
 // asks. The row is there only when there is something to import.
-void AddSaveImportRow(launch::LaunchMenu& menu, rex::kernel::TitleRuntime& title) {
+void AddSaveImportRow(launch::LaunchMenu& menu, rex::kernel::TitleRuntime& title,
+                      std::optional<u32> title_id) {
   menu.RemoveOption("import_saves");
   const auto& paths = title.GetTitlePaths();
   const std::filesystem::path game_root = paths.game_root.Get();
@@ -385,10 +425,6 @@ void AddSaveImportRow(launch::LaunchMenu& menu, rex::kernel::TitleRuntime& title
   if (folder.empty() || game_root.empty() || !std::filesystem::is_directory(folder, ec)) {
     return;
   }
-  std::string entry = paths.entry.Get();
-  std::ranges::replace(entry, '\\', '/');
-  const std::optional<u32> title_id =
-      ReadXexTitleId(rex::platform::ResolveEntryCase(game_root, entry));
   if (!title_id) {
     // A package or disc image game source, for one.
     REXLOG_INFO("launch menu: no Import saves row, the game's title ID cannot be read from {}",
@@ -503,7 +539,16 @@ bool TitleApp::RunLaunchMenu() {
     REXLOG_INFO("launch menu: shown, a pad button was held during boot");
   }
 
-  AddSaveImportRow(menu, GetTitleRuntime());
+  // Stage 6: work that does not depend on the menu's settings starts now, behind it (the
+  // renderer's shader compile); it reports through status lines.
+  const std::optional<u32> title_id = EntryTitleId(GetTitleRuntime());
+  if (title_id) {
+    REXLOG_INFO("launch menu: opening (title ID {:08X})", *title_id);
+  } else {
+    REXLOG_INFO("launch menu: opening (title ID not readable before the title loads)");
+  }
+  menu.RunOpenHooks({.title_id = title_id});
+  AddSaveImportRow(menu, GetTitleRuntime(), title_id);
   const std::vector<launch::LaunchOption> options = menu.GetOptions();
   menu.RefreshBase(REX_SETTINGS());
   const auto base = menu.GetBase();

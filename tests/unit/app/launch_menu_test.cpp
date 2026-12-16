@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <map>
 #include <sstream>
 #include <string>
@@ -287,6 +288,50 @@ REX_TEST_CASE("launch menu: info lines sort, replace by label and hide when empt
   CHECK(menu.GetSkipReason().empty());
   menu.AddSkipCheck([] { return std::string("the emulated backend"); });
   CHECK(menu.GetSkipReason() == "the emulated backend");
+}
+
+REX_TEST_CASE("launch menu: status lines sort, replace by id, hide when empty and keep a bar",
+              "[app][launch_menu]") {
+  rex::launch::LaunchMenu menu;
+  int calls = 0;
+  menu.SetStatusLine("shaders", [&calls] {
+    ++calls;
+    return rex::launch::LaunchStatus{.text = "Compiling shaders  10 of 40", .fraction = 0.25f};
+  }, 10);
+  menu.SetStatusLine("idle", [] { return rex::launch::LaunchStatus{}; }, 0);
+  menu.SetStatusLine("other", [] { return rex::launch::LaunchStatus{.text = "Saving"}; }, 5);
+  auto lines = menu.GetStatusLines();
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0].text == "Saving");
+  CHECK(lines[0].fraction < 0.0f);
+  CHECK(lines[1].text == "Compiling shaders  10 of 40");
+  CHECK(lines[1].fraction == 0.25f);
+  // Asked again every frame: the text follows the work.
+  CHECK(menu.GetStatusLines().size() == 2);
+  CHECK(calls == 2);
+  menu.SetStatusLine("shaders", [] { return rex::launch::LaunchStatus{}; }, 10);
+  lines = menu.GetStatusLines();
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].text == "Saving");
+  menu.Clear();
+  CHECK(menu.GetStatusLines().empty());
+}
+
+REX_TEST_CASE("launch menu: open hooks run in order with the title ID; Clear forgets them",
+              "[app][launch_menu]") {
+  rex::launch::LaunchMenu menu;
+  std::vector<std::string> seen;
+  menu.AddOpenHook([&seen](const rex::launch::LaunchMenuOpening& o) {
+    seen.push_back(o.title_id ? std::format("a {:08X}", *o.title_id) : "a none");
+  });
+  menu.AddOpenHook([&seen](const rex::launch::LaunchMenuOpening&) { seen.push_back("b"); });
+  menu.RunOpenHooks({.title_id = 0x4D5307E6u});
+  menu.RunOpenHooks({});
+  CHECK(seen == std::vector<std::string>{"a 4D5307E6", "b", "a none", "b"});
+  menu.Clear();
+  seen.clear();
+  menu.RunOpenHooks({.title_id = 1u});
+  CHECK(seen.empty());
 }
 
 // ---- state ----

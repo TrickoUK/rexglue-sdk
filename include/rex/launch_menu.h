@@ -26,6 +26,9 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 
+/** LaunchMenu has AddOpenHook and SetStatusLine (LAUNCH-MENU-PLAN.md stage 6). */
+#define REX_LAUNCH_MENU_STATUS_LINES 1
+
 namespace rex::launch {
 
 /**
@@ -137,6 +140,24 @@ REX_API SettingLookup RegistryLookup(ISettingsRegistry& registry);
 REX_API LaunchRow EvaluateRow(const LaunchOption& option, const SettingLookup& lookup,
                               const std::map<std::string, std::string, std::less<>>& base);
 
+/**
+ * A line at the bottom of the menu for work that goes on behind it (LAUNCH-MENU-PLAN.md stage 6: the
+ * renderer's shader compile). The menu asks for it every frame.
+ */
+struct LaunchStatus {
+  std::string text;      /**< "Compiling shaders  1234 of 4407". Empty hides the line. */
+  f32 fraction = -1.0f;  /**< 0 to 1 draws a bar under the text; below 0, no bar. */
+};
+
+/** What the menu tells its open hooks, before it shows. */
+struct LaunchMenuOpening {
+  /**
+   * The title ID in the entry executable's header, read before the title loads; empty when it
+   * cannot be read (a package or disc image game source, a missing file).
+   */
+  std::optional<u32> title_id;
+};
+
 /** The options, title name and information lines the launch menu shows. */
 class REX_API LaunchMenu {
  public:
@@ -169,6 +190,25 @@ class REX_API LaunchMenu {
    */
   void AddSkipCheck(std::function<std::string()> reason);
 
+  /**
+   * Adds a function run once when the menu is about to show (not when it is skipped or hidden), on
+   * the thread that runs the launch, so work that does not depend on the menu's settings can start
+   * behind it (the renderer's shader compile).
+   */
+  void AddOpenHook(std::function<void(const LaunchMenuOpening&)> hook);
+
+  /** Runs the open hooks (the launch does, as the menu opens). */
+  void RunOpenHooks(const LaunchMenuOpening& opening) const;
+
+  /**
+   * Adds a status line at the bottom of the menu, or replaces the one with the same id. The
+   * function runs every frame on the UI thread while the menu shows; an empty text hides the line.
+   */
+  void SetStatusLine(std::string id, std::function<LaunchStatus()> status, i32 order = 0);
+
+  /** Returns the shown status lines (non-empty text), by order. */
+  std::vector<LaunchStatus> GetStatusLines() const;
+
   /** Returns the available options, by group then order. */
   std::vector<LaunchOption> GetOptions() const;
 
@@ -196,7 +236,7 @@ class REX_API LaunchMenu {
   /** Returns the texts CaptureBase kept. */
   std::map<std::string, std::string, std::less<>> GetBase() const;
 
-  /** Forgets options, lines, checks and the kept texts, for a new app. */
+  /** Forgets options, lines, checks, hooks and the kept texts, for a new app. */
   void Clear();
 
   LaunchSettings& GetSettings();
@@ -210,7 +250,14 @@ class REX_API LaunchMenu {
   mutable std::mutex mutex_;
   std::vector<LaunchOption> options_;
   std::vector<Info> info_;
+  struct Status {
+    std::string id;
+    std::function<LaunchStatus()> status;
+    i32 order = 0;
+  };
   std::vector<std::function<std::string()>> skip_checks_;
+  std::vector<std::function<void(const LaunchMenuOpening&)>> open_hooks_;
+  std::vector<Status> status_;
   std::map<std::string, std::string, std::less<>> base_;
 };
 

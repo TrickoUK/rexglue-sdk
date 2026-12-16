@@ -258,6 +258,53 @@ std::vector<LaunchOption> LaunchMenu::GetOptions() const {
   return shown;
 }
 
+void LaunchMenu::AddOpenHook(std::function<void(const LaunchMenuOpening&)> hook) {
+  std::lock_guard lock(mutex_);
+  open_hooks_.push_back(std::move(hook));
+}
+
+void LaunchMenu::RunOpenHooks(const LaunchMenuOpening& opening) const {
+  std::vector<std::function<void(const LaunchMenuOpening&)>> hooks;
+  {
+    std::lock_guard lock(mutex_);
+    hooks = open_hooks_;
+  }
+  for (const auto& hook : hooks) {
+    if (hook) {
+      hook(opening);
+    }
+  }
+}
+
+void LaunchMenu::SetStatusLine(std::string id, std::function<LaunchStatus()> status, i32 order) {
+  std::lock_guard lock(mutex_);
+  for (Status& line : status_) {
+    if (line.id == id) {
+      line.status = std::move(status);
+      line.order = order;
+      return;
+    }
+  }
+  status_.push_back({std::move(id), std::move(status), order});
+}
+
+std::vector<LaunchStatus> LaunchMenu::GetStatusLines() const {
+  std::vector<Status> lines;
+  {
+    std::lock_guard lock(mutex_);
+    lines = status_;
+  }
+  std::stable_sort(lines.begin(), lines.end(),
+                   [](const Status& a, const Status& b) { return a.order < b.order; });
+  std::vector<LaunchStatus> shown;
+  for (const Status& line : lines) {
+    if (LaunchStatus status = line.status ? line.status() : LaunchStatus{}; !status.text.empty()) {
+      shown.push_back(std::move(status));
+    }
+  }
+  return shown;
+}
+
 std::string LaunchMenu::GetSkipReason() const {
   std::vector<std::function<std::string()>> checks;
   {
@@ -325,6 +372,8 @@ void LaunchMenu::Clear() {
   options_.clear();
   info_.clear();
   skip_checks_.clear();
+  open_hooks_.clear();
+  status_.clear();
   base_.clear();
 }
 

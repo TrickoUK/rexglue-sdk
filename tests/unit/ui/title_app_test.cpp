@@ -1064,6 +1064,58 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: launch.skip and show_at_start of
   }
 }
 
+REX_TEST_CASE_METHOD(StepFixture,
+                     "launch menu: open hooks run once as it shows, with the entry's title ID, "
+                     "before the title loads",
+                     "[ui][title_app][launch_menu]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--launch.menu=true", "--launch.menu_timeout=1"}));
+  const std::filesystem::path user_file = REX_PATHS().user_config_file.Get();
+  REQUIRE_FALSE(user_file.empty());
+  std::filesystem::create_directories(user_file.parent_path());
+  std::ofstream(user_file).close();
+  std::vector<std::string> opened;
+  rex::launch::GetLaunchMenu().AddOpenHook(
+      [&opened, &app](const rex::launch::LaunchMenuOpening& o) {
+        opened.push_back(std::format("{} {}", o.title_id ? std::format("{:08X}", *o.title_id)
+                                                         : std::string("none"),
+                                     app.GetTitleRuntime().IsLoaded() ? "loaded" : "not loaded"));
+        g_steps.push_back("menu open");
+      });
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(opened == std::vector<std::string>{std::format("{:08X} not loaded", rex::test::kTitleId)});
+  CHECK(AnyLine(lines, std::format("launch menu: opening (title ID {:08X})", rex::test::kTitleId)));
+  CHECK(g_steps == std::vector<std::string>{"menu open", "launch settings", "launch"});
+  // A restart goes straight in: the hooks do not run again.
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.Restart();
+  CHECK(opened.size() == 1);
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: open hooks do not run when it is skipped or hidden",
+                     "[ui][title_app][launch_menu]") {
+  const std::vector<std::vector<std::string>> starts = {
+      {},
+      {"--launch.menu=false"},
+      {"--launch.menu=true", "--launch.skip=true"},
+      {"--launch.menu=true", "--launch.show_at_start=false", "--launch.hold_check_ms=50"},
+  };
+  for (const auto& args : starts) {
+    g_steps.clear();
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    REQUIRE(app.Start(args));
+    int opened = 0;
+    rex::launch::GetLaunchMenu().AddOpenHook(
+        [&opened](const rex::launch::LaunchMenuOpening&) { ++opened; });
+    const auto lines = LaunchAndCaptureLog(app);
+    CHECK(opened == 0);
+    CHECK_FALSE(AnyLine(lines, "launch menu: opening"));
+    CHECK(g_steps == std::vector<std::string>{"launch settings", "launch"});
+    CHECK(app.Shutdown() == 0);
+  }
+}
+
 REX_TEST_CASE_METHOD(StepFixture, "launch menu: a skip check skips it with its reason",
                      "[ui][title_app][launch_menu]") {
   MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
