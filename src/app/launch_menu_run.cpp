@@ -271,13 +271,16 @@ class LaunchMenuDialog final : public ui::DialogBase {
       }
       ImGui::PopFont();
 
-      // Work going on behind the menu (stage 6: the renderer's shader compile), above the
-      // countdown: one line each, with a bar when it reports a fraction.
+      // Work going on behind the menu (stage 6: the renderer's shader compile), in the space
+      // between the help text and the countdown: one line each, with a bar when it reports a
+      // fraction. Never above the end of the help text (a tall menu or a long help line pushed
+      // the old fixed position over it); the countdown and the legend move down if needed.
+      f32 bottom_y = ImGui::GetCursorPosY() + 16.0f * unit;
       const std::vector<launch::LaunchStatus> status = launch::GetLaunchMenu().GetStatusLines();
       if (!status.empty()) {
         ImGui::PushFont(nullptr, 18.0f * unit);
         const f32 line_h = ImGui::GetTextLineHeightWithSpacing() + 10.0f * unit;
-        f32 y = size.y - 140.0f * unit - line_h * static_cast<f32>(status.size() - 1);
+        f32 y = std::max(bottom_y, size.y - 150.0f * unit - line_h * static_cast<f32>(status.size() - 1));
         for (const launch::LaunchStatus& line : status) {
           ImGui::SetCursorPosY(y);
           centred(line.text, kDim);
@@ -293,18 +296,21 @@ class LaunchMenuDialog final : public ui::DialogBase {
           }
           y += line_h;
         }
+        bottom_y = y + 4.0f * unit;
         ImGui::PopFont();
       }
 
-      // Countdown, then the button legend at the bottom.
+      // Countdown, then the button legend at the bottom, each below whatever is above it.
       if (const auto left_s = state_.GetSecondsLeft(now)) {
         ImGui::PushFont(nullptr, 24.0f * unit);
-        ImGui::SetCursorPosY(size.y - 96.0f * unit);
+        const f32 y = std::max(bottom_y, size.y - 96.0f * unit);
+        ImGui::SetCursorPosY(y);
         centred(std::format("Starting in {} s", static_cast<i32>(std::ceil(*left_s))), kWarn);
+        bottom_y = ImGui::GetCursorPosY() + 6.0f * unit;
         ImGui::PopFont();
       }
       ImGui::PushFont(nullptr, 17.0f * unit);
-      ImGui::SetCursorPosY(size.y - 44.0f * unit);
+      ImGui::SetCursorPosY(std::max(bottom_y, size.y - 44.0f * unit));
       centred("A / Start: Play     D-pad: move, change     B: undo changes     Y: defaults", kDim);
       ImGui::PopFont();
     }
