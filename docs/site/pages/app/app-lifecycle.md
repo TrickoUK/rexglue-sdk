@@ -308,7 +308,7 @@ A game can end on its own. The runtime then reports one of these `kernel::TitleE
 
 The last three stop every guest thread immediately. In every case `TitleApp::OnTitleExit` runs on the UI thread. It does not run when the program itself unloads the game with `UnloadTitle` or `Shutdown`.
 
-The default `OnTitleExit` requests a shutdown when a shutdown was requested before or no window is open. The exit code then comes from the reason (see [Title Exits](../reference/errors.md#title-exits)). With a window, it shows a prompt with the buttons Restart and Exit. Exit requests a shutdown with exit code 0. Closing the prompt changes nothing. If Restart fails to launch the game, the app requests a shutdown with exit code 1.
+The default `OnTitleExit` requests a shutdown when a shutdown was requested before or no window is open. The exit code then comes from the reason (see [Title Exits](../reference/errors.md#title-exits)). With a window, it shows a prompt with the buttons Restart and Exit. Exit requests a shutdown with exit code 0. The prompt stays until one of them is pressed. If Restart fails to launch the game, the app requests a shutdown with exit code 1.
 
 ```mermaid
 flowchart TD

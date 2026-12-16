@@ -38,8 +38,15 @@ struct PromptConfig {
   bool text_input = false;
   // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers omit this field
   std::string default_text = {};
-  /** Longest text the field accepts in characters. 0 means no limit. */
+  /** Longest text the field accepts in UTF-16 code units. 0 means no limit of the caller's. */
   u32 max_length = 0;
+  /** Index of the button the prompt opens on, which A or Enter then presses. */
+  u32 default_button = 0;
+  /**
+   * B or Esc closes the prompt with a canceled result. When false the prompt stays until a button
+   * is pressed. A text prompt can always be canceled, as it has a Cancel button.
+   */
+  bool cancelable = false;
 };
 
 struct PromptResult {

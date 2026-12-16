@@ -193,8 +193,12 @@ GetUI().ShowPrompt(
     });
 ```
 
-- `result.canceled` is true when no button completed the prompt, such as when no window is open or `CancelPrompts` ran.
+The player answers with a controller, the keyboard or the mouse. The D-pad, the left stick and the arrow keys move between the buttons, and A or Enter presses the focused one. A button held when the prompt opens counts only after it is released, and the game does not see the press that answers (see [Blocking Game Input While UI Is Open](input.md#blocking-game-input-while-ui-is-open)). The prompt scales with the height of the window.
+
+- `default_button` in the `PromptConfig` is the index of the button that the prompt opens on.
+- With `cancelable` set, B or Esc closes the prompt with a canceled result. Otherwise the prompt stays open until a button is pressed.
+- `result.canceled` is true when no button completed the prompt, such as when no window is open, `CancelPrompts` ran or the player canceled.
 - `result.button` is the index of the pressed button.
-- With `text_input` set in the `PromptConfig`, the prompt has a text field, and `result.text` holds its content.
+- With `text_input` set in the `PromptConfig`, the prompt has a text field and the buttons OK and Cancel. `result.text` holds its content. The field accepts `max_length` UTF-16 code units, or 1024 when it is 0.
 
 See [Headless](#headless) for what these calls do without a display.

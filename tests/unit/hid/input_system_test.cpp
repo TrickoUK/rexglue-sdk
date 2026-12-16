@@ -702,6 +702,80 @@ REX_TEST_CASE("pad presses are dropped while a UI block is held", "[hid]") {
   });
 }
 
+REX_TEST_CASE("ReadUIPad reads a pad that a UI block hides from the title", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.ReadUIPad(0).has_value());
+    const rex::u32 packet = input.GetState(0)->packet;
+
+    input.AcquireUIBlock();
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].presses[1] = rex::hid::kPadA | rex::hid::kPadDPadDown;
+    // The title polls first and sees nothing.
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    auto reading = input.ReadUIPad(0);
+    REQUIRE(reading);
+    CHECK(reading->state.buttons == rex::hid::kPadA);
+    CHECK(reading->presses == (rex::hid::kPadA | rex::hid::kPadDPadDown));
+    CHECK(input.ReadUIPad(0)->presses == 0);
+    CHECK(input.GetState(0)->packet == packet);
+
+    // A held when the block ends stays hidden from the title until it is released.
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+  });
+}
+
+REX_TEST_CASE("ReadUIPad leaves the title's presses alone", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.TakePadPresses(0).has_value());
+    g_fake[0].presses[1] = rex::hid::kPadX | rex::hid::kPadGuide;
+    CHECK(input.ReadUIPad(0)->presses == rex::hid::kPadX);
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadX);
+  });
+}
+
+REX_TEST_CASE("ReadUIPad has no pad for a user without a controller", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+    // User 0 still reads for the title: the keyboard and the idle pad.
+    CHECK(input.GetState(0).has_value());
+    CHECK_FALSE(input.ReadUIPad(0).has_value());
+    CHECK_FALSE(input.ReadUIPad(1).has_value());
+    CHECK_FALSE(input.ReadUIPad(7).has_value());
+  });
+}
+
+REX_TEST_CASE("ReadUIPad is neutral without focus, as GetState", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.ReadUIPad(0)->state.buttons == rex::hid::kPadA);
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  g_fake[0].presses[1] = rex::hid::kPadB;
+  auto reading = input.ReadUIPad(0);
+  REQUIRE(reading);
+  CHECK(reading->state.buttons == 0);
+  CHECK((reading->presses & rex::hid::kPadB) == 0);
+  REQUIRE(input.GetSettings().background_input.Set(true));
+  CHECK(input.ReadUIPad(0)->state.buttons == rex::hid::kPadA);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("pad presses mask guide when off", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

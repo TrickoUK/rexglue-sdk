@@ -47,51 +47,13 @@
 #include <rex/version.h>
 
 #include "lifecycle.h"
+#include "ui/menu_input.h"
 
 namespace rex::app {
 
 namespace {
 
-f64 Now() {
-  using namespace std::chrono;
-  return duration<f64>(steady_clock::now().time_since_epoch()).count();
-}
-
-/**
- * Every pad merged: the buttons held on any, the left stick furthest from the centre. any_pad is a
- * real pad on some user: GetState answers for user 0 even with none (the neutral and keyboard
- * sources), GetPadInfo only for a real device.
- */
-struct PadSample {
-  bool any_pad = false;
-  u16 buttons = 0;
-  i32 x = 0;
-  i32 y = 0;
-};
-
-PadSample ReadPads(hid::IInputSystem* input) {
-  PadSample sample;
-  if (!input) {
-    return sample;
-  }
-  for (u32 user = 0; user < 4; ++user) {
-    if (input->GetPadInfo(user)) {
-      sample.any_pad = true;
-    }
-    auto reading = input->GetState(user);
-    if (!reading) {
-      continue;
-    }
-    sample.buttons |= reading->state.buttons;
-    const i32 x = reading->state.thumb_lx;
-    const i32 y = reading->state.thumb_ly;
-    if (std::abs(x) + std::abs(y) > std::abs(sample.x) + std::abs(sample.y)) {
-      sample.x = x;
-      sample.y = y;
-    }
-  }
-  return sample;
-}
+using ui::MenuNow;
 
 /** Draws the menu state; keyboard keys read here go to the state too (both on the UI thread). */
 class LaunchMenuDialog final : public ui::DialogBase {
@@ -104,46 +66,36 @@ class LaunchMenuDialog final : public ui::DialogBase {
     if (!state_.IsOpen()) {
       return false;
     }
-    ReadKeyboard(io);
+    ReadKeyboard();
     DrawMenu(io);
     return true;
   }
 
  private:
-  void ReadKeyboard(ImGuiIO&) {
-    const f64 now = Now();
-    const std::pair<ImGuiKey, launch::MenuKey> kKeys[] = {
-        {ImGuiKey_UpArrow, launch::MenuKey::kUp},       {ImGuiKey_DownArrow, launch::MenuKey::kDown},
-        {ImGuiKey_LeftArrow, launch::MenuKey::kLeft},   {ImGuiKey_RightArrow, launch::MenuKey::kRight},
-        {ImGuiKey_Enter, launch::MenuKey::kAccept},     {ImGuiKey_KeypadEnter, launch::MenuKey::kAccept},
-        {ImGuiKey_Escape, launch::MenuKey::kBack},
-    };
-    for (const auto& [key, menu_key] : kKeys) {
-      // Arrows repeat while held; Enter and Esc act once per press.
-      const bool repeat = menu_key != launch::MenuKey::kAccept && menu_key != launch::MenuKey::kBack;
-      if (ImGui::IsKeyPressed(key, repeat)) {
-        state_.Press(menu_key, now);
-      }
+  void ReadKeyboard() {
+    const f64 now = MenuNow();
+    for (const launch::MenuKey key : ui::ReadMenuKeyboard()) {
+      state_.Press(key, now);
     }
   }
 
   void DrawMenu(ImGuiIO& io) {
     const ImVec2 size = io.DisplaySize;
-    const f32 unit = std::max(size.y / 720.0f, 0.5f);
-    const f64 now = Now();
+    const f32 unit = ui::MenuUnit(size);
+    const f64 now = MenuNow();
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(size);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(12, 14, 18, 255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::menu_colors::kPanel);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     constexpr ImGuiWindowFlags kFlags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollWithMouse;
     if (ImGui::Begin("##rex_launch_menu", nullptr, kFlags)) {
-      constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
-      constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
-      constexpr ImU32 kAccent = IM_COL32(90, 165, 240, 255);
-      constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
+      using ui::menu_colors::kAccent;
+      using ui::menu_colors::kDim;
+      using ui::menu_colors::kText;
+      using ui::menu_colors::kWarn;
       ImDrawList* draw = ImGui::GetWindowDrawList();
       const auto centred = [&](const std::string& text, ImU32 colour) {
         const f32 w = ImGui::CalcTextSize(text.c_str()).x;
@@ -168,7 +120,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
       ImGui::Dummy(ImVec2(0.0f, 10.0f * unit));
       const auto rule = [&] {
         const f32 y = ImGui::GetCursorScreenPos().y;
-        draw->AddLine(ImVec2(left, y), ImVec2(right, y), IM_COL32(60, 64, 72, 255), 1.5f * unit);
+        draw->AddLine(ImVec2(left, y), ImVec2(right, y), ui::menu_colors::kRule, 1.5f * unit);
         ImGui::Dummy(ImVec2(0.0f, 12.0f * unit));
       };
       rule();
@@ -251,7 +203,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
       const ImVec2 b0((size.x - bw) * 0.5f, ImGui::GetCursorScreenPos().y);
       const bool play_focused = state_.IsPlayFocused();
       draw->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh),
-                          play_focused ? IM_COL32(60, 130, 210, 255) : IM_COL32(40, 44, 52, 255),
+                          play_focused ? ui::menu_colors::kButtonFocused : ui::menu_colors::kButton,
                           8.0f * unit);
       draw->AddText(nullptr, 30.0f * unit,
                     ImVec2(b0.x + (bw - text.x) * 0.5f, b0.y + (bh - text.y) * 0.5f), kText,
@@ -520,18 +472,18 @@ bool TitleApp::RunLaunchMenu() {
     // hold_check_ms 0 turns the check off.
     constexpr f64 kPadWait = 1.0;
     const f64 window = settings.hold_check_ms.Get() / 1000.0;
-    const f64 start = Now();
+    const f64 start = MenuNow();
     f64 until = start + window;
     bool pad_seen = false;
     bool held = false;
     while (window > 0.0) {
-      const PadSample pads = ReadPads(input);
+      const ui::MenuPads pads = ui::ReadMenuPads(input, ui::PadView::kTitle);
       held = pads.buttons != 0;
       if (!pad_seen && pads.any_pad) {
         pad_seen = true;
-        until = std::max(until, Now() + window);
+        until = std::max(until, MenuNow() + window);
       }
-      const f64 now = Now();
+      const f64 now = MenuNow();
       const bool waiting = now < until || (!pad_seen && now < start + window + kPadWait);
       if (held || !waiting || !RunFrame()) {
         break;
@@ -576,7 +528,7 @@ bool TitleApp::RunLaunchMenu() {
   std::error_code user_ec;
   const bool first_time = !user_file.empty() && !std::filesystem::exists(user_file, user_ec);
   const i32 timeout = first_time ? 0 : settings.menu_timeout.Get();
-  launch::LaunchMenuState state(std::move(rows), timeout, Now());
+  launch::LaunchMenuState state(std::move(rows), timeout, MenuNow());
   LaunchMenuDialog dialog(state, title, menu.GetInfoLines());
   std::atomic<bool> connected{false};
   ScopeGuard connection;
@@ -591,11 +543,10 @@ bool TitleApp::RunLaunchMenu() {
   ScopeGuard shown = ui->AddDialog(dialog);
   REXLOG_INFO("launch menu: shown ({} rows, countdown {} s)", state.GetRows().size(),
               timeout);
-  launch::PadKeyReader reader;
-  bool first_sample = true;
+  ui::MenuPadReader reader;
   while (state.IsOpen()) {
-    const f64 now = Now();
-    const PadSample pads = ReadPads(input);
+    const f64 now = MenuNow();
+    const ui::MenuPads pads = ui::ReadMenuPads(input, ui::PadView::kTitle);
     // A real pad seen (it may come with no connection event, as with a keyboard on user 0);
     // PadConnected acts on the first one only.
     if (pads.any_pad) {
@@ -604,19 +555,14 @@ bool TitleApp::RunLaunchMenu() {
     if (connected.exchange(false, std::memory_order_relaxed)) {
       state.PadConnected(now);
     }
+    // A button already held at open (the one that brought the menu back) is not a press.
     bool other = false;
-    // The first sample only primes the reader: a button already held at open (the one that
-    // brought the menu back) is not a press.
-    std::vector<launch::MenuKey> keys = reader.Sample(pads.buttons, pads.x, pads.y, now, &other, pads.any_pad);
-    if (!first_sample) {
-      for (launch::MenuKey key : keys) {
-        state.Press(key, now);
-      }
-      if (other) {
-        state.Touch(now);
-      }
+    for (const launch::MenuKey key : reader.Read(pads, now, &other)) {
+      state.Press(key, now);
     }
-    first_sample = false;
+    if (other) {
+      state.Touch(now);
+    }
     state.Tick(now);
     if (!state.IsOpen() || !RunFrame()) {
       break;

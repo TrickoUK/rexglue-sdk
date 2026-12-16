@@ -21,6 +21,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/hid/input_system.h>
 #include <rex/kernel/export.h>
 #include <rex/ppc/context.h>
 #include <rex/types.h>
@@ -170,10 +171,11 @@ class KernelFixture {
    * @param providers Extra driver providers the app registers.
    * @param audio_driver The audio driver to select, or empty for none.
    * @param ui_driver The UI driver to select, or empty for none.
+   * @param input_driver The input driver to select, or empty for none.
    */
   explicit KernelFixture(const std::function<void(const std::filesystem::path&)>& populate = {},
                          std::vector<IModule*> providers = {}, std::string audio_driver = {},
-                         std::string ui_driver = {});
+                         std::string ui_driver = {}, std::string input_driver = {});
   ~KernelFixture();
 
   rex::kernel::TitleRuntime& GetRuntime();
@@ -182,6 +184,8 @@ class KernelFixture {
 
   rex::ui::IUISystem& GetUI();
   ui::IUIControl* GetUIControl();
+
+  rex::hid::IInputSystem& GetInput();
 
   /** Runs one UI frame on the calling thread and returns false once the app quits. */
   bool Pump();

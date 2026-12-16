@@ -401,6 +401,8 @@ void TitleApp::OnTitleExit(rex::kernel::TitleExitReason reason) {
     ::rex::app::RequestShutdown(static_cast<i32>(ExitCodeOf(reason)));
     return;
   }
+  // The test harness fails a run on this line (tools/harness/lib/common.sh dialog_check).
+  REXLOG_INFO("title exit prompt shown: {}", ExitMessage(reason));
   GetUI().ShowPrompt(
       {.title = "Title exited", .body = ExitMessage(reason), .buttons = {"Restart", "Exit"}},
       [this](const ui::PromptResult& result) {
