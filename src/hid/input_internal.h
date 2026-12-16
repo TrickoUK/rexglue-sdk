@@ -120,8 +120,9 @@ void AddHeld(HeldInput& held, const rex::hid::PadState& state);
 
 /**
  * Forgets what was let go. A stick or trigger was let go when it is below its release level, when
- * it points the other way (a flick faster than the reads), or when it eased off and was then pushed
- * again: one that rests above the release level must not stay hidden for good.
+ * it points the other way (120 degrees or more, a flick faster than the reads), or when it eased
+ * below the held threshold and was then pushed again: one that rests between the two levels must
+ * not stay hidden for good.
  *
  * @param held The held input, changed in place.
  * @param state The state read now.

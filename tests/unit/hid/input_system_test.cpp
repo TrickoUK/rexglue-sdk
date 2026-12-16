@@ -978,6 +978,12 @@ REX_TEST_CASE("a worn stick or trigger still works after a UI block", "[hid]") {
       CHECK(read(LeftStick(32767)).thumb_lx == 32767);
     });
   }
+  SECTION("a push that no dialog reads as a direction is not held") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(14000));
+      CHECK(read(LeftStick(14000)).thumb_lx == 14000);
+    });
+  }
   SECTION("a stick that rests just over the release level comes back with the next push") {
     Run("fake_a", [](rex::hid::IInputSystem& input) {
       const auto read = CloseDialogWith(input, LeftStick(32767));
@@ -1016,6 +1022,23 @@ REX_TEST_CASE("a worn stick or trigger still works after a UI block", "[hid]") {
 
 REX_TEST_CASE("a stick held as a UI block ends: on its way back, rolled round and flicked across",
               "[hid]") {
+  SECTION("a wobble shows nothing") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(32700));
+      for (const int x : {28500, 32700, 17000, 32700}) {
+        CHECK(read(LeftStick(x)).thumb_lx == 0);
+      }
+    });
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      rex::hid::PadState state;
+      state.left_trigger = 255;
+      const auto read = CloseDialogWith(input, state);
+      for (const int value : {220, 255, 90, 255}) {
+        state.left_trigger = static_cast<rex::u8>(value);
+        CHECK(read(state).left_trigger == 0);
+      }
+    });
+  }
   SECTION("the way back to the centre shows nothing") {
     Run("fake_a", [](rex::hid::IInputSystem& input) {
       const auto read = CloseDialogWith(input, LeftStick(0, -32000));
@@ -1027,11 +1050,14 @@ REX_TEST_CASE("a stick held as a UI block ends: on its way back, rolled round an
   }
   SECTION("rolled to a side it was not let go") {
     Run("fake_a", [](rex::hid::IInputSystem& input) {
-      const auto read = CloseDialogWith(input, LeftStick(32000));
-      const rex::hid::PadState diagonal = read(LeftStick(22700, 22700));
-      CHECK(diagonal.thumb_lx == 0);
-      CHECK(diagonal.thumb_ly == 0);
-      CHECK(read(LeftStick(5000, 31600)).thumb_ly == 0);
+      const auto read = CloseDialogWith(input, LeftStick(32767));
+      // Uneven, as a thumb does it, to just past a quarter turn.
+      for (const auto& [x, y] : {std::pair{25000, 9000}, std::pair{20000, 20000},
+                                 std::pair{9000, 30000}, std::pair{-5500, 31500}}) {
+        const rex::hid::PadState state = read(LeftStick(x, y));
+        CHECK(state.thumb_lx == 0);
+        CHECK(state.thumb_ly == 0);
+      }
     });
   }
   SECTION("flicked to the other side between two reads it was") {
@@ -1039,6 +1065,11 @@ REX_TEST_CASE("a stick held as a UI block ends: on its way back, rolled round an
       const auto read = CloseDialogWith(input, LeftStick(-32000));
       CHECK(read(LeftStick(32000)).thumb_lx == 32000);
       CHECK(read(LeftStick(-32000)).thumb_lx == -32000);
+    });
+    // Not quite across.
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(-32000));
+      CHECK(read(LeftStick(22000, 24000)).thumb_lx == 22000);
     });
   }
 }

@@ -46,6 +46,8 @@ struct FakeState {
   std::vector<rex::hid::PadDevice> devices;
   std::map<u64, rex::hid::PadState> states;
   std::map<u64, u16> presses;
+  /** How often each device's state was read. */
+  std::map<u64, u64> reads;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
   std::function<void()> on_pump;
@@ -80,6 +82,7 @@ class FakeDriver final : public rex::hid::IInputDriver {
   u64 GetDeviceRevision() const override { return g_fake[N].revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
+    ++g_fake[N].reads[id.value];
     auto found = g_fake[N].states.find(id.value);
     if (found == g_fake[N].states.end()) {
       return rex::Err<rex::hid::PadState>(rex::ErrorCategory::kNotFound, "gone");

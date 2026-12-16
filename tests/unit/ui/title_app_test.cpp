@@ -17,11 +17,13 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <map>
 #include <array>
 #include <fstream>
 #include <functional>
@@ -1062,23 +1064,35 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: what a second pad holds as it co
   REQUIRE(app.Start({"--launch.menu=true"}));
   std::atomic<bool> started{false};
   std::atomic<bool> pressed{false};
-  std::thread player([&] {
-    const auto after = [](int ms, std::function<void()> step) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-      g_fake[0].context->PostToUIThread(std::move(step));
-    };
-    after(300, [] {
+  // One step at a time on the UI thread, each once the menu has read the pads of the one before.
+  const auto step = std::make_shared<std::function<void()>>([&app, &pressed, phase = 0,
+                                                             seen = u64{0}]() mutable {
+    std::map<u64, u64>& reads = g_fake[0].reads;
+    if (phase == 0 && app.GetUI().HasDialogs()) {
+      phase = 1;
+      seen = reads[1];
+    } else if (phase == 1 && reads[1] > seen) {
+      phase = 2;
+      seen = reads[2];
       g_fake[0].states[2] = Buttons(rex::hid::kPadA);
       g_fake[0].devices.push_back(MakePad(2, 1));
       ++g_fake[0].revision;
-    });
-    after(300, [] { g_fake[0].states[2] = Buttons(0); });
-    after(200, [&pressed] {
+    } else if (phase == 2 && reads[2] > seen + 1) {
+      phase = 3;
+      seen = reads[2];
+      g_fake[0].states[2] = Buttons(0);
+    } else if (phase == 3 && reads[2] > seen) {
+      phase = 4;
       pressed = true;
       g_fake[0].states[2] = Buttons(rex::hid::kPadA);
-    });
-    for (int i = 0; i < 100 && !started; ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+  std::thread player([&started, step] {
+    // The limit only ends a run that is stuck.
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!started && std::chrono::steady_clock::now() < limit) {
+      g_fake[0].context->PostToUIThread([step] { (*step)(); });
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!started) {
       rex::app::RequestShutdown(0);
