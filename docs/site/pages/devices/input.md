@@ -124,7 +124,7 @@ Each calls `IInputSystem::AcquireUIBlock`. Blocks nest, and the game gets input 
 
 - A user with a device reads a neutral state, and a user without one reads as not connected.
 - Vibration works.
-- Buttons, sticks and triggers held when the block ends stay masked until they are released, so the press that closed the dialog does not reach the game. In the same way, the keyboard and mouse gamepad ignores the repeats of a key that was pressed in the dialog.
+- Buttons, sticks and triggers held when the block ends stay masked until they are released, so the press that closed the dialog does not reach the game. A stick counts as held from a deflection of 16000 on its larger axis, which is also where a dialog reads a direction, and a trigger from 80 of 255. A smaller value, such as that of a worn stick at rest, passes. A stick counts as released below a deflection of 12000 and a trigger below 48, and also when the stick points the opposite way, or when the stick or trigger eases off and is then pushed again. In the same way, the keyboard and mouse gamepad ignores the repeats of a key that was pressed in the dialog.
 - `ReadUIPad` still reads the controllers, so that a dialog can be answered with one.
 
 ## Reading Input from an App
@@ -133,7 +133,7 @@ Host code that is not part of the game, such as an overlay or a tool, reads inpu
 
 - `IsKeyDown` returns the state of one key.
 - `TakePadPresses` returns the pad buttons pressed since the last call. A press and release between two calls is reported too. It applies the same guide masking, shared pads setting and UI block as `GetState`. Presses made during a UI block are discarded.
-- `ReadUIPad` reads the controllers of a user for a dialog of the program: their state, and the buttons pressed since the last call. A UI block does not hide them, and the keyboard and mouse gamepad is left out, because a dialog gets keys as window events. What a controller already holds when it connects, or when the window gets the focus back, is left out until it is released. What the game reads does not change. It returns `kNotFound` for a user without a controller.
+- `ReadUIPad` reads the controllers of a user for a dialog of the program: their state, and the buttons pressed since the last call. A UI block does not hide them, and the keyboard and mouse gamepad is left out, because a dialog gets keys as window events. What a controller already holds when it connects, or when the window gets the focus back, is left out until it is released, by the same thresholds. What the game reads does not change. It returns `kNotFound` for a user without a controller.
 - `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn. While the window has no focus, a pointer move leaves the position and the moved flag unchanged and a wheel turn is not counted.
 - `ParseVirtualKey`, `VirtualKeyToString`, `ParseInputSource`, `InputSourceToString`, `ParseKeyChord` and `FormatKeyChord` convert keys, inputs and chords to and from text.
 

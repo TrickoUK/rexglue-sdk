@@ -32,6 +32,15 @@ inline constexpr u32 kMaxUsers = rex::hid::IInputSystem::kMaxUsers;
 inline constexpr u32 kSyntheticOrdinal = UINT32_MAX;
 inline constexpr i32 kThumbDeadzone = 7849;
 inline constexpr u8 kTriggerThreshold = 30;
+/**
+ * A stick counts as held from the deflection that the host's menus take for a direction
+ * (launch::PadKeyReader::kStickThreshold), and as let go well below it. A worn stick rests below
+ * both.
+ */
+inline constexpr i32 kHeldStickThreshold = 16000;
+inline constexpr i32 kHeldStickRelease = 12000;
+inline constexpr i32 kHeldTriggerThreshold = 80;
+inline constexpr i32 kHeldTriggerRelease = 48;
 inline constexpr i32 kThumbKeyThreshold = 0x4E00;
 inline constexpr u8 kTriggerKeyThreshold = 0x1F;
 inline constexpr u32 kRepeatDelayMs = 400;
@@ -54,16 +63,25 @@ struct DeviceKey {
   friend bool operator==(const DeviceKey&, const DeviceKey&) = default;
 };
 
+/** A stick or trigger that was held, and how it has moved since. A trigger uses x alone. */
+struct HeldAxis {
+  bool held = false;
+  i32 x = 0; /**< Where it pointed as it was marked. */
+  i32 y = 0;
+  i32 furthest = 0; /**< The largest deflection since then. */
+  i32 nearest = 0;  /**< The smallest deflection since the largest. */
+};
+
 /**
  * What was held at a moment that a later reader must not take as its own. Each button, stick and
  * trigger reads as at rest until it has been let go once.
  */
 struct HeldInput {
   u16 buttons = 0;
-  bool left_stick = false;
-  bool right_stick = false;
-  bool left_trigger = false;
-  bool right_trigger = false;
+  HeldAxis left_stick;
+  HeldAxis right_stick;
+  HeldAxis left_trigger;
+  HeldAxis right_trigger;
 };
 
 /** One pad of the merged list. */
@@ -97,19 +115,22 @@ void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src);
  */
 bool IsNeutral(const rex::hid::PadState& state);
 
-/**
- * Adds what a state holds: its buttons, and the sticks and triggers that pass the thresholds of
- * IsNeutral.
- */
+/** Adds what a state holds: its buttons, and the sticks and triggers past the held thresholds. */
 void AddHeld(HeldInput& held, const rex::hid::PadState& state);
 
 /**
- * Forgets what a state no longer holds, and puts the rest of the held input at rest in it.
+ * Forgets what was let go. A stick or trigger was let go when it is below its release level, when
+ * it points the other way (a flick faster than the reads), or when it eased off and was then pushed
+ * again: one that rests above the release level must not stay hidden for good.
  *
  * @param held The held input, changed in place.
- * @param state The state, changed in place.
+ * @param state The state read now.
+ * @param pressed The buttons that went down since the last read: one that is held was let go.
  */
-void HideHeld(HeldInput& held, rex::hid::PadState& state);
+void UpdateHeld(HeldInput& held, const rex::hid::PadState& state, u16 pressed);
+
+/** Puts the held input at rest in a state. */
+void HideHeld(const HeldInput& held, rex::hid::PadState& state);
 
 /**
  * Applies the radial stick deadzones.

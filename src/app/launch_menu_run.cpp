@@ -477,6 +477,7 @@ bool TitleApp::RunLaunchMenu() {
     bool pad_seen = false;
     bool held = false;
     while (window > 0.0) {
+      // The title's view: ReadUIPad leaves out what is held since the pad connected.
       const ui::MenuPads pads = ui::ReadMenuPads(input, ui::PadView::kTitle);
       held = pads.buttons != 0;
       if (!pad_seen && pads.any_pad) {
@@ -546,7 +547,8 @@ bool TitleApp::RunLaunchMenu() {
   ui::MenuPadReader reader;
   while (state.IsOpen()) {
     const f64 now = MenuNow();
-    const ui::MenuPads pads = ui::ReadMenuPads(input, ui::PadView::kTitle);
+    // As a prompt reads them: what a pad holds as it connects, or as the focus returns, is no key.
+    const ui::MenuPads pads = ui::ReadMenuPads(input, ui::PadView::kUI);
     // A real pad seen (it may come with no connection event, as with a keyboard on user 0);
     // PadConnected acts on the first one only.
     if (pads.any_pad) {

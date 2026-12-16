@@ -14,6 +14,7 @@
 #include <chrono>
 #include <atomic>
 #include "input_harness.h"
+#include "hid/input_internal.h"
 #include "../ui/ui_harness.h"
 
 #include <mutex>
@@ -23,6 +24,7 @@
 
 #include <rex/input_keys.h>
 #include <rex/hid/binding.h>
+#include <rex/launch_menu.h>
 #include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
 
@@ -936,6 +938,138 @@ REX_TEST_CASE("sticks and triggers held as a UI block ends stay at rest until le
     read = input.GetState(0)->state;
     CHECK(read.thumb_rx == 32000);
     CHECK(read.right_trigger == 255);
+  });
+}
+
+// What a dialog takes for a direction is what stays hidden after it.
+static_assert(rex::hid::detail::kHeldStickThreshold ==
+              rex::launch::PadKeyReader::kStickThreshold);
+
+namespace {
+
+rex::hid::PadState LeftStick(int x, int y = 0) {
+  rex::hid::PadState state;
+  state.thumb_lx = static_cast<i16>(x);
+  state.thumb_ly = static_cast<i16>(y);
+  return state;
+}
+
+/** Ends a UI block with the pad in a state, and returns a function that moves the pad and reads. */
+auto CloseDialogWith(rex::hid::IInputSystem& input, const rex::hid::PadState& state) {
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  REQUIRE(input.GetState(0).has_value());
+  input.AcquireUIBlock();
+  g_fake[0].states[1] = state;
+  input.ReleaseUIBlock();
+  return [&input](const rex::hid::PadState& next) {
+    g_fake[0].states[1] = next;
+    return input.GetState(0)->state;
+  };
+}
+
+}  // namespace
+
+REX_TEST_CASE("a worn stick or trigger still works after a UI block", "[hid]") {
+  SECTION("a stick that rests past the deadzone is not held") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(8200));
+      CHECK(read(LeftStick(8200)).thumb_lx == 8200);
+      CHECK(read(LeftStick(32767)).thumb_lx == 32767);
+    });
+  }
+  SECTION("a stick that rests just over the release level comes back with the next push") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(32767));
+      CHECK(read(LeftStick(12500)).thumb_lx == 0);
+      CHECK(read(LeftStick(12500)).thumb_lx == 0);
+      CHECK(read(LeftStick(32767)).thumb_lx == 32767);
+      CHECK(read(LeftStick(12500)).thumb_lx == 12500);
+    });
+  }
+  SECTION("the same when the block ended with a light push") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(16000));
+      CHECK(read(LeftStick(12500)).thumb_lx == 0);
+      (void)read(LeftStick(32767));
+      CHECK(read(LeftStick(12500)).thumb_lx == 0);
+      CHECK(read(LeftStick(32767)).thumb_lx == 32767);
+    });
+  }
+  SECTION("triggers") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      rex::hid::PadState state;
+      state.left_trigger = 60;
+      state.right_trigger = 255;
+      const auto read = CloseDialogWith(input, state);
+      CHECK(read(state).left_trigger == 60);
+      CHECK(read(state).right_trigger == 0);
+      state.right_trigger = 60;
+      CHECK(read(state).right_trigger == 0);
+      state.left_trigger = 255;
+      state.right_trigger = 255;
+      CHECK(read(state).left_trigger == 255);
+      CHECK(read(state).right_trigger == 255);
+    });
+  }
+}
+
+REX_TEST_CASE("a stick held as a UI block ends: on its way back, rolled round and flicked across",
+              "[hid]") {
+  SECTION("the way back to the centre shows nothing") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(0, -32000));
+      for (const int y : {-31000, -24000, -20000, -14000}) {
+        CHECK(read(LeftStick(0, y)).thumb_ly == 0);
+      }
+      CHECK(read(LeftStick(0, -3000)).thumb_ly == -3000);
+    });
+  }
+  SECTION("rolled to a side it was not let go") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(32000));
+      const rex::hid::PadState diagonal = read(LeftStick(22700, 22700));
+      CHECK(diagonal.thumb_lx == 0);
+      CHECK(diagonal.thumb_ly == 0);
+      CHECK(read(LeftStick(5000, 31600)).thumb_ly == 0);
+    });
+  }
+  SECTION("flicked to the other side between two reads it was") {
+    Run("fake_a", [](rex::hid::IInputSystem& input) {
+      const auto read = CloseDialogWith(input, LeftStick(-32000));
+      CHECK(read(LeftStick(32000)).thumb_lx == 32000);
+      CHECK(read(LeftStick(-32000)).thumb_lx == -32000);
+    });
+  }
+}
+
+REX_TEST_CASE("a button let go after a UI block counts whichever read sees it", "[hid]") {
+  for (const bool ui_reads : {false, true}) {
+    Run("fake_a", [ui_reads](rex::hid::IInputSystem& input) {
+      rex::hid::PadState held = Buttons(rex::hid::kPadA);
+      held.thumb_lx = 32000;
+      const auto read = CloseDialogWith(input, held);
+      CHECK(read(held).buttons == 0);
+
+      g_fake[0].states[1] = Buttons(0);
+      if (ui_reads) {
+        (void)input.ReadUIPad(0);
+      } else {
+        CHECK(*input.TakePadPresses(0) == 0);
+      }
+      g_fake[0].states[1] = held;
+      CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+      CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+      CHECK(input.GetState(0)->state.thumb_lx == 32000);
+    });
+  }
+  // Let go and pressed again with no read in between: the driver has the press.
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    const auto read = CloseDialogWith(input, Buttons(rex::hid::kPadA));
+    CHECK(read(Buttons(rex::hid::kPadA)).buttons == 0);
+    g_fake[0].presses[1] = rex::hid::kPadA;
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
   });
 }
 
