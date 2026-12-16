@@ -30,6 +30,8 @@ constexpr u32 kReopenPeriods = 188;
 constexpr auto kDeviceWatch = std::chrono::milliseconds(20);
 /** Periods in a row with samples that are not finite before a stream is reported, about 0.5 s. */
 constexpr u32 kNonFiniteReportPeriods = 94;
+/** Most reports a stream gets, so one that goes back and forth cannot flood the log. */
+constexpr u32 kMaxNonFiniteReports = 4;
 
 struct QueuedFrame {
   std::array<f32, rex::apu::kAudioFrameSamples> samples;
@@ -46,6 +48,9 @@ struct Slot {
 struct MixSlot {
   u32 generation = 0;
   StreamGuard guard;
+  u32 non_finite_reports = 0;
+  /** The last report was logged and the stream has not recovered since. */
+  bool non_finite_reported = false;
 };
 
 }  // namespace
@@ -243,14 +248,21 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       const u32 bad_before = slot.guard.GetNonFinitePeriods();
       slot.guard.Apply(taken[i].samples, limit);
       const u32 bad = slot.guard.GetNonFinitePeriods();
-      if (bad == kNonFiniteReportPeriods && bad_before != bad) {
+      const u32 stream_id = i + 1;  // the AudioStreamID
+      if (bad == kNonFiniteReportPeriods && slot.non_finite_reports < kMaxNonFiniteReports) {
         // A NaN in the state of a title's filter never leaves it, so this is usually for good.
+        ++slot.non_finite_reports;
+        slot.non_finite_reported = true;
         REXAPU_WARN(
             "audio stream {}: every frame of the last {} held samples that are not finite (NaN or "
-            "infinity), silence plays in their place; a NaN reached the title's mixer",
-            i, bad);
-      } else if (bad == 0 && bad_before >= kNonFiniteReportPeriods) {
-        REXAPU_WARN("audio stream {}: samples are finite again after {} frames", i, bad_before);
+            "infinity) as the title submitted them, silence plays in their place{}",
+            stream_id, bad,
+            slot.non_finite_reports == kMaxNonFiniteReports ? "; not reported again for this stream"
+                                                            : "");
+      } else if (bad == 0 && slot.non_finite_reported) {
+        slot.non_finite_reported = false;
+        REXAPU_WARN("audio stream {}: samples are finite again after {} frames", stream_id,
+                    bad_before);
       }
       for (u32 k = 0; k < rex::apu::kAudioFrameSamples; ++k) {
         s.planar[k] += taken[i].samples[k];

@@ -13,9 +13,11 @@
 
 namespace rex::ppc::simd {
 
-const bool kLimitExp2Operand = [] {
+bool ReadLimitExp2Operand() {
   const char* value = std::getenv("REX_VEXPTEFP_LIMIT");
   return !(value && std::string_view(value) == "0");
-}();
+}
+
+const bool kLimitExp2Operand = ReadLimitExp2Operand();
 
 }  // namespace rex::ppc::simd

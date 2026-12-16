@@ -830,11 +830,11 @@ template <bool NonJava>
  * range results differ from the console's table by less than 0.5%.
  *
  * The polynomial splits the operand into floor and fraction and shifts the floor into the exponent
- * field. That only holds from -127 to 128: the fraction of an infinity is NaN, and a larger finite
- * operand shifts out of the field into the sign. The console gives 0 from -127 down and +infinity
- * from 128 up, infinities included, and passes a NaN through. A mixer that turns a level in
- * decibels into a gain passes -infinity for silence, and one NaN gain silences its filters for
- * good.
+ * field. That only holds from -127 to below 129: the fraction of an infinity is NaN, and any other
+ * operand outside overflows the field, into the sign or past it. The console gives 0 from -127 down
+ * and +infinity from 128 up, infinities included, and passes a NaN through. A mixer that turns a
+ * level in decibels into a gain passes -infinity for silence, and one NaN gain silences its filters
+ * for good.
  *
  * @param limit True to limit the operand to the range the polynomial holds for.
  * @return The exp2 of each lane.
@@ -856,7 +856,10 @@ template <bool NonJava>
   return simde_mm_mul_ps(p, simde_mm_castsi128_ps(e));
 }
 
-/** False when REX_VEXPTEFP_LIMIT=0 turns the operand limit of Exp2Fast off. Read once at start. */
+/** Reads the environment: false when REX_VEXPTEFP_LIMIT is "0", true for anything else or none. */
+REX_PPC_API bool ReadLimitExp2Operand();
+
+/** The result of ReadLimitExp2Operand when the library was loaded. */
 REX_PPC_API extern const bool kLimitExp2Operand;
 
 /** Computes vexptefp and vexptefp128 as a polynomial, with the limit of kLimitExp2Operand. */

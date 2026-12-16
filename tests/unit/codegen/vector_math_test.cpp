@@ -32,6 +32,7 @@ using rex::test::Encode;
 
 constexpr u32 kBase = 0x82000000;
 constexpr u32 kVexptefp = 0x1080198A;  // vexptefp v4,v3
+constexpr u32 kVexptefp128 = 0x1A80AEB5;  // vexptefp128 v52,v53
 constexpr u32 kBlr = 0x4E800020;
 
 std::string EmitFunction(std::string_view name, u32 word, VectorMath vexptefp) {
@@ -75,6 +76,14 @@ REX_TEST_CASE("fast vexptefp goes through the form that limits its operand", "[c
   CHECK(Contains(code,
                  "simde_mm_store_ps(ctx.v4.f32, "
                  "rex::ppc::simd::Exp2Fast(simde_mm_load_ps(ctx.v3.f32)));"));
+}
+
+REX_TEST_CASE("fast vexptefp128 goes through the same form", "[codegen][vector]") {
+  const std::string code = EmitFunction("exp2_fast_128", kVexptefp128, VectorMath::kFast);
+  CAPTURE(code);
+  CHECK(Contains(code,
+                 "simde_mm_store_ps(ctx.v52.f32, "
+                 "rex::ppc::simd::Exp2Fast(simde_mm_load_ps(ctx.v53.f32)));"));
 }
 
 REX_TEST_CASE("exact vexptefp uses the console's table", "[codegen][vector]") {

@@ -1,5 +1,5 @@
-/* Stands in for the rexglue tool: "tool codegen <manifest> --depfile <file>". Writes the stamp and the
- * depfile, leaves sources.cmake alone as a run without changes does, and adds a line to runs.txt in
+/* Stands in for the rexglue tool: "tool codegen <manifest> --depfile <file>". Writes the stamp and
+ * the depfile, leaves sources.cmake alone as a run without changes does, adds a line to runs.txt in
  * the working folder. */
 #include <stdio.h>
 #include <string.h>

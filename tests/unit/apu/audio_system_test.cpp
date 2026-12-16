@@ -20,6 +20,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <functional>
@@ -537,12 +538,20 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
   });
 }
 
-REX_TEST_CASE("a stream that stays not finite is reported once, and once when it recovers",
+REX_TEST_CASE("a stream that stays not finite is reported, and again when it recovers, a few times",
               "[apu]") {
   struct Sink final : rex::log::ILogSink {
     std::atomic<int> bad{0};
     std::atomic<int> again{0};
+    std::atomic<int> last{0};
+    std::atomic<int> other_stream{0};
+    std::string prefix;
     void Write(const rex::log::Message& message) override {
+      if (message.text.find("finite") == std::string_view::npos) {
+        return;
+      }
+      other_stream += message.text.find(prefix) == std::string_view::npos;
+      last += message.text.find("not reported again") != std::string_view::npos;
       bad += message.text.find("samples that are not finite") != std::string_view::npos;
       again += message.text.find("finite again") != std::string_view::npos;
     }
@@ -553,6 +562,7 @@ REX_TEST_CASE("a stream that stays not finite is reported once, and once when it
     std::atomic<int> played{0};
     auto stream = audio.OpenStream([&played] { ++played; });
     REQUIRE(stream);
+    sink.prefix = std::format("audio stream {}:", static_cast<u32>(*stream));
     Frame bad = Constant(0.25f);
     bad[700] = std::nanf("");
     const auto play = [&](const Frame& frame, int count) {
@@ -573,6 +583,23 @@ REX_TEST_CASE("a stream that stays not finite is reported once, and once when it
     REQUIRE(WaitFor([&] { return sink.again >= 1; }));
     CHECK(sink.bad == 1);
     CHECK(sink.again == 1);
+    CHECK(sink.last == 0);
+
+    // One that goes back and forth stops being reported, and a new stream in its slot starts again.
+    for (int i = 0; i < 6; ++i) {
+      play(bad, 100);
+      play(Constant(0.25f), 2);
+    }
+    CHECK(sink.bad == 4);
+    CHECK(sink.again == 4);
+    CHECK(sink.last == 1);
+    audio.CloseStream(*stream);
+    stream = audio.OpenStream([&played] { ++played; });
+    REQUIRE(stream);
+    play(bad, 200);
+    REQUIRE(WaitFor([&] { return sink.bad >= 5; }));
+    CHECK(sink.last == 1);
+    CHECK(sink.other_stream == 0);
     audio.CloseStream(*stream);
   });
   attached.Reset();

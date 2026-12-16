@@ -18,6 +18,7 @@
 #include <catch2/catch_approx.hpp>
 
 #include "rex_test.h"
+#include "scoped_env.h"
 
 #include <rex/ppc/fpu.h>
 
@@ -216,9 +217,41 @@ REX_TEST_CASE("simd Exp2Fast stays close to the sampled results", "[ppc][estimat
   }
 }
 
-REX_TEST_CASE("simd Exp2Fast limits its operand unless REX_VEXPTEFP_LIMIT=0", "[ppc][estimate]") {
-  CHECK(rex::ppc::simd::kLimitExp2Operand);
-  CHECK(std::isnan(std::bit_cast<f32>(Exp2FastOne(0xFF800000, 0, false))));
+REX_TEST_CASE("REX_VEXPTEFP_LIMIT turns the limit off only when it is 0", "[ppc][estimate]") {
+  using rex::ppc::simd::ReadLimitExp2Operand;
+  using rex::test::ScopedEnv;
+  CHECK(ReadLimitExp2Operand() == rex::ppc::simd::kLimitExp2Operand);
+  {
+    const ScopedEnv env("REX_VEXPTEFP_LIMIT", nullptr);
+    CHECK(ReadLimitExp2Operand());
+  }
+  for (const char* on : {"", "1", "00", "0 ", "off"}) {
+    CAPTURE(on);
+    const ScopedEnv env("REX_VEXPTEFP_LIMIT", on);
+    CHECK(ReadLimitExp2Operand());
+  }
+  const ScopedEnv env("REX_VEXPTEFP_LIMIT", "0");
+  CHECK_FALSE(ReadLimitExp2Operand());
+}
+
+// ctest runs this one a second time with REX_VEXPTEFP_LIMIT=0.
+REX_TEST_CASE("simd Exp2Fast of generated code follows REX_VEXPTEFP_LIMIT", "[ppc][estimate]") {
+  alignas(16) const u32 in[4] = {0xFF800000, 0x7F800000, 0x43480000, 0x40400000};  // 200, 3
+  alignas(16) u32 out[4];
+  simde_mm_store_si128(
+      reinterpret_cast<simde__m128i*>(out),
+      simde_mm_castps_si128(rex::ppc::simd::Exp2Fast(
+          simde_mm_castsi128_ps(simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(in))))));
+  CHECK(std::bit_cast<f32>(out[3]) == Catch::Approx(8.0f).epsilon(1e-3));
+  if (rex::ppc::simd::ReadLimitExp2Operand()) {
+    CHECK(out[0] == 0);
+    CHECK(out[1] == 0x7F800000);
+    CHECK(out[2] == 0x7F800000);
+  } else {
+    CHECK(std::isnan(std::bit_cast<f32>(out[0])));
+    CHECK(std::isnan(std::bit_cast<f32>(out[1])));
+    CHECK(std::bit_cast<f32>(out[2]) < 0.0f);
+  }
 }
 
 REX_TEST_CASE("simd ReciprocalEstimate keeps each lane apart in a mixed vector",

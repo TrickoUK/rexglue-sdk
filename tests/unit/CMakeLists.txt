@@ -592,6 +592,13 @@ add_library(
   profile-macros-enabled OBJECT EXCLUDE_FROM_ALL base/profile_macros_on/profiling_enabled.cpp
 )
 target_link_libraries(profile-macros-enabled PRIVATE rexbase)
+add_test(NAME "unit.env: simd Exp2Fast of generated code with REX_VEXPTEFP_LIMIT=0"
+         COMMAND unit_tests "simd Exp2Fast of generated code follows REX_VEXPTEFP_LIMIT"
+)
+set_tests_properties(
+  "unit.env: simd Exp2Fast of generated code with REX_VEXPTEFP_LIMIT=0"
+  PROPERTIES ENVIRONMENT "REX_VEXPTEFP_LIMIT=0"
+)
 add_test(NAME "unit.raw memory audit lists current sites"
          COMMAND ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR} -P
                  ${PROJECT_SOURCE_DIR}/cmake/rexglue_raw_memory_audit.cmake
