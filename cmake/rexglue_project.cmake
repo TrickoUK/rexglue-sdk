@@ -86,10 +86,10 @@ macro (rexglue_project name)
   )
 
   # Codegen runs as part of the build, re-running only when an input in its dependency file in the
-  # build folder or REXGLUE_RECOMP_MAX_FILE_SIZE changes. A run that changes the list of sources
-  # regenerates the build files before anything compiles them. Listing the sources as outputs orders
-  # any target that compiles them after codegen, including one a project assembles itself rather
-  # than taking the library rexglue_setup_target() builds.
+  # build folder, the tool itself or REXGLUE_RECOMP_MAX_FILE_SIZE changes. A run that changes the
+  # list of sources regenerates the build files before anything compiles them. Listing the sources
+  # as outputs orders any target that compiles them after codegen, including one a project assembles
+  # itself rather than taking the library rexglue_setup_target() builds.
   set(_rexglue_codegen_max_file_size)
   if (REXGLUE_RECOMP_MAX_FILE_SIZE)
     set(_rexglue_codegen_max_file_size MAX_FILE_SIZE "${REXGLUE_RECOMP_MAX_FILE_SIZE}")

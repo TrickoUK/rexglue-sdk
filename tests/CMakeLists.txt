@@ -113,6 +113,16 @@ add_test(
     ${CMAKE_CURRENT_SOURCE_DIR}/install_times/install_times.cmake
 )
 
+# The codegen step of a project runs again when the rexglue tool changed at the same path
+add_test(
+  NAME codegen_reruns_for_a_new_tool
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/codegen_rerun -DGENERATOR=${CMAKE_GENERATOR}
+    -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DC_COMPILER=${CMAKE_C_COMPILER} -DCONFIG=$<CONFIG> -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/codegen_rerun/codegen_rerun.cmake
+)
+
 # The SDK install twice into one folder moves no file time, and equals a plain install. It needs
 # every target built, so quick runs leave it out by the install label
 add_test(

@@ -6,13 +6,18 @@
 #                     [MAX_FILE_SIZE <bytes>]
 #                     [SOURCES <files...>])
 # Runs the codegen tool as a build step. The tool writes the depfile into the build folder, and the
-# step reruns when a listed input of the depfile changes or when MAX_FILE_SIZE changes. SOURCES are
-# the generated files the step is ordered before. The step writes sources.cmake, which
-# rexglue_project creates empty at configure when it is missing. The file is a configure
-# dependency, so a run that changes the list of sources regenerates the build files before anything
-# compiles them. dll_targets.cmake is a configure dependency too, and it lists the sources.cmake of
-# each DLL module as one. Stops the configure when generated/rexglue.cmake calls it, which is the
-# file an earlier SDK wrote into a project.
+# step reruns when a listed input of the depfile, the tool or MAX_FILE_SIZE changes. The tool is
+# the first word of TOOL: a target, a generator expression or an absolute path gets a file
+# dependency, a bare program name cannot. After an SDK update in place, which leaves the command
+# line as it was, that dependency is what runs the new tool. The tool compares its own fingerprint
+# (emitter revision, templates, SDK version, options) with the module's stamp and leaves the files
+# alone when they match, so a rebuilt tool that emits the same code costs one short run and no
+# compile. SOURCES are the generated files the step is ordered before. The step writes
+# sources.cmake, which rexglue_project creates empty at configure when it is missing. The file is
+# a configure dependency, so a run that changes the list of sources regenerates the build files
+# before anything compiles them. dll_targets.cmake is a configure dependency too, and it lists the
+# sources.cmake of each DLL module as one. Stops the configure when generated/rexglue.cmake calls
+# it, which is the file an earlier SDK wrote into a project.
 function (rexglue_add_codegen target_name)
   cmake_parse_arguments(
     PARSE_ARGV 1 ARG "" "MANIFEST;OUTPUT_DIR;WORKING_DIRECTORY;MAX_FILE_SIZE" "TOOL;SOURCES"
@@ -57,9 +62,17 @@ function (rexglue_add_codegen target_name)
   if (ARG_MAX_FILE_SIZE)
     set(size_option "--max_file_size_bytes=${ARG_MAX_FILE_SIZE}")
   endif ()
+  list(GET ARG_TOOL 0 _tool_program)
+  set(tool_file "")
+  if (TARGET "${_tool_program}")
+    set(tool_file "$<TARGET_FILE:${_tool_program}>")
+  elseif (_tool_program MATCHES "^[$]<" OR IS_ABSOLUTE "${_tool_program}")
+    set(tool_file "${_tool_program}")
+  endif ()
   add_custom_command(
     OUTPUT "${stamp}" "${source_list}" ${ARG_SOURCES}
     COMMAND ${ARG_TOOL} codegen "${ARG_MANIFEST}" --depfile "${depfile}" ${size_option}
+    DEPENDS ${tool_file}
     DEPFILE "${depfile}"
     WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}"
     COMMENT "Generating recompiled code for ${target_name}"

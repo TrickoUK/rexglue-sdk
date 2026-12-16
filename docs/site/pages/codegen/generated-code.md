@@ -250,7 +250,7 @@ flowchart TD
     modules -. loaded by .-> exe
 ```
 
-- The codegen target, `foobar_codegen`, runs `rexglue codegen`. It runs again when the manifest, an included TOML file, a XEX, a hook source file or a file under `template_dir` changes.
+- The codegen target, `foobar_codegen`, runs `rexglue codegen`. It runs again when the manifest, an included TOML file, a XEX, a hook source file, a file under `template_dir` or the `rexglue` tool itself changes.
 - `sources.cmake` lists the generated `.cpp` files of a binary. A change to it, to `dll_targets.cmake` or to the `sources.cmake` of a DLL module makes CMake configure again.
 - `rexglue_setup_target` builds the entrypoint sources into the object library `foobar_recompiled`, with the precompiled header, and links it into the program.
 - `CMakeLists.txt` builds your hook sources into the object library `foobar_common`, which the program links. See [Weak Symbols](hooks.md#weak-symbols) for why it is an object library.

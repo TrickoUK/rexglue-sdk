@@ -247,7 +247,7 @@ rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTO
 
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
 
-- The target reruns when an input in its dependency file, `<target>.d` in the build folder, or `MAX_FILE_SIZE` changes.
+- The target reruns when an input in its dependency file, `<target>.d` in the build folder, the tool or `MAX_FILE_SIZE` changes. An SDK installed over the old one therefore runs codegen on the next build, which regenerates only the binaries whose code the new tool would emit differently (see [SDK Version Stamp](manifest.md#sdk-version-stamp)).
 - The target writes `sources.cmake`, a configure dependency. A changed source list regenerates the build files.
 
 | Argument | Meaning |
@@ -256,7 +256,7 @@ Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it 
 | `MANIFEST` | Points to the [project manifest](manifest.md). |
 | `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp` and `sources.cmake`. |
 | `WORKING_DIRECTORY` | Sets the folder the tool runs in. |
-| `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
+| `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. The step depends on the file of the first word when that is a target, a generator expression or an absolute path. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
 | `SOURCES` | Lists the generated files as outputs of the step. |
 

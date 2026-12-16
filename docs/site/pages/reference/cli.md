@@ -97,7 +97,7 @@ The limits bound the analysis passes and the size of the output files.
 
 ### Steps
 
-1. Skips each binary whose manifest settings, input files, limits and SDK version are unchanged since the last run, and whose generated files all exist. `--ignore-stamp` and `--force` turn off the skip.
+1. Skips each binary whose manifest settings, input files, limits, SDK version and revision of the emitted code are unchanged since the last run, and whose generated files all exist. `--ignore-stamp` and `--force` turn off the skip.
 2. Analyzes each binary that is not skipped. If validation fails, codegen stops before it writes any generated file, unless `--force` is passed.
 3. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
 4. Writes the stamp files.
