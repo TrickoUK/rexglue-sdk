@@ -41,14 +41,20 @@ void MarkHeld(HeldAxis& axis, i32 x, i32 y, i32 threshold) {
   }
 }
 
-void FollowHeld(HeldAxis& axis, i32 x, i32 y, i32 release, i32 step) {
+void FollowHeld(HeldAxis& axis, i32 x, i32 y, i32 release, i32 threshold) {
   if (!axis.held) {
     return;
   }
   const i32 deflection = Deflection(x, y);
-  const bool opposite = static_cast<i64>(x) * axis.x + static_cast<i64>(y) * axis.y < 0;
-  const bool pushed_again =
-      axis.furthest - axis.nearest >= step && deflection - axis.nearest >= step;
+  // 120 degrees or more from where it was marked: a flick across, not a roll to the side.
+  constexpr f64 kCosine = -0.5;
+  const f64 dot = static_cast<f64>(x) * axis.x + static_cast<f64>(y) * axis.y;
+  const bool opposite =
+      deflection > 0 && dot <= kCosine * std::hypot(x, y) * std::hypot(axis.x, axis.y);
+  // It must have eased below the threshold, or a wobble or a roll of a held stick would count.
+  const i32 step = threshold - release;
+  const bool pushed_again = axis.nearest < threshold && axis.furthest - axis.nearest >= step &&
+                            deflection - axis.nearest >= step;
   if (deflection < release || opposite || pushed_again) {
     axis = {};
     return;
@@ -110,12 +116,13 @@ void AddHeld(HeldInput& held, const rex::hid::PadState& state) {
 
 void UpdateHeld(HeldInput& held, const rex::hid::PadState& state, u16 pressed) {
   held.buttons = static_cast<u16>(held.buttons & state.buttons & ~pressed);
-  constexpr i32 kStickStep = kHeldStickThreshold - kHeldStickRelease;
-  constexpr i32 kTriggerStep = kHeldTriggerThreshold - kHeldTriggerRelease;
-  FollowHeld(held.left_stick, state.thumb_lx, state.thumb_ly, kHeldStickRelease, kStickStep);
-  FollowHeld(held.right_stick, state.thumb_rx, state.thumb_ry, kHeldStickRelease, kStickStep);
-  FollowHeld(held.left_trigger, state.left_trigger, 0, kHeldTriggerRelease, kTriggerStep);
-  FollowHeld(held.right_trigger, state.right_trigger, 0, kHeldTriggerRelease, kTriggerStep);
+  FollowHeld(held.left_stick, state.thumb_lx, state.thumb_ly, kHeldStickRelease,
+             kHeldStickThreshold);
+  FollowHeld(held.right_stick, state.thumb_rx, state.thumb_ry, kHeldStickRelease,
+             kHeldStickThreshold);
+  FollowHeld(held.left_trigger, state.left_trigger, 0, kHeldTriggerRelease, kHeldTriggerThreshold);
+  FollowHeld(held.right_trigger, state.right_trigger, 0, kHeldTriggerRelease,
+             kHeldTriggerThreshold);
 }
 
 void HideHeld(const HeldInput& held, rex::hid::PadState& state) {
