@@ -60,6 +60,8 @@ class PromptDone : public rex::MoveOnly {
   rex::MoveOnlyFunction<void(PromptResult)> done_;
 };
 
+struct PromptLayout;
+
 /**
  * Draws a PromptState in the middle of the window, sized by the window's height, and feeds it the
  * pads, the keyboard and the mouse. The pads are read past the UI block that hides them from the
@@ -88,6 +90,8 @@ class PromptDialog final : public DialogBase {
   void RequestTyping();
   void ReadTyping(ImGuiIO& io);
   std::string GetHint() const;
+  f32 DrawButtons(const PromptLayout& layout, ImVec2 at);
+  f32 DrawKeys(const PromptLayout& layout, ImVec2 at);
 
   PromptState state_;
   PromptDone done_;

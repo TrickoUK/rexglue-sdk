@@ -18,10 +18,12 @@
 #include "ui/prompt_state.h"
 
 using rex::launch::MenuKey;
+using rex::ui::KeyGrid;
 using rex::ui::MenuPadReader;
 using rex::ui::MenuPads;
 using rex::ui::PromptState;
 using Outcome = rex::ui::PromptState::Outcome;
+using View = rex::ui::PromptState::View;
 
 namespace {
 
@@ -36,6 +38,31 @@ rex::ui::PromptConfig ThreeButtons(rex::u32 default_button, bool cancelable) {
 MenuPads Held(rex::u16 buttons, rex::u16 presses = 0) {
   return {.any_pad = true, .buttons = buttons, .presses = presses};
 }
+
+PromptState TextPrompt(std::string text, rex::u32 max_length = 0) {
+  return PromptState({.title = "Name",
+                      .text_input = true,
+                      .default_text = std::move(text),
+                      .max_length = max_length});
+}
+
+/** The place of a character on the page shown. */
+KeyGrid::Position Find(const PromptState& state, char16_t character) {
+  for (rex::u32 row = 0; row + 1 < KeyGrid::kRows; ++row) {
+    for (rex::u32 key = 0; key < KeyGrid::kColumns; ++key) {
+      if (state.GetKeys().GetCharacter({.row = row, .key = key}) == character) {
+        return {.row = row, .key = key};
+      }
+    }
+  }
+  return {.row = KeyGrid::kRows, .key = 0};
+}
+
+constexpr KeyGrid::Position kShift{.row = 4, .key = 0};
+constexpr KeyGrid::Position kPage{.row = 4, .key = 1};
+constexpr KeyGrid::Position kSpace{.row = 4, .key = 2};
+constexpr KeyGrid::Position kDelete{.row = 4, .key = 3};
+constexpr KeyGrid::Position kDone{.row = 4, .key = 4};
 
 }  // namespace
 
@@ -198,4 +225,156 @@ REX_TEST_CASE("menu unit: the same part of the screen at every size", "[ui][prom
   CHECK(rex::ui::MenuUnit(ImVec2(1920, 1080)) == 1.5f);
   CHECK(rex::ui::MenuUnit(ImVec2(3840, 2160)) == 3.0f);
   CHECK(rex::ui::MenuUnit(ImVec2(320, 180)) == 0.5f);
+}
+
+REX_TEST_CASE("menu pads: X is seen once, and not when held at the start", "[ui][prompt]") {
+  MenuPadReader reader;
+  (void)reader.Read(Held(rex::hid::kPadX, rex::hid::kPadX), 0.0);
+  CHECK(reader.GetPressed() == 0);
+  (void)reader.Read(Held(rex::hid::kPadX), 0.1);
+  CHECK(reader.GetPressed() == 0);
+  (void)reader.Read(Held(0), 0.2);
+  (void)reader.Read(Held(rex::hid::kPadX, rex::hid::kPadX), 0.3);
+  CHECK(reader.GetPressed() == rex::hid::kPadX);
+  (void)reader.Read(Held(0, rex::hid::kPadX), 0.4);
+  CHECK(reader.GetPressed() == rex::hid::kPadX);
+  (void)reader.Read(Held(0), 0.5);
+  CHECK(reader.GetPressed() == 0);
+}
+
+REX_TEST_CASE("a text prompt opens its on-screen keys from Edit and from Y", "[ui][prompt][keys]") {
+  PromptState edit = TextPrompt("ab");
+  edit.Press(MenuKey::kRight);
+  CHECK(edit.GetFocus() == PromptState::kEditButton);
+  edit.Press(MenuKey::kAccept);
+  CHECK(edit.GetView() == View::kKeys);
+  CHECK(edit.IsOpen());
+
+  PromptState y = TextPrompt("ab");
+  y.Press(MenuKey::kDefaults);
+  CHECK(y.GetView() == View::kKeys);
+  // B goes back to the buttons and keeps the text, a second B cancels.
+  y.Press(MenuKey::kAccept);
+  CHECK(y.GetText() == "abq");
+  y.Press(MenuKey::kBack);
+  CHECK(y.GetView() == View::kButtons);
+  CHECK(y.GetFocus() == PromptState::kAcceptButton);
+  CHECK(y.IsOpen());
+  CHECK(y.GetText() == "abq");
+  y.Press(MenuKey::kBack);
+  CHECK(y.GetOutcome() == Outcome::kCanceled);
+}
+
+REX_TEST_CASE("the on-screen keys type, delete, space and finish", "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("a");
+  state.Press(MenuKey::kDefaults);
+  state.PressKey(Find(state, u'b'));
+  state.PressKey(kSpace);
+  state.PressKey(Find(state, u'7'));
+  CHECK(state.GetText() == "ab 7");
+  state.PressKey(kDelete);
+  state.Press(MenuKey::kDefaults);  // Y is a space here.
+  CHECK(state.GetText() == "ab  ");
+  state.PressKey(kDone);
+  CHECK(state.GetOutcome() == Outcome::kChosen);
+  CHECK(state.GetChosenButton() == PromptState::kAcceptButton);
+
+  PromptState start = TextPrompt("a");
+  start.Press(MenuKey::kDefaults);
+  start.Press(MenuKey::kStart);
+  CHECK(start.GetOutcome() == Outcome::kChosen);
+  CHECK(start.GetChosenButton() == PromptState::kAcceptButton);
+}
+
+REX_TEST_CASE("the on-screen keys stop at the longest length", "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("abc", 4);
+  state.Press(MenuKey::kDefaults);
+  for (int i = 0; i < 3; ++i) {
+    state.PressKey(Find(state, u'z'));
+  }
+  CHECK(state.GetText() == "abcz");
+  state.PressKey(kSpace);
+  CHECK(state.GetText() == "abcz");
+}
+
+REX_TEST_CASE("shift is for one letter, then locked, then off", "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("x");
+  state.Press(MenuKey::kDefaults);
+  const KeyGrid::Position a = Find(state, u'a');
+  state.PressKey(kShift);
+  state.PressKey(a);
+  state.PressKey(a);
+  CHECK(state.GetText() == "xAa");
+  state.PressKey(kShift);
+  state.PressKey(kShift);
+  CHECK(state.GetKeys().GetShift() == KeyGrid::Shift::kLocked);
+  state.PressKey(a);
+  state.PressKey(a);
+  state.PressKey(kShift);
+  state.PressKey(a);
+  CHECK(state.GetText() == "xAaAAa");
+}
+
+REX_TEST_CASE("an empty text starts with a capital", "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("");
+  state.Press(MenuKey::kDefaults);
+  state.Press(MenuKey::kAccept);
+  state.Press(MenuKey::kAccept);
+  CHECK(state.GetText() == "Qq");
+}
+
+REX_TEST_CASE("the symbols page has its own characters, with the same digits",
+              "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("a");
+  state.Press(MenuKey::kDefaults);
+  CHECK(Find(state, u'@').row == KeyGrid::kRows);
+  state.PressKey(kPage);
+  CHECK(state.GetKeys().IsSymbols());
+  CHECK(state.GetKeys().GetLabel(kPage) == "Letters");
+  state.PressKey(Find(state, u'@'));
+  state.PressKey(Find(state, u'5'));
+  state.PressKey(kPage);
+  CHECK(Find(state, u'q').row == 1);
+  CHECK(state.GetText() == "a@5");
+}
+
+REX_TEST_CASE("the focus goes round the on-screen keys and keeps its column",
+              "[ui][prompt][keys]") {
+  KeyGrid keys;
+  CHECK(keys.GetFocus() == KeyGrid::Position{.row = 1, .key = 0});
+  keys.Move(MenuKey::kLeft);
+  CHECK(keys.GetFocus() == KeyGrid::Position{.row = 1, .key = 9});
+  keys.Move(MenuKey::kRight);
+  CHECK(keys.GetFocus() == KeyGrid::Position{.row = 1, .key = 0});
+  keys.Focus({.row = 3, .key = 7});
+  keys.Move(MenuKey::kDown);
+  CHECK(keys.GetFocus() == kDelete);
+  keys.Move(MenuKey::kDown);
+  CHECK(keys.GetFocus() == KeyGrid::Position{.row = 0, .key = 7});
+  keys.Move(MenuKey::kUp);
+  keys.Move(MenuKey::kRight);
+  CHECK(keys.GetFocus() == kDone);
+  keys.Move(MenuKey::kRight);
+  CHECK(keys.GetFocus() == kShift);
+  keys.Focus({.row = 4, .key = 5});
+  CHECK(keys.GetFocus() == kShift);
+}
+
+REX_TEST_CASE("Enter accepts the text from the on-screen keys and typing still works there",
+              "[ui][prompt][keys]") {
+  PromptState state = TextPrompt("a");
+  state.Press(MenuKey::kDefaults);
+  state.Type(u"bc");
+  CHECK(state.GetView() == View::kKeys);
+  state.PressEnter();
+  CHECK(state.GetOutcome() == Outcome::kChosen);
+  CHECK(state.GetText() == "abc");
+}
+
+REX_TEST_CASE("a message box has no on-screen keys", "[ui][prompt][keys]") {
+  PromptState state(ThreeButtons(0, true));
+  state.Press(MenuKey::kDefaults);
+  state.PressKey(kDone);
+  CHECK(state.GetView() == View::kButtons);
+  CHECK(state.IsOpen());
 }

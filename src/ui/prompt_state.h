@@ -12,6 +12,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/launch_menu.h>
@@ -19,6 +20,58 @@
 #include <rex/ui/dialog.h>
 
 namespace rex::ui {
+
+/**
+ * The keys of the on-screen keyboard: four rows of ten characters and a row of five wide keys, on a
+ * page of letters and a page of symbols. Only plain ASCII, which every game's font has.
+ */
+class KeyGrid {
+ public:
+  static constexpr u32 kRows = 5;
+  static constexpr u32 kColumns = 10; /**< Of a character row. */
+  static constexpr u32 kWideKeys = 5; /**< Of the last row, each two columns wide. */
+
+  enum class Action : u8 { kCharacter, kShift, kPage, kSpace, kDelete, kDone };
+  enum class Shift : u8 {
+    kOff,
+    kOnce,   /**< For the next letter. */
+    kLocked, /**< Until shift is pressed again. */
+  };
+
+  /** A key: its row, and its place in the row. */
+  struct Position {
+    u32 row = 1;
+    u32 key = 0;
+    bool operator==(const Position&) const = default;
+  };
+
+  static u32 GetKeyCount(u32 row) { return row + 1 == kRows ? kWideKeys : kColumns; }
+
+  Action GetAction(Position at) const;
+  /** The character a key types now. Valid with kCharacter and kSpace. */
+  char16_t GetCharacter(Position at) const;
+  std::string GetLabel(Position at) const;
+
+  Position GetFocus() const;
+  Shift GetShift() const { return shift_; }
+  bool IsSymbols() const { return symbols_; }
+
+  /** Moves the focus one key, from one end round to the other. */
+  void Move(launch::MenuKey direction);
+  void Focus(Position at);
+
+  void PressShift();
+  void SetShift(Shift shift) { shift_ = shift; }
+  void TogglePage() { symbols_ = !symbols_; }
+  /** After a typed character: a shift for one letter is used up. */
+  void OnTyped();
+
+ private:
+  u32 row_ = 1;
+  u32 column_ = 0; /**< 0 to 9 on the last row too, so that moving over it keeps the column. */
+  Shift shift_ = Shift::kOff;
+  bool symbols_ = false;
+};
 
 /**
  * The state of one prompt: its buttons and focus, its text, and its answer. The keys come from the
@@ -32,9 +85,15 @@ class PromptState {
     kCanceled, /**< B or Esc, or a text prompt's Cancel button. */
   };
 
-  /** The index a text prompt's buttons complete with. */
+  enum class View : u8 {
+    kButtons,
+    kKeys, /**< A text prompt's on-screen keyboard. */
+  };
+
+  /** A text prompt's buttons. It completes with kAcceptButton or canceled. */
   static constexpr u32 kAcceptButton = 0;
-  static constexpr u32 kCancelButton = 1;
+  static constexpr u32 kEditButton = 1;
+  static constexpr u32 kCancelButton = 2;
 
   /** The longest text when the caller gives no limit. */
   static constexpr u32 kDefaultTextLength = 1024;
@@ -49,6 +108,9 @@ class PromptState {
   u32 GetFocus() const { return focus_; }
   bool IsCancelable() const { return config_.cancelable || config_.text_input; }
 
+  View GetView() const { return view_; }
+  const KeyGrid& GetKeys() const { return keys_; }
+
   Outcome GetOutcome() const { return outcome_; }
   bool IsOpen() const { return outcome_ == Outcome::kOpen; }
   /** The pressed button. Valid with kChosen. */
@@ -58,8 +120,21 @@ class PromptState {
    * Acts on a menu key: the directions move the focus and stop at the ends, kAccept (A, Enter)
    * presses the focused button, kBack (B, Esc) cancels a cancelable prompt. Start does nothing: a
    * player skipping a logo or pausing with it must not answer a question of the game.
+   *
+   * A text prompt's Edit button, or kDefaults (Y), opens the on-screen keyboard. There the
+   * directions move over the keys, kAccept types the focused one, kDefaults types a space, kStart
+   * accepts the text, and kBack goes back to the buttons with the text as it is.
    */
   void Press(launch::MenuKey key);
+
+  /** The keyboard's Enter: accepts the text from the on-screen keyboard, else as kAccept. */
+  void PressEnter();
+
+  /** Focuses a key of the on-screen keyboard, as the mouse over it does. */
+  void FocusKey(KeyGrid::Position at);
+
+  /** Presses a key of the on-screen keyboard, as a click on it does. */
+  void PressKey(KeyGrid::Position at);
 
   /** Focuses a button, as the mouse over it does. */
   void FocusButton(u32 button);
@@ -74,7 +149,7 @@ class PromptState {
 
   /**
    * Adds typed text at the end, up to the longest length. Control characters are left out. Moves
-   * the focus to OK, so that Enter after typing accepts.
+   * the focus of the buttons to OK, so that Enter after typing accepts.
    */
   void Type(std::u16string_view text);
 
@@ -83,11 +158,14 @@ class PromptState {
 
  private:
   void Append(std::u16string_view text);
+  void OpenKeys();
 
   PromptConfig config_;
   std::vector<std::string> buttons_;
   u32 focus_ = 0;
   Outcome outcome_ = Outcome::kOpen;
+  View view_ = View::kButtons;
+  KeyGrid keys_;
   std::u16string text_;
   u32 max_length_ = kDefaultTextLength;
 };

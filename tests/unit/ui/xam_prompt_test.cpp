@@ -404,3 +404,38 @@ REX_TEST_CASE("xam keyboard prompt holds the buffer length less its terminator",
   guest.join();
   CHECK(text == u"\u00E9t\u00E9a");
 }
+
+REX_TEST_CASE("xam keyboard prompt returns text typed on the on-screen keys", "[ui][xam]") {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_input::g_fake = {};
+  rex::test_ui::FakeUIProvider ui_provider;
+  rex::test_input::FakeProvider input_provider;
+  rex::test::KernelFixture fixture({}, {&ui_provider, &input_provider}, {}, "fake", "fake_a");
+  rex::test_input::g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  rex::test_input::g_fake[0].states[1] = rex::test_input::Buttons(0);
+  ++rex::test_input::g_fake[0].revision;
+  AttachUI(fixture, &fixture.GetInput());
+  std::atomic<bool> finished{false};
+  std::u16string text;
+  std::thread guest([&] {
+    fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+      const rex::u32 buffer = caller.Alloc(32);
+      const rex::u32 overlapped = caller.Alloc(0x1C);
+      caller.XAM("XamShowKeyboardUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"ab"), 0, 0,
+                                       buffer, 16, overlapped});
+      CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
+      text = ReadWide(fixture.GetRuntime(), buffer);
+    });
+    finished = true;
+  });
+  WaitForDialog(fixture);
+  PadPress(fixture, rex::hid::kPadY);  // Opens the keys on Q.
+  PadPress(fixture, rex::hid::kPadX);
+  PadPress(fixture, rex::hid::kPadA);
+  PadPress(fixture, rex::hid::kPadDPadRight);
+  PadPress(fixture, rex::hid::kPadA);
+  PadPress(fixture, rex::hid::kPadStart);
+  WaitForGuest(fixture, finished);
+  guest.join();
+  CHECK(text == u"aqw");
+}

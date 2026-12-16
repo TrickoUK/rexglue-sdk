@@ -199,6 +199,6 @@ The player answers with a controller, the keyboard or the mouse. The D-pad, the 
 - With `cancelable` set, B or Esc closes the prompt with a canceled result. Otherwise the prompt stays open until a button is pressed.
 - `result.canceled` is true when no button completed the prompt, such as when no window is open, `CancelPrompts` ran or the player canceled.
 - `result.button` is the index of the pressed button.
-- With `text_input` set in the `PromptConfig`, the prompt has a text field and the buttons OK and Cancel. `result.text` holds its content. The field accepts `max_length` UTF-16 code units, or 1024 when it is 0.
+- With `text_input` set in the `PromptConfig`, the prompt has a text field and the buttons OK, Edit and Cancel. `result.text` holds its content. Keys typed on a keyboard go into the field. Edit, or Y on a controller, opens on-screen keys: A types, X deletes, Y types a space, Start accepts the text and B goes back to the buttons. The field accepts `max_length` UTF-16 code units, or 1024 when it is 0.
 
 See [Headless](#headless) for what these calls do without a display.

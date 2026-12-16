@@ -40,7 +40,7 @@ struct Answers {
 };
 
 /** The size of what a dialog draws at a window size, or nothing when a part is off the screen. */
-ImVec2 DrawnSize(rex::ui::PromptConfig config, ImVec2 display) {
+ImVec2 DrawnSize(rex::ui::PromptConfig config, ImVec2 display, bool keys) {
   ImGuiContext* context = ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
@@ -53,6 +53,10 @@ ImVec2 DrawnSize(rex::ui::PromptConfig config, ImVec2 display) {
   {
     PromptDialog dialog(std::move(config), answers.Done());
     for (int frame = 0; frame < 4; ++frame) {
+      // The first choice of a text prompt's Edit button opens the on-screen keys.
+      if (keys && frame == 1) {
+        dialog.Choose(rex::ui::PromptState::kEditButton);
+      }
       ImGui::NewFrame();
       CHECK(dialog.Draw(io));
       ImGui::Render();
@@ -129,12 +133,12 @@ REX_TEST_CASE("a prompt fits the screen and takes the same part of it at 720p, 1
                                               "Another long button label", "No"}};
   const rex::ui::PromptConfig text{
       .title = "Name", .body = "Your name", .text_input = true, .max_length = 15};
-  for (const int kind : {0, 1}) {
+  for (const int kind : {0, 1, 2}) {
     CAPTURE(kind);
     const rex::ui::PromptConfig& config = kind == 0 ? box : text;
-    const ImVec2 small = DrawnSize(config, ImVec2(1280, 720));
-    const ImVec2 medium = DrawnSize(config, ImVec2(1920, 1080));
-    const ImVec2 large = DrawnSize(config, ImVec2(3840, 2160));
+    const ImVec2 small = DrawnSize(config, ImVec2(1280, 720), kind == 2);
+    const ImVec2 medium = DrawnSize(config, ImVec2(1920, 1080), kind == 2);
+    const ImVec2 large = DrawnSize(config, ImVec2(3840, 2160), kind == 2);
     CHECK(small.x > 600.0f);
     CHECK(small.y > 150.0f);
     // The height less exactly: the text rounds to pixels, so a long body can wrap a line more.

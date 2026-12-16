@@ -1,7 +1,7 @@
 /**
  * @file        ui/menu_input.h
- * @brief       The pad, keyboard and scaling parts shared by the SDK's full-screen menus: the launch
- *              menu and the prompts
+ * @brief       The pad, keyboard and scaling parts shared by the SDK's full-screen menus: the
+ *              launch menu and the prompts
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -114,12 +114,16 @@ class MenuPadReader {
     if (other) {
       *other = false;
     }
+    const bool primed = !first_ && pad_seen_;
+    const u16 tapped = static_cast<u16>(pads.presses & ~pads.buttons);
+    pressed_ = primed ? static_cast<u16>((pads.buttons & ~held_) | tapped) : u16{0};
+    held_ = pads.buttons;
+    pad_seen_ = pads.any_pad;
     if (first_) {
       first_ = false;
       (void)reader_.Sample(pads.buttons, pads.x, pads.y, now, nullptr, pads.any_pad);
       return {};
     }
-    const u16 tapped = static_cast<u16>(pads.presses & ~pads.buttons);
     std::vector<launch::MenuKey> keys =
         reader_.Sample(static_cast<u16>(pads.buttons | tapped), pads.x, pads.y, now, other,
                        pads.any_pad);
@@ -130,9 +134,15 @@ class MenuPadReader {
     return keys;
   }
 
+  /** The buttons that went down in the last read, for one that maps to no menu key, such as X. */
+  u16 GetPressed() const { return pressed_; }
+
  private:
   launch::PadKeyReader reader_;
   bool first_ = true;
+  bool pad_seen_ = false;
+  u16 held_ = 0;
+  u16 pressed_ = 0;
 };
 
 /**
