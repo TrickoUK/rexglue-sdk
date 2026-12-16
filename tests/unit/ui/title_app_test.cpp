@@ -69,6 +69,7 @@
 #include "scoped_env.h"
 #include "temp_folder.h"
 #include "ui/ui_harness.h"
+#include "hid/input_harness.h"
 
 namespace {
 
@@ -912,11 +913,13 @@ class MenuStepApp : private rex::test::CodeHolder,
   std::function<void()> on_launch_settings;
   /** title.required_update, set in OnConfigure as a title does; empty sets nothing. */
   std::string required_update;
+  std::string input_driver = "count";
 
  protected:
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);
+    providers.push_back(&pads_);
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -935,7 +938,7 @@ class MenuStepApp : private rex::test::CodeHolder,
     }
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
+    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, input_driver));
     REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
     return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
   }
@@ -956,6 +959,7 @@ class MenuStepApp : private rex::test::CodeHolder,
  private:
   rex::test::TempFolder folder_{"rex_menu_steps_"};
   rex::test::CountingProvider provider_;
+  rex::test_input::FakeProvider pads_;
 };
 
 std::vector<std::string> LaunchAndCaptureLog(MenuStepApp& app) {
@@ -1042,6 +1046,56 @@ REX_TEST_CASE_METHOD(StepFixture, "launch menu: the first time, it waits with no
   CHECK(AnyLine(lines, "launch menu: closed by a shutdown request"));
   CHECK_FALSE(AnyLine(lines, "launch menu: started with"));
   CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: what a second pad holds as it connects is no key",
+                     "[ui][title_app][launch_menu]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  using rex::test_input::MakePad;
+  g_fake = {};
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  app.input_driver = "fake_a";
+  // The first time, so that no countdown starts the game: only A or Start does, on Play.
+  REQUIRE(app.Start({"--launch.menu=true"}));
+  std::atomic<bool> started{false};
+  std::atomic<bool> pressed{false};
+  std::thread player([&] {
+    const auto after = [](int ms, std::function<void()> step) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+      g_fake[0].context->PostToUIThread(std::move(step));
+    };
+    after(300, [] {
+      g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+      g_fake[0].devices.push_back(MakePad(2, 1));
+      ++g_fake[0].revision;
+    });
+    after(300, [] { g_fake[0].states[2] = Buttons(0); });
+    after(200, [&pressed] {
+      pressed = true;
+      g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    });
+    for (int i = 0; i < 100 && !started; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!started) {
+      rex::app::RequestShutdown(0);
+    }
+  });
+  bool pressed_before_start = false;
+  app.on_launch_settings = [&] {
+    pressed_before_start = pressed;
+    started = true;
+  };
+  const auto lines = LaunchAndCaptureLog(app);
+  player.join();
+  CHECK(started);
+  CHECK(pressed_before_start);
+  CHECK(AnyLine(lines, "launch menu: started with"));
+  CHECK(app.Shutdown() == 0);
+  g_fake = {};
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "launch menu: launch.skip and show_at_start off skip it",

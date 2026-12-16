@@ -269,6 +269,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
     return std::unexpected(NotFound("no pad is assigned to the user"));
   }
   rex::hid::PadState merged;
+  u16 user_taken = 0;
   bool any = false;
   for (const detail::DeviceKey& key : users[user]) {
     auto state = sources[key.source]->GetDeviceState(key.id);
@@ -306,15 +307,17 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
           detail::AddHeld(device.ui_held, *state);
         } else {
           ui_pressed = pressed;
-          // Held at the first read, let go and pressed again since the last one.
-          device.ui_held.buttons = static_cast<u16>(device.ui_held.buttons & ~taken);
+          detail::UpdateHeld(device.ui_held, *state, taken);
         }
         detail::HideHeld(device.ui_held, ui_state);
         break;
       }
     }
-    if (ui_blocks.load() == 0 && !neutral) {
-      presses[user] |= pressed;
+    if (!neutral) {
+      user_taken |= taken;
+      if (ui_blocks.load() == 0) {
+        presses[user] |= pressed;
+      }
     }
     if (key.source != keyboard_mouse_source && key.source != idle_source) {
       ui_presses[user] |= ui_pressed;
@@ -337,6 +340,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
     return std::unexpected(NotFound("no device answers for the user"));
   }
   MaskLocked(merged);
+  // Here and not where the title reads its state: every reader takes the presses from the drivers,
+  // and any of them may be the only one to see a button let go.
+  detail::UpdateHeld(consumed[user], merged, user_taken);
   if (controllers && *controllers) {
     MaskLocked(**controllers);
   }

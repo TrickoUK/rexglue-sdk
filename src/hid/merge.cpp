@@ -29,8 +29,36 @@ bool PastDeadzone(i16 axis) {
   return std::abs(static_cast<int>(axis)) >= kThumbDeadzone;
 }
 
-bool PastDeadzone(i16 axis_x, i16 axis_y) {
-  return PastDeadzone(axis_x) || PastDeadzone(axis_y);
+i32 Deflection(i32 x, i32 y) {
+  return static_cast<i32>(std::hypot(static_cast<f64>(x), static_cast<f64>(y)));
+}
+
+void MarkHeld(HeldAxis& axis, i32 x, i32 y, i32 threshold) {
+  // The larger axis, as a menu reads a direction.
+  if (std::max(std::abs(x), std::abs(y)) >= threshold) {
+    const i32 deflection = Deflection(x, y);
+    axis = {.held = true, .x = x, .y = y, .furthest = deflection, .nearest = deflection};
+  }
+}
+
+void FollowHeld(HeldAxis& axis, i32 x, i32 y, i32 release, i32 step) {
+  if (!axis.held) {
+    return;
+  }
+  const i32 deflection = Deflection(x, y);
+  const bool opposite = static_cast<i64>(x) * axis.x + static_cast<i64>(y) * axis.y < 0;
+  const bool pushed_again =
+      axis.furthest - axis.nearest >= step && deflection - axis.nearest >= step;
+  if (deflection < release || opposite || pushed_again) {
+    axis = {};
+    return;
+  }
+  if (deflection > axis.furthest) {
+    axis.furthest = deflection;
+    axis.nearest = deflection;
+  } else {
+    axis.nearest = std::min(axis.nearest, deflection);
+  }
 }
 
 void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
@@ -68,37 +96,42 @@ bool IsNeutral(const rex::hid::PadState& state) {
   if (state.left_trigger >= kTriggerThreshold || state.right_trigger >= kTriggerThreshold) {
     return false;
   }
-  return !PastDeadzone(state.thumb_lx, state.thumb_ly) &&
-         !PastDeadzone(state.thumb_rx, state.thumb_ry);
+  return !PastDeadzone(state.thumb_lx) && !PastDeadzone(state.thumb_ly) &&
+         !PastDeadzone(state.thumb_rx) && !PastDeadzone(state.thumb_ry);
 }
 
 void AddHeld(HeldInput& held, const rex::hid::PadState& state) {
   held.buttons = static_cast<u16>(held.buttons | state.buttons);
-  held.left_stick |= PastDeadzone(state.thumb_lx, state.thumb_ly);
-  held.right_stick |= PastDeadzone(state.thumb_rx, state.thumb_ry);
-  held.left_trigger |= state.left_trigger >= kTriggerThreshold;
-  held.right_trigger |= state.right_trigger >= kTriggerThreshold;
+  MarkHeld(held.left_stick, state.thumb_lx, state.thumb_ly, kHeldStickThreshold);
+  MarkHeld(held.right_stick, state.thumb_rx, state.thumb_ry, kHeldStickThreshold);
+  MarkHeld(held.left_trigger, state.left_trigger, 0, kHeldTriggerThreshold);
+  MarkHeld(held.right_trigger, state.right_trigger, 0, kHeldTriggerThreshold);
 }
 
-void HideHeld(HeldInput& held, rex::hid::PadState& state) {
-  held.buttons = static_cast<u16>(held.buttons & state.buttons);
-  held.left_stick = held.left_stick && PastDeadzone(state.thumb_lx, state.thumb_ly);
-  held.right_stick = held.right_stick && PastDeadzone(state.thumb_rx, state.thumb_ry);
-  held.left_trigger = held.left_trigger && state.left_trigger >= kTriggerThreshold;
-  held.right_trigger = held.right_trigger && state.right_trigger >= kTriggerThreshold;
+void UpdateHeld(HeldInput& held, const rex::hid::PadState& state, u16 pressed) {
+  held.buttons = static_cast<u16>(held.buttons & state.buttons & ~pressed);
+  constexpr i32 kStickStep = kHeldStickThreshold - kHeldStickRelease;
+  constexpr i32 kTriggerStep = kHeldTriggerThreshold - kHeldTriggerRelease;
+  FollowHeld(held.left_stick, state.thumb_lx, state.thumb_ly, kHeldStickRelease, kStickStep);
+  FollowHeld(held.right_stick, state.thumb_rx, state.thumb_ry, kHeldStickRelease, kStickStep);
+  FollowHeld(held.left_trigger, state.left_trigger, 0, kHeldTriggerRelease, kTriggerStep);
+  FollowHeld(held.right_trigger, state.right_trigger, 0, kHeldTriggerRelease, kTriggerStep);
+}
+
+void HideHeld(const HeldInput& held, rex::hid::PadState& state) {
   state.buttons = static_cast<u16>(state.buttons & ~held.buttons);
-  if (held.left_stick) {
+  if (held.left_stick.held) {
     state.thumb_lx = 0;
     state.thumb_ly = 0;
   }
-  if (held.right_stick) {
+  if (held.right_stick.held) {
     state.thumb_rx = 0;
     state.thumb_ry = 0;
   }
-  if (held.left_trigger) {
+  if (held.left_trigger.held) {
     state.left_trigger = 0;
   }
-  if (held.right_trigger) {
+  if (held.right_trigger.held) {
     state.right_trigger = 0;
   }
 }
