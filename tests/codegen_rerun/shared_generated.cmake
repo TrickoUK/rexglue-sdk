@@ -1,6 +1,6 @@
 # Two build folders of one project share its generated folder. Each runs codegen again after the
 # other one rewrote the code, and stays idle while nothing changed. The rexglue tool generates a
-# made-up project with two modules. The folders pass it another MAX_FILE_SIZE, which is part of the
+# made-up project with two variants. The folders pass it another MAX_FILE_SIZE, which is part of the
 # fingerprint of a module as the revision of the emitted code is, so they act as two SDKs.
 # Run with cmake -DREXGLUE_ROOT=<root> -DWORK_DIR=<folder> -DGENERATOR=<name> -DMAKE_PROGRAM=<path>
 # -DCONFIG=<name> -DTOOL=<path> -DUNIT_TESTS=<path> -P shared_generated.cmake

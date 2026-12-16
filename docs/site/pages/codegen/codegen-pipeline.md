@@ -55,7 +55,7 @@ Codegen skips a binary whose inputs have not changed since the last run.
 
 The fingerprint hashes file content, not modification times. It covers:
 
-- the SDK version, the built in templates, the [limits](../reference/cli.md#limits) and the analysis settings
+- the SDK version, the revision of the emitted code, the built in templates, the [limits](../reference/cli.md#limits) and the analysis settings
 - the mid function hooks read from the hook sources
 - the XEX, the manifest and every included TOML file
 - every file under `template_dir`, the manifest key that points to a folder of templates to use in place of the built in ones
