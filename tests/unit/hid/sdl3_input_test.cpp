@@ -93,6 +93,7 @@ rex::hid::PadDeviceID FindNewPad(TrackingContext& context, rex::hid::IInputDrive
   std::vector<rex::hid::PadDevice> devices;
   for (int attempt = 0; attempt < 10; ++attempt) {
     context.RunPosted();
+    driver.PumpDevices();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
       if (std::ranges::find(known, device.id) == known.end() && device.name == kVirtualPadName) {
@@ -110,6 +111,7 @@ std::vector<rex::hid::PadDeviceID> ListPads(TrackingContext& context,
   std::vector<rex::hid::PadDevice> devices;
   for (int attempt = 0; attempt < 3; ++attempt) {
     context.RunPosted();
+    driver.PumpDevices();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
       if (std::ranges::find(ids, device.id) == ids.end()) {
@@ -182,6 +184,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   CHECK((before->buttons & rex::hid::kPadA) == 0);
 
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+  driver->PumpDevices();
   auto after = driver->GetDeviceState(id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) != 0);
@@ -221,6 +224,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   SDL_UpdateJoysticks();
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+  driver->PumpDevices();
   auto after = driver->GetDeviceState(id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) == 0);
@@ -273,6 +277,7 @@ rex::hid::PadState FirstReadOfPadHeldBeforeOpen(u16* presses) {
 
   const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
   REQUIRE(id != rex::hid::kInvalidPadDeviceID);
+  driver->PumpDevices();
   auto state = driver->GetDeviceState(id);
   REQUIRE(state.has_value());
   const rex::hid::PadState result = *state;

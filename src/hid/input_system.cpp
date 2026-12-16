@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <shared_mutex>
 #include <utility>
 
 #include <rex/chrono.h>
@@ -58,6 +59,8 @@ struct InputSystem::State {
 
   InputSystem& owner;
   std::mutex mutex;
+  /** Held shared while the drivers pump, so that Stop waits for them. Taken before mutex. */
+  std::shared_mutex pump_mutex;
   std::shared_ptr<ListenerList> listeners;
 
   hid::BindingSet bindings;
@@ -113,6 +116,7 @@ struct InputSystem::State {
     return focused.load(std::memory_order_relaxed) && captured.load(std::memory_order_relaxed);
   }
 
+  void PumpDrivers();
   void RefreshDevicesLocked(std::vector<ConnectionEvent>& events);
   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
@@ -129,6 +133,17 @@ const detail::Device* InputSystem::State::FindDeviceLocked(const detail::DeviceK
     }
   }
   return nullptr;
+}
+
+/**
+ * Lets the drivers take in what the devices did, before the reads of one call. Never under mutex: a
+ * driver may wait for the UI thread here, which may be waiting for mutex to read a pad.
+ */
+void InputSystem::State::PumpDrivers() {
+  std::shared_lock lock(pump_mutex);
+  for (rex::hid::IInputDriver* source : sources) {
+    source->PumpDevices();
+  }
 }
 
 void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& events) {
@@ -378,6 +393,7 @@ void InputSystem::UnregisterBindings() {
 Result<void> InputSystem::Start(std::span<rex::hid::IInputDriver* const> selected) {
   State& state = *state_;
   state.keyboard_mouse->RefreshBinds();
+  std::unique_lock pump(state.pump_mutex);
   std::lock_guard lock(state.mutex);
   state.sources.assign(selected.begin(), selected.end());
   state.keyboard_mouse_source = static_cast<u32>(state.sources.size());
@@ -391,6 +407,7 @@ Result<void> InputSystem::Start(std::span<rex::hid::IInputDriver* const> selecte
 
 void InputSystem::Stop() {
   State& state = *state_;
+  std::unique_lock pump(state.pump_mutex);
   std::lock_guard lock(state.mutex);
   state.sources.clear();
   state.devices.clear();
@@ -404,6 +421,7 @@ Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<PadReading> result = std::unexpected(NotFound("input is not started"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {
@@ -419,6 +437,7 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<u16> result = std::unexpected(NotFound("input is not started"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {
@@ -447,6 +466,7 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
   std::vector<ConnectionEvent> events;
   Result<rex::hid::PadCapabilities> result =
       std::unexpected(NotFound("no pad is assigned to the user"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {
@@ -469,6 +489,7 @@ Result<void> InputSystem::SetVibration(u32 user, const rex::hid::PadVibration& m
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<void> result = std::unexpected(NotFound("no pad is assigned to the user"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {
@@ -515,6 +536,7 @@ Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSour
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<rex::hid::PadKeystroke> result = std::unexpected(NotFound("no keystroke is waiting"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {
@@ -550,6 +572,7 @@ Result<rex::hid::PadInfo> InputSystem::GetPadInfo(u32 user) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<rex::hid::PadInfo> result = std::unexpected(NotFound("no pad is assigned to the user"));
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started && user < detail::kMaxUsers) {
@@ -605,6 +628,7 @@ void InputSystem::AcquireUIBlock() {
 void InputSystem::ReleaseUIBlock() {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
+  state.PumpDrivers();
   {
     std::lock_guard lock(state.mutex);
     if (state.started) {

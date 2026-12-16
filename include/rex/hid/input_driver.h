@@ -26,10 +26,18 @@ inline constexpr memory::Tag kHID{6};
 
 /**
  * A source of pads that reports devices and their raw state, with the guide button and no deadzone
- * or masking. InputSystem makes one call at a time, from any thread.
+ * or masking. InputSystem makes one call at a time, from any thread, except PumpDevices. Only that
+ * one may wait for the UI thread: InputSystem holds a lock over the others, which the UI thread
+ * takes too when it reads a pad.
  */
 class IInputDriver : public IDriver {
  public:
+  /**
+   * Takes in what the devices did since the last call, before InputSystem reads them. No lock is
+   * held and calls may overlap. The default does nothing, for a driver that reads on demand.
+   */
+  virtual void PumpDevices() {}
+
   /** Returns a counter that changes whenever a pad connects or disconnects. */
   virtual u64 GetDeviceRevision() const = 0;
 

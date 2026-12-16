@@ -565,11 +565,16 @@ void SDL3InputDriver::Shutdown() {
   }
 }
 
+void SDL3InputDriver::PumpDevices() {
+  if (state_) {
+    state_->Pump();
+  }
+}
+
 u64 SDL3InputDriver::GetDeviceRevision() const {
   if (!state_) {
     return 0;
   }
-  state_->Pump();
   return state_->revision.load();
 }
 
@@ -578,7 +583,6 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
   if (!state_ || !state_->gamepad_up) {
     return;
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   for (const State::Controller& controller : state_->controllers) {
     SDL_Gamepad* sdl = controller.sdl;
@@ -602,7 +606,6 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {
@@ -627,7 +630,6 @@ Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {
@@ -676,7 +678,6 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->Pump();
   auto guard = state_->DrainAndLock();
   const State::Controller* controller = state_->FindByID(id);
   if (!controller) {

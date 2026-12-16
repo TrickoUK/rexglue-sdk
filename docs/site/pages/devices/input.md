@@ -135,7 +135,7 @@ Host code that is not part of the game, such as an overlay or a tool, reads inpu
 - `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn. While the window has no focus, a pointer move leaves the position and the moved flag unchanged and a wheel turn is not counted.
 - `ParseVirtualKey`, `VirtualKeyToString`, `ParseInputSource`, `InputSourceToString`, `ParseKeyChord` and `FormatKeyChord` convert keys, inputs and chords to and from text.
 
-`IInputSystem` has no call that sets gamepad state. To add an input source, write an input driver, a class that implements `rex::hid::IInputDriver` from `rex/hid/input_driver.h`. Provide it from a driver module (see [Write a Module](../app/modules.md#write-a-module)) and add its driver name to `hid.drivers`.
+`IInputSystem` has no call that sets gamepad state. To add an input source, write an input driver, a class that implements `rex::hid::IInputDriver` from `rex/hid/input_driver.h`. Provide it from a driver module (see [Write a Module](../app/modules.md#write-a-module)) and add its driver name to `hid.drivers`. A driver that must wait for the UI thread, as the SDL driver does to take in events, waits in `PumpDevices` only. The other calls run under a lock that the UI thread takes too.
 
 ## Adding App Key Bindings
 

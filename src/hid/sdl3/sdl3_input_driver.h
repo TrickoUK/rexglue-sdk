@@ -47,6 +47,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   void Shutdown() override;
 
   u64 GetDeviceRevision() const override;
+  void PumpDevices() override;
   void EnumerateDevices(std::vector<PadDevice>& out) override;
   [[nodiscard]] Result<PadState> GetDeviceState(PadDeviceID id) override;
   [[nodiscard]] Result<PadCapabilities> GetDeviceCapabilities(PadDeviceID id) override;

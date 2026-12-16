@@ -10,6 +10,9 @@
 
 #include "rex_test.h"
 
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include "input_harness.h"
 #include "../ui/ui_harness.h"
 
@@ -723,6 +726,43 @@ REX_TEST_CASE("shared pads send every pad press to user 0", "[hid]") {
         CHECK_FALSE(input.TakePadPresses(1).has_value());
       },
       true);
+}
+
+REX_TEST_CASE("a driver that waits for the UI thread does not keep it from reading a pad",
+              "[hid]") {
+  // SDL's driver pumps the events on the UI thread. A title's thread waits there in its read, while
+  // the UI thread itself reads a pad (the end of a UI block, a dialog).
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    REQUIRE(input.GetState(0).has_value());
+    std::atomic<bool> waiting{false};
+    std::atomic<bool> read{false};
+    std::atomic<bool> timed_out{false};
+    const std::thread::id here = std::this_thread::get_id();
+    g_fake[0].on_pump = [&] {
+      if (std::this_thread::get_id() == here) {
+        return;
+      }
+      waiting = true;
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!read && !timed_out) {
+        timed_out = std::chrono::steady_clock::now() > until;
+        std::this_thread::yield();
+      }
+    };
+    std::thread title([&] { (void)input.GetState(0); });
+    while (!waiting) {
+      std::this_thread::yield();
+    }
+    input.AcquireUIBlock();
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0).has_value());
+    read = true;
+    title.join();
+    g_fake[0].on_pump = nullptr;
+    CHECK_FALSE(timed_out);
+  });
 }
 
 REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
