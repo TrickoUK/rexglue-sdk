@@ -810,6 +810,78 @@ REX_TEST_CASE("the pad answers a prompt that hides it from the title", "[ui][pro
   app.Shutdown();
 }
 
+REX_TEST_CASE("a stick held as a prompt closes does not reach the title", "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  int calls = 0;
+  ui.ShowPrompt({.title = "Pick", .buttons = {"First", "Second"}},
+                [&](const rex::ui::PromptResult&) { ++calls; });
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  g_fake[0].states[1].thumb_ly = -32000;
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK(input.GetState(0)->state.thumb_ly == 0);
+  CHECK_FALSE(input.GetKeystroke(0, rex::hid::KeystrokeSource::kPad).has_value());
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.thumb_ly == 0);
+  g_fake[0].states[1].thumb_ly = -32000;
+  CHECK(input.GetState(0)->state.thumb_ly == -32000);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a button held as its pad connects or the focus returns answers no prompt",
+              "[ui][prompt]") {
+  using rex::test_input::Buttons;
+  using rex::test_input::g_fake;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {rex::test_input::MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  ui.ShowPrompt({.title = "Pick", .buttons = {"First", "Second"}},
+                [&](const rex::ui::PromptResult&) { ++calls; });
+  Frames(app, ui, renderer, 2);
+
+  // A second pad, with A down.
+  g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+  g_fake[0].devices.push_back(rex::test_input::MakePad(2, 1));
+  ++g_fake[0].revision;
+  Frames(app, ui, renderer, 3);
+  CHECK(calls == 0);
+  g_fake[0].states[2] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 0);
+
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverFocus(true);
+  app.Pump();
+  Frames(app, ui, renderer, 3);
+  CHECK(calls == 0);
+
+  g_fake[0].states[1] = Buttons(0);
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 1);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("a title polling its pad does not block a prompt", "[ui][prompt]") {
   using rex::test_input::Buttons;
   using rex::test_input::g_fake;

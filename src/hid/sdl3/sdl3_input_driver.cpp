@@ -294,11 +294,15 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
     unflushed = 0;
   }
+  {
+    std::lock_guard<std::mutex> guard(event_mutex);
+    pending.push_back(event);
+  }
+  // After the event is queued: a reader that sees the new revision enumerates once, and must find
+  // the pad then.
   if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
     ++revision;
   }
-  std::lock_guard<std::mutex> guard(event_mutex);
-  pending.push_back(event);
 }
 
 std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {

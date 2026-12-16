@@ -42,6 +42,7 @@ class TrackingContext final : public rex::IDriverContext {
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
   rex::ILogger& GetLogger() override { return REX_LOGGER(); }
   rex::Result<void> RunOnUIThread(rex::MoveOnlyFunction<void()> fn) override {
+    ++ui_thread_calls;
     fn();
     return rex::Ok();
   }
@@ -58,6 +59,7 @@ class TrackingContext final : public rex::IDriverContext {
   }
 
   std::vector<rex::MoveOnlyFunction<void()>> posted;
+  int ui_thread_calls = 0;
 };
 
 struct Fixture {
@@ -190,6 +192,46 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   CHECK((after->buttons & rex::hid::kPadA) != 0);
 
   SDL_CloseJoystick(joystick);
+  SDL_DetachVirtualJoystick(instance);
+  driver->Shutdown();
+  context.RunPosted();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 only PumpDevices waits for the UI thread", "[hid][sdl3]") {
+  // The input system makes every other call with its lock held, which the UI thread may want.
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask = 0x7FFF;
+  desc.axis_mask = 0x3F;
+  desc.name = kVirtualPadName;
+  const std::vector<rex::hid::PadDeviceID> host_pads = ListPads(context, *driver);
+  const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
+  REQUIRE(instance != 0);
+  const rex::hid::PadDeviceID id = FindNewPad(context, *driver, host_pads);
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
+
+  const int before = context.ui_thread_calls;
+  driver->PumpDevices();
+  CHECK(context.ui_thread_calls > before);
+
+  const int pumped = context.ui_thread_calls;
+  (void)driver->GetDeviceRevision();
+  std::vector<rex::hid::PadDevice> devices;
+  driver->EnumerateDevices(devices);
+  CHECK(driver->GetDeviceState(id).has_value());
+  (void)driver->TakeDevicePresses(id);
+  CHECK(driver->GetDeviceCapabilities(id).has_value());
+  (void)driver->SetDeviceVibration(id, {});
+  CHECK(context.ui_thread_calls == pumped);
+
   SDL_DetachVirtualJoystick(instance);
   driver->Shutdown();
   context.RunPosted();

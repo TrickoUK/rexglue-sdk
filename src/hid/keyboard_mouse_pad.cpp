@@ -469,9 +469,14 @@ void KeyboardMousePad::OnKey(const InputEvent& event, bool down) {
     PushKeystroke(keystroke);
     return;
   }
-  SetKeyState(static_cast<u16>(event.key), down);
+  const u16 key = static_cast<u16>(event.key);
+  if (down && event.repeat && (key >= 256 || !key_down_[key])) {
+    // The press went elsewhere, such as to a dialog that it closed.
+    return;
+  }
+  SetKeyState(key, down);
   if (down && !event.repeat) {
-    LatchPresses(static_cast<u16>(event.key));
+    LatchPresses(key);
   }
 }
 

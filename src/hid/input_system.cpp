@@ -79,7 +79,8 @@ struct InputSystem::State {
   detail::ActiveDeviceTracker active;
   std::array<detail::KeystrokeSynth, detail::kMaxUsers> synth;
   std::array<bool, detail::kMaxUsers> connected{};
-  std::array<u16, detail::kMaxUsers> consumed{};
+  /** Held as a UI block ended: hidden from the title until let go. */
+  std::array<detail::HeldInput, detail::kMaxUsers> consumed{};
   std::array<u16, detail::kMaxUsers> presses{};
   /** The presses ReadUIPad takes: controllers only, kept during a UI block. */
   std::array<u16, detail::kMaxUsers> ui_presses{};
@@ -89,6 +90,7 @@ struct InputSystem::State {
   std::atomic<i32> ui_blocks{0};
 
   std::atomic<bool> focused{true};
+  std::atomic<u32> focus_losses{0};
   std::atomic<bool> captured{true};
   std::array<std::atomic<u64>, 4> keys{};
   std::atomic<u32> buttons{0};
@@ -193,6 +195,9 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
   for (detail::Device& device : seen) {
     if (const detail::Device* old = FindDeviceLocked(device.key)) {
       device.seen_buttons = old->seen_buttons;
+      device.ui_first_read = old->ui_first_read;
+      device.focus_losses = old->focus_losses;
+      device.ui_held = old->ui_held;
     }
   }
   for (const detail::Device& old : devices) {
@@ -221,7 +226,7 @@ void InputSystem::State::UpdateConnectionsLocked(std::vector<ConnectionEvent>& e
       REXHID_INFO("New controller connected to user {}.", user);
     } else {
       REXHID_INFO("Controller disconnected from user {}.", user);
-      consumed[user] = 0;
+      consumed[user] = {};
       presses[user] = 0;
       ui_presses[user] = 0;
     }
@@ -255,7 +260,8 @@ void InputSystem::State::MaskLocked(rex::hid::PadState& state) const {
  * Reads every device of a user, and queues their presses for the title and for ReadUIPad.
  *
  * @param controllers Receives the merged state of the controllers alone, without the keyboard and
- *        mouse and the idle source. Empty when none answers.
+ *        mouse and the idle source, and without what each held at its first read since it
+ *        connected or the focus came back. Empty when none answers.
  */
 Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
     u32 user, std::optional<rex::hid::PadState>* controllers) {
@@ -269,19 +275,41 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
     if (!state) {
       continue;
     }
+    const bool in_background = owner.GetSettings().background_input.Get();
     const bool neutral = key.source == keyboard_mouse_source
                              ? !IsActive()
-                             : !focused.load(std::memory_order_relaxed) &&
-                                   !owner.GetSettings().background_input.Get();
+                             : !focused.load(std::memory_order_relaxed) && !in_background;
     if (neutral) {
       *state = rex::hid::PadState{};
     }
     active.Observe(user, key, *state);
-    u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
+    const u16 taken = sources[key.source]->TakeDevicePresses(key.id);
+    u16 pressed = taken;
+    u16 ui_pressed = 0;
+    rex::hid::PadState ui_state = *state;
     for (detail::Device& device : devices) {
       if (device.key == key) {
         pressed |= static_cast<u16>(state->buttons & ~device.seen_buttons);
         device.seen_buttons = state->buttons;
+        // The focus may have gone and come back with no read in between.
+        const u32 losses = focus_losses.load(std::memory_order_relaxed);
+        if (neutral || (device.focus_losses != losses && !in_background)) {
+          device.ui_first_read = true;
+        }
+        device.focus_losses = losses;
+        if (neutral) {
+          break;
+        }
+        if (device.ui_first_read) {
+          device.ui_first_read = false;
+          device.ui_held = {};
+          detail::AddHeld(device.ui_held, *state);
+        } else {
+          ui_pressed = pressed;
+          // Held at the first read, let go and pressed again since the last one.
+          device.ui_held.buttons = static_cast<u16>(device.ui_held.buttons & ~taken);
+        }
+        detail::HideHeld(device.ui_held, ui_state);
         break;
       }
     }
@@ -289,14 +317,12 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(
       presses[user] |= pressed;
     }
     if (key.source != keyboard_mouse_source && key.source != idle_source) {
-      if (!neutral) {
-        ui_presses[user] |= pressed;
-      }
+      ui_presses[user] |= ui_pressed;
       if (controllers) {
         if (*controllers) {
-          detail::MergeInto(**controllers, *state);
+          detail::MergeInto(**controllers, ui_state);
         } else {
-          *controllers = *state;
+          *controllers = ui_state;
         }
       }
     }
@@ -325,9 +351,8 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
   rex::hid::PadState state = *raw;
   if (ui_blocks.load() > 0) {
     state = {};
-  } else if (consumed[user] != 0) {
-    consumed[user] &= state.buttons;
-    state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+  } else {
+    detail::HideHeld(consumed[user], state);
   }
   u64 signature = 0xCBF29CE484222325ull;
   for (const detail::DeviceKey& key : users[user]) {
@@ -692,7 +717,7 @@ void InputSystem::ReleaseUIBlock() {
       state.RefreshDevicesLocked(events);
       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
         if (auto raw = state.ReadRawLocked(user)) {
-          state.consumed[user] |= raw->buttons;
+          detail::AddHeld(state.consumed[user], *raw);
         }
       }
     }
@@ -771,6 +796,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       break;
     case Type::kFocusLost:
       state.focused.store(false, std::memory_order_relaxed);
+      state.focus_losses.fetch_add(1, std::memory_order_relaxed);
       for (auto& word : state.keys) {
         word.store(0, std::memory_order_relaxed);
       }

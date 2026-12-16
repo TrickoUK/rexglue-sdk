@@ -98,9 +98,11 @@ REX_DECLARE_INTERFACE(IInputSystem, 10)
   /**
    * Reads a user's controllers for a dialog of the host, which shows while a UI block hides them
    * from the title. A UI block does not change the result. Focus and background_input count as in
-   * GetState. The keyboard and mouse source is left out: a dialog gets keys as window events. The
-   * title's view is untouched: its packets, its presses (TakePadPresses) and the buttons masked
-   * after a block. One consumer takes the presses.
+   * GetState. What a controller holds at the first read since it connected, or since the focus came
+   * back, is at rest here until it is let go: it was not pressed for the dialog. The keyboard and
+   * mouse source is left out: a dialog gets keys as window events. The
+   * title's view is untouched: its packets, its presses (TakePadPresses) and what is masked after a
+   * block. One consumer takes the presses.
    *
    * @param user Slot 0 to 3.
    * @return The reading, or kNotFound when the user has no controller.
@@ -155,6 +157,10 @@ REX_DECLARE_INTERFACE(IInputSystem, 10)
    */
   virtual void AcquireUIBlock() = 0;
 
+  /**
+   * Ends one block. What is held as the last one ends (buttons, sticks, triggers) stays at rest for
+   * the title until it is let go.
+   */
   virtual void ReleaseUIBlock() = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;

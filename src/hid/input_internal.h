@@ -54,6 +54,18 @@ struct DeviceKey {
   friend bool operator==(const DeviceKey&, const DeviceKey&) = default;
 };
 
+/**
+ * What was held at a moment that a later reader must not take as its own. Each button, stick and
+ * trigger reads as at rest until it has been let go once.
+ */
+struct HeldInput {
+  u16 buttons = 0;
+  bool left_stick = false;
+  bool right_stick = false;
+  bool left_trigger = false;
+  bool right_trigger = false;
+};
+
 /** One pad of the merged list. */
 struct Device {
   DeviceKey key;
@@ -61,6 +73,13 @@ struct Device {
   bool synthetic = false; /**< Keyboard and mouse and the idle pad take no ordinal. */
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The buttons down at the last read. */
+  /**
+   * The next read with focus is the first since the pad connected or the focus came back. What is
+   * held then is no input for the host's UI (ui_held).
+   */
+  bool ui_first_read = true;
+  u32 focus_losses = 0; /**< The count of focus losses at the last read. */
+  HeldInput ui_held;    /**< Hidden from ReadUIPad until let go. */
   u32 ordinal = 0;
 };
 
@@ -77,6 +96,20 @@ void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src);
  * its threshold.
  */
 bool IsNeutral(const rex::hid::PadState& state);
+
+/**
+ * Adds what a state holds: its buttons, and the sticks and triggers that pass the thresholds of
+ * IsNeutral.
+ */
+void AddHeld(HeldInput& held, const rex::hid::PadState& state);
+
+/**
+ * Forgets what a state no longer holds, and puts the rest of the held input at rest in it.
+ *
+ * @param held The held input, changed in place.
+ * @param state The state, changed in place.
+ */
+void HideHeld(HeldInput& held, rex::hid::PadState& state);
 
 /**
  * Applies the radial stick deadzones.
