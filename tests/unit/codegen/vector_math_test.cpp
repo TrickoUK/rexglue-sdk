@@ -1,0 +1,83 @@
+/**
+ * @file        tests/unit/codegen/vector_math_test.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+#include "temp_folder.h"
+#include "ppc_words.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "codegen/codegen_context.h"
+#include "codegen/codegen_writer.h"
+#include "codegen/module_stub.h"
+
+namespace fs = std::filesystem;
+using namespace rex::codegen;
+
+namespace {
+
+using rex::test::Encode;
+
+constexpr u32 kBase = 0x82000000;
+constexpr u32 kVexptefp = 0x1080198A;  // vexptefp v4,v3
+constexpr u32 kBlr = 0x4E800020;
+
+std::string EmitFunction(std::string_view name, u32 word, VectorMath vexptefp) {
+  const rex::test::TempFolder folder(std::string("rexglue_vector_math_") + std::string(name) + "_");
+  const fs::path& root = folder.path;
+  const std::vector<u8> data = Encode({word, kBlr});
+  StubModule module;
+  module.Load(kBase, data.data(), data.size());
+
+  RecompilerConfig config;
+  config.project_name = "testproj";
+  config.out_directory_path = "generated";
+  config.vector_math.vexptefp = vexptefp;
+  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
+  ctx.SetConfigDir(root);
+  ctx.GetAnalysisState().format = "xex";
+  ctx.GetAnalysisState().load_address = kBase;
+  ctx.GetAnalysisState().entry_point = kBase;
+  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
+  auto* node = ctx.graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
+  REQUIRE(node != nullptr);
+  node->Discover({{kBase, 8}}, {}, {});
+  node->Seal();
+
+  CodegenWriter writer(ctx);
+  REQUIRE(writer.Write(false));
+  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
+  std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  rex::test::RemoveTree(root);
+  return code;
+}
+
+bool Contains(const std::string& text, std::string_view needle) {
+  return text.find(needle) != std::string::npos;
+}
+
+}  // namespace
+
+REX_TEST_CASE("fast vexptefp goes through the form that limits its operand", "[codegen][vector]") {
+  const std::string code = EmitFunction("exp2_fast", kVexptefp, VectorMath::kFast);
+  CHECK(Contains(code,
+                 "simde_mm_store_ps(ctx.v4.f32, "
+                 "rex::ppc::simd::Exp2Fast(simde_mm_load_ps(ctx.v3.f32)));"));
+}
+
+REX_TEST_CASE("exact vexptefp uses the console's table", "[codegen][vector]") {
+  CHECK(Contains(EmitFunction("exp2_exact", kVexptefp, VectorMath::kExact),
+                 "rex::ppc::simd::Exp2Estimate("));
+}

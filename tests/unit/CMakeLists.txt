@@ -288,6 +288,7 @@ add_executable(
   ui/sdl3_ui_test.cpp
   ui/ui_system_test.cpp
   codegen/barrier_test.cpp
+  codegen/vector_math_test.cpp
   codegen/codegen_writer_test.cpp
   codegen/config_include_test.cpp
   codegen/config_keys_test.cpp

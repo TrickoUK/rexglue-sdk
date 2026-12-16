@@ -150,24 +150,7 @@ template <>
 bool Build<PPC_INST_VEXPTEFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
   if (ctx.GetConfig().vector_math.vexptefp == VectorMath::kFast) {
-    ctx.Println("\t{{");
-    ctx.Println("\t\tsimde__m128 x = simde_mm_load_ps({}.f32);", ctx.V(ctx.insn.operands[1]));
-    ctx.Println(
-        "\t\tsimde__m128 n = simde_mm_round_ps(x, "
-        "SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);");
-    ctx.Println("\t\tsimde__m128 f = simde_mm_sub_ps(x, n);");
-    ctx.Println("\t\tsimde__m128 p = simde_mm_set1_ps(1.8775767e-3f);");
-    for (std::string_view coefficient :
-         {"8.9893397e-3f", "5.5826318e-2f", "2.4015361e-1f", "6.9315308e-1f", "1.0f"}) {
-      ctx.Println("\t\tp = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps({}));",
-                  coefficient);
-    }
-    ctx.Println(
-        "\t\tsimde__m128i e = simde_mm_slli_epi32(simde_mm_add_epi32(simde_mm_cvttps_epi32(n), "
-        "simde_mm_set1_epi32(127)), 23);");
-    ctx.Println("\t\tsimde_mm_store_ps({}.f32, simde_mm_mul_ps(p, simde_mm_castsi128_ps(e)));",
-                ctx.V(ctx.insn.operands[0]));
-    ctx.Println("\t}}");
+    ctx.EmitVecFPUnaryExpr("rex::ppc::simd::Exp2Fast(simde_mm_load_ps({vA}.f32))");
     return true;
   }
   ctx.EmitVecFPUnaryExpr("rex::ppc::simd::Exp2Estimate(simde_mm_load_ps({vA}.f32), ctx.vscr.nj)");

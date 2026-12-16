@@ -9,6 +9,7 @@ add_library(
   ppc_stack.cpp
   recompiled_code.cpp
   vec128.cpp
+  vector_math.cpp
 )
 if (WIN32)
   target_sources(rexppc PRIVATE seh_win.cpp)

@@ -10,9 +10,12 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <span>
 #include <vector>
+
+#include <catch2/catch_approx.hpp>
 
 #include "rex_test.h"
 
@@ -149,6 +152,73 @@ REX_TEST_CASE("simd Log2Estimate matches the sampled results", "[ppc][estimate]"
 
 REX_TEST_CASE("simd Exp2Estimate matches the sampled results", "[ppc][estimate]") {
   CheckVector<rex::ppc::simd::Exp2Estimate>(kExp2EstimateCases);
+}
+
+namespace {
+
+/** Runs the fast vexptefp on one operand placed in a lane, with an ordinary operand in the others. */
+u32 Exp2FastOne(u32 bits, size_t lane, bool limit) {
+  alignas(16) u32 in[4] = {0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000};
+  alignas(16) u32 out[4];
+  in[lane] = bits;
+  simde_mm_store_si128(
+      reinterpret_cast<simde__m128i*>(out),
+      simde_mm_castps_si128(rex::ppc::simd::Exp2Fast(
+          simde_mm_castsi128_ps(simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(in))),
+          limit)));
+  for (size_t other = 0; other < 4; ++other) {
+    if (other != lane) {
+      CHECK(std::bit_cast<f32>(out[other]) == Catch::Approx(2.0f).epsilon(1e-3));
+    }
+  }
+  return out[lane];
+}
+
+}  // namespace
+
+// The default for a title ([vector_math] vexptefp = "fast"). The exact form has its own cases, and
+// tests/ppc/asm/instr_vexptefp.s covers only that one.
+REX_TEST_CASE("simd Exp2Fast gives the console's result outside the polynomial's range",
+              "[ppc][estimate]") {
+  constexpr EstimateCase32 kCases[] = {
+      {0xFF800000, 0x00000000},  // -infinity: a gain from a level of log2(0)
+      {0xFF7FFFFF, 0x00000000},  // the lowest finite value
+      {0xC47A0000, 0x00000000},  // -1000
+      {0xC3480000, 0x00000000},  // -200
+      {0xC2FE0000, 0x00000000},  // -127
+      {0x43000000, 0x7F800000},  // 128
+      {0x43480000, 0x7F800000},  // 200
+      {0x7F7FFFFF, 0x7F800000},  // the highest finite value
+      {0x7F800000, 0x7F800000},  // +infinity
+      {0x7FC00000, 0x7FC00000},  // NaN passes through
+  };
+  for (const EstimateCase32& expected : kCases) {
+    for (size_t lane = 0; lane < 4; ++lane) {
+      CAPTURE(expected.in, lane);
+      CHECK(Exp2FastOne(expected.in, lane, true) == expected.out);
+    }
+  }
+}
+
+REX_TEST_CASE("simd Exp2Fast stays close to the sampled results", "[ppc][estimate]") {
+  for (const EstimateCase32& expected : kExp2EstimateCases) {
+    CAPTURE(expected.in, expected.out);
+    const f32 wanted = std::bit_cast<f32>(expected.out);
+    const f32 got = std::bit_cast<f32>(Exp2FastOne(expected.in, 0, true));
+    if (std::isnan(wanted)) {
+      CHECK(std::isnan(got));
+    } else if (std::isinf(wanted) || wanted == 0.0f) {
+      CHECK(got == wanted);
+    } else {
+      // The console's table is up to 0.45% from 2^x, the polynomial much closer to it.
+      CHECK(std::fabs(got - wanted) <= wanted * 0.005f);
+    }
+  }
+}
+
+REX_TEST_CASE("simd Exp2Fast limits its operand unless REX_VEXPTEFP_LIMIT=0", "[ppc][estimate]") {
+  CHECK(rex::ppc::simd::kLimitExp2Operand);
+  CHECK(std::isnan(std::bit_cast<f32>(Exp2FastOne(0xFF800000, 0, false))));
 }
 
 REX_TEST_CASE("simd ReciprocalEstimate keeps each lane apart in a mixed vector",

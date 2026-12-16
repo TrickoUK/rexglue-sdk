@@ -244,6 +244,7 @@ The register tokens are:
 Selects fast or exact code for vector instructions whose host results can differ from the console. Each key takes `"fast"`, the default, or `"exact"`.
 
 - With `"fast"`, rounding and denormal results differ from the console.
+- Fast `vexptefp` gives the console's result for infinities and for operands outside its range: 0 from -127 down and +infinity from 128 up. `REX_VEXPTEFP_LIMIT=0` in the environment turns that off (diagnostic: -infinity then gives NaN).
 - With `"exact"`, results match the console bit for bit.
 - The VMX128 form of an instruction follows the same key.
 - `vlogefp` has no key and is always exact.

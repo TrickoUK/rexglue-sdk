@@ -20,6 +20,7 @@
 #include <simde/x86/avx2.h>
 #endif
 
+#include <rex/platform.h>
 #include <rex/types.h>
 
 namespace rex::ppc {
@@ -822,6 +823,45 @@ template <bool NonJava>
 [[nodiscard]] inline simde__m128 Exp2Estimate(simde__m128 v, bool non_java) noexcept {
   static_cast<void>(non_java);
   return Exp2Estimate(v);
+}
+
+/**
+ * Computes vexptefp and vexptefp128 as a polynomial, for `[vector_math] vexptefp = "fast"`. In
+ * range results differ from the console's table by less than 0.5%.
+ *
+ * The polynomial splits the operand into floor and fraction and shifts the floor into the exponent
+ * field. That only holds from -127 to 128: the fraction of an infinity is NaN, and a larger finite
+ * operand shifts out of the field into the sign. The console gives 0 from -127 down and +infinity
+ * from 128 up, infinities included, and passes a NaN through. A mixer that turns a level in
+ * decibels into a gain passes -infinity for silence, and one NaN gain silences its filters for
+ * good.
+ *
+ * @param limit True to limit the operand to the range the polynomial holds for.
+ * @return The exp2 of each lane.
+ */
+[[nodiscard]] inline simde__m128 Exp2Fast(simde__m128 v, bool limit) noexcept {
+  auto x = v;
+  if (limit) [[likely]] {
+    // The operand is second in both: SSE min and max return the second operand for a NaN.
+    x = simde_mm_min_ps(simde_mm_set1_ps(128.0f), simde_mm_max_ps(simde_mm_set1_ps(-127.0f), x));
+  }
+  const auto n = simde_mm_round_ps(x, SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);
+  const auto f = simde_mm_sub_ps(x, n);
+  auto p = simde_mm_set1_ps(1.8775767e-3f);
+  for (const f32 coefficient : {8.9893397e-3f, 5.5826318e-2f, 2.4015361e-1f, 6.9315308e-1f, 1.0f}) {
+    p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(coefficient));
+  }
+  const auto e = simde_mm_slli_epi32(
+      simde_mm_add_epi32(simde_mm_cvttps_epi32(n), simde_mm_set1_epi32(127)), 23);
+  return simde_mm_mul_ps(p, simde_mm_castsi128_ps(e));
+}
+
+/** False when REX_VEXPTEFP_LIMIT=0 turns the operand limit of Exp2Fast off. Read once at start. */
+REX_PPC_API extern const bool kLimitExp2Operand;
+
+/** Computes vexptefp and vexptefp128 as a polynomial, with the limit of kLimitExp2Operand. */
+[[nodiscard]] inline simde__m128 Exp2Fast(simde__m128 v) noexcept {
+  return Exp2Fast(v, kLimitExp2Operand);
 }
 
 }  // namespace simd
