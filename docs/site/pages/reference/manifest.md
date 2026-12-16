@@ -333,8 +333,8 @@ Each binary table is built in four steps. A later step overrides an earlier one,
 After a successful run, codegen writes its SDK version into `[project].sdk_version`.
 
 - Codegen rewrites only the `sdk_version` line, so a trailing comment on that line is lost.
-- A new SDK version makes the next run regenerate every binary. So does an SDK of the same version whose recompiler emits other code.
-- A build runs codegen again when the `rexglue` tool file changed. A project that pins an SDK keeps the code of that SDK until its pin moves.
+- A new SDK version makes the next run regenerate every binary. So does an SDK of the same version with another revision of the emitted code (`kEmitterRevision` in `project_recompiler.cpp`), which every change to the emitted code must raise.
+- A build runs codegen again when the `rexglue` tool file changed, or when another build folder's tool rewrote the generated code. A project that pins an SDK keeps the code of that SDK until its pin moves.
 
 ## Written by `rexglue init`
 

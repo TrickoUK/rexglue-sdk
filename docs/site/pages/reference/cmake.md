@@ -247,7 +247,8 @@ rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTO
 
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
 
-- The target reruns when an input in its dependency file, `<target>.d` in the build folder, the tool or `MAX_FILE_SIZE` changes. An SDK installed over the old one therefore runs codegen on the next build, which regenerates only the binaries whose code the new tool would emit differently (see [SDK Version Stamp](manifest.md#sdk-version-stamp)).
+- The target reruns when an input in its dependency file, `<target>.d` in the build folder, the tool or `MAX_FILE_SIZE` changes. An SDK installed over the old one therefore runs codegen on the next build, which regenerates only the binaries whose fingerprint changed (see [SDK Version Stamp](manifest.md#sdk-version-stamp)).
+- The dependency file lists the `codegen.stamp` of each binary, so build folders that share `OUTPUT_DIR` notice each other's code: when the tool of one folder rewrote it, the next build of another folder runs codegen again. Two folders whose SDKs emit other code regenerate it at each switch between them. A folder last built with an SDK that does not list the stamps does not notice.
 - The target writes `sources.cmake`, a configure dependency. A changed source list regenerates the build files.
 
 | Argument | Meaning |

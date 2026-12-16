@@ -418,6 +418,45 @@ REX_TEST_CASE("The depfile lists the hook source folders and files",
   CHECK(has("/src/nested/extra.cpp"));
 }
 
+REX_TEST_CASE("The depfile lists the stamp of the module", "[codegen][stamp]") {
+  rex::test::TempFolder folder;
+  const std::string source =
+      "REX_MIDASM_HOOK(SrcStampDep, (u32 value)) {}\n" + Attach("SrcStampDep", "before", "r3");
+  const auto listed = [&] {
+    std::ifstream in(folder.path / "generated" / "entry" / "codegen.d", std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    return text.contains("/generated/entry/codegen.stamp");
+  };
+  REQUIRE(RunWithSource(folder, source));
+  CHECK(listed());
+  // The second run skips the module.
+  REQUIRE(RunWithSource(folder, source));
+  CHECK(listed());
+}
+
+REX_TEST_CASE("A run that fails while it writes leaves no stamp", "[codegen][stamp]") {
+  rex::test::TempFolder folder;
+  const std::string body = "REX_MIDASM_HOOK(SrcHalf, (u32 value)) {}\n";
+  const auto entry = folder.path / "generated" / "entry";
+  REQUIRE(RunWithSource(folder, body + Attach("SrcHalf", "before", "r3")));
+  REQUIRE(std::filesystem::exists(entry / rex::codegen::kStampFileName));
+
+  // A folder that holds a file is in the way of the generated code.
+  std::filesystem::path blocked;
+  for (const auto& file : std::filesystem::directory_iterator(entry)) {
+    if (file.path().filename().string().contains("_recomp.0.cpp")) {
+      blocked = file.path();
+    }
+  }
+  REQUIRE_FALSE(blocked.empty());
+  std::filesystem::remove(blocked);
+  std::filesystem::create_directories(blocked / "in_the_way");
+  CHECK_FALSE(RunWithSource(folder, body + std::format("REX_MIDASM_AT(SrcHalf, 0x{:X}, before, "
+                                                       "r3);\n",
+                                                       Address(kBranchIndex))));
+  CHECK_FALSE(std::filesystem::exists(entry / rex::codegen::kStampFileName));
+}
+
 REX_TEST_CASE("The stamp changes with the hook list and not with other source edits",
               "[codegen][midasm][hook_source]") {
   rex::test::TempFolder folder;

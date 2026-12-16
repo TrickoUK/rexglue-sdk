@@ -123,6 +123,17 @@ add_test(
     ${CMAKE_CURRENT_SOURCE_DIR}/codegen_rerun/codegen_rerun.cmake
 )
 
+# Build folders that share a generated folder notice each other's code
+add_test(
+  NAME codegen_reruns_for_code_of_another_folder
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/codegen_shared -DGENERATOR=${CMAKE_GENERATOR}
+    -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCONFIG=$<CONFIG> -DTOOL=$<TARGET_FILE:rexglue>
+    -DUNIT_TESTS=$<TARGET_FILE:unit_tests> -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/codegen_rerun/shared_generated.cmake
+)
+
 # The SDK install twice into one folder moves no file time, and equals a plain install. It needs
 # every target built, so quick runs leave it out by the install label
 add_test(
@@ -179,7 +190,9 @@ endfunction ()
 
 _rexglue_collect_test_targets("${CMAKE_CURRENT_SOURCE_DIR}" _rexglue_test_targets)
 add_custom_target(rexglue_tests COMMENT "Building the tests")
-add_dependencies(rexglue_tests ${_rexglue_test_targets})
+# Some tests run the rexglue tool, which is not a test target. Without it here they run the last
+# one built.
+add_dependencies(rexglue_tests ${_rexglue_test_targets} rexglue)
 
 # Every unit test is its own ctest entry and its own process, so ctest runs them side by side
 set(REXTEST_PARALLEL

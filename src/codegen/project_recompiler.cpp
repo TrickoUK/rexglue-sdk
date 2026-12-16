@@ -50,7 +50,14 @@ namespace {
 
 [[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegen, "Codegen"), true);
 
-/** Revision of the emitted code, part of the module fingerprint. */
+/**
+ * Revision of the emitted code, part of the module fingerprint.
+ *
+ * Every change to the code the recompiler emits must raise it: a module with the same fingerprint
+ * is skipped, so without a new number games keep the old code and say nothing. Two branches that
+ * both raised it to the same number merge without a conflict, and then each accepts the code the
+ * other generated. Give the merged code a number neither branch used.
+ */
 constexpr u32 kEmitterRevision = 7;
 
 std::string GuestRelativePath(std::string path) {
@@ -619,6 +626,9 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
     fingerprints[i] =
         FingerprintModule(entry.ctx.GetConfig(), inputs, opts.limits, opts.sdk_version);
     all_inputs.insert(all_inputs.end(), inputs.begin(), inputs.end());
+    // The build folders of a project share the output folder. The stamp is an input of the build
+    // step, so a folder notices that the tool of another folder wrote the code.
+    all_inputs.push_back(out_dir / kStampFileName);
 
     if (opts.ignore_stamp || opts.force)
       continue;
@@ -661,6 +671,15 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
       opts.reporter->ModulePhaseStarted("Write");
     }
     REXCG_TRACE("Writing output for '{}'...", entry.module->target_name);
+    auto out_dir = entry.ctx.GetConfigDir() / entry.ctx.GetConfig().out_directory_path;
+    // A run that stops halfway must not leave the stamp of the code it was replacing.
+    std::error_code stamp_ec;
+    fs::remove(out_dir / kStampFileName, stamp_ec);
+    if (stamp_ec) {
+      return Err<void>(ErrorCategory::kIO, std::format("Failed to remove the stamp of '{}': {}",
+                                                       entry.module->target_name,
+                                                       stamp_ec.message()));
+    }
     CodegenWriter writer(entry.ctx);
     if (!writer.Write(opts.force, opts.threads)) {
       return Err<void>(ErrorCategory::kValidation,
@@ -681,7 +700,6 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
                          writer.GetUnchangedFiles().end());
     std::sort(stamp.outputs.begin(), stamp.outputs.end());
 
-    auto out_dir = entry.ctx.GetConfigDir() / entry.ctx.GetConfig().out_directory_path;
     if (WriteIfChanged(out_dir / kStampFileName, stamp.Serialize()) == WriteOutcome::kFailed) {
       return Err<void>(ErrorCategory::kIO,
                        std::format("Failed to write stamp for '{}'", entry.module->target_name));

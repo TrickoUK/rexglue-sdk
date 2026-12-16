@@ -99,11 +99,11 @@ The limits bound the analysis passes and the size of the output files.
 
 1. Skips each binary whose manifest settings, input files, limits, SDK version and revision of the emitted code are unchanged since the last run, and whose generated files all exist. `--ignore-stamp` and `--force` turn off the skip.
 2. Analyzes each binary that is not skipped. If validation fails, codegen stops before it writes any generated file, unless `--force` is passed.
-3. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
+3. Removes the `codegen.stamp` of each analyzed binary, so a run that stops halfway does not pass for a finished one, and writes its files. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
 4. Writes the stamp files.
     - `codegen.stamp`, in each output folder, holds the fingerprint of the inputs of that binary and the list of its files. Step 1 reads it.
     - `codegen.build.stamp` holds the fingerprints of all binaries. It is in the entrypoint folder, or in the top level output folder of a manifest with [variants](manifest.md#variants). It is the output file of the build rule.
-    - With `--depfile PATH`, the inputs of the run are written to that file in make syntax, as dependencies of `codegen.build.stamp`. The project build passes a file in the build folder.
+    - With `--depfile PATH`, the inputs of the run and the `codegen.stamp` of each binary are written to that file in make syntax, as dependencies of `codegen.build.stamp`. The project build passes a file in the build folder.
 5. Scans the `src` folder next to the manifest, and lists each file and line that includes a header that this run removed.
 6. Writes the SDK version into `[project].sdk_version` and logs a summary, such as:
 
