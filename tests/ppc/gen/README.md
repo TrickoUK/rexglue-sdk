@@ -26,19 +26,35 @@ The model is the architecture, not the recompiler. The first run (2026-12-18) fo
 they are left out of the `.s` files (so the suite is green and a regression elsewhere shows) and listed in
 `known_gaps.txt` with the reason, either per mnemonic or per case. When the recompiler is fixed, delete the lines and
 regenerate: the cases come back and must pass. Do not add a line to make a new failure go away without a reason that names
-the rule: a failure is a recompiler finding first. Findings of the first run:
+the rule: a failure is a recompiler finding first.
 
-- `addo`, `addo.`, `subfo`, `nego`, `mullwo`, `mulldo` and the other OE forms: the recompiler throws "Unimplemented PPC instruction".
-- Record forms (`add.`, `subf.`, `neg.` ...) set CR0 from the low 32 bits of the result; in 64-bit mode CR0 compares all 64.
-- `addc`, `adde`, `addze`, `addme`, `subfc`, `subfe`, `subfze`, `subfme` set XER.CA from the 32-bit carry; in 64-bit mode CA is the carry out of bit 0.
-- VMX arithmetic (`vaddfp`, `vmaddfp`, `vcfsx`) follows the host rounding mode `mtfsf` set from the scalar FPSCR RN field; VMX always rounds to nearest.
-- NaNs (the rules are the architecture text's; no hardware result backs them, so they are "unverified" for Xenon):
-  `vmaxfp`/`vminfp` return the second operand when one is NaN (the AltiVec PEM gives the NaN); an invalid operation gives
-  the host's negative default NaN (Book I 4.5.1: positive `0x7FF8...` / `0x7FC00000`); `fnmadd`/`fnmsub` negate a NaN
-  result (Book I 4.6.6 text: not negated). Priority between two NaN operands (SNaN before QNaN, A before B before C) is
-  not settled by any source we hold, so the generator emits at most one NaN operand per case and no test depends on it.
-  The same goes for the VSCR NJ flush of VMX ops other than the ones `seq_vmx_nj_flush.s` pins: not generated as an
-  assertion beyond that rule's analogy, marked unverified in `ppc_model.py`.
+Findings of the first run (2026-12-18) and what became of them:
+
+- Fixed in the recompiler (2026-12-18, branch `ppc-gaps`): the OE forms (`addo`, `subfco`, `nego`, `mullwo`, `mulldo`,
+  `divwo` ... threw "Unimplemented PPC instruction"; they now set XER[OV] and XER[SO]); `mtfsfi`, `mtfsb0`, `mtfsb1`
+  (unimplemented; now write RN); VMX float arithmetic (`vaddfp`, `vmaddfp`, `vcfsx` ...) followed the host rounding mode
+  `mtfsf` set from the scalar FPSCR RN field, while VMX rounds to nearest by the AltiVec rule (documented for AltiVec (AltiVec PEM, Motorola/Freescale), Xenia does the same (fixed VMX MXCSR); unverified on Xenon VMX128; verify with a console run of `rand_vmx_under_rn.s`, as for the NaN rules). Fixed behind the codegen key
+  `vmx_round_nearest` (off by default for games, per the rule on fixes that cost speed; the runtime logs at exit how
+  often a game set a non-nearest RN). The PPC tests are recompiled with it on (`recompile-tests --vmx-round-nearest`,
+  CMake `REXGLUE_PPC_TESTS_VMX_ROUND_NEAREST`, default ON); with it OFF the `rand_vmx_under_rn.s` cases and two in
+  `instr_fpscr_rn.s` fail. Also `mtfsf` with a partial field mask applied the
+  fields in reverse order (FM 0x01, field 7 with RN, was taken as field 0): `instr_fpscr_rn.s`.
+- The model was wrong, not the recompiler: record forms set CR0 from the low 32 bits and the carry forms set XER.CA from
+  the carry out of bit 32 because titles run in 32-bit mode (MSR[SF] = 0); the model first assumed 64-bit mode. The
+  evidence is in the `ppc_model.py` header (the titles' own code tests CR0's sign after 32-bit record forms whose 64-bit
+  result is never negative). OV of the add, subtract and negate OE forms follows the low 32 bits too.
+- Needing a console source, like the NaN rules below: VMX rounding to nearest under a scalar RN (the cases run with
+  `vmx_round_nearest` on and pass, but the rule is the AltiVec PEM's, not a Xenon result).
+- Left out, NaN rules (the rules are the architecture text's; no source we hold states them for Xenon, so they stay
+  "unverified" and the recompiler is unchanged): `vmaxfp`/`vminfp` return the second operand when one is NaN (the
+  AltiVec PEM gives the NaN); an invalid operation gives the host's negative default NaN (Book I 4.5.1: positive
+  `0x7FF8...` / `0x7FC00000`); `fnmadd`/`fnmsub` negate a NaN result (Book I 4.6.6 text: not negated). Xenia's
+  `src/xenia/cpu/ppc/testing/instr__gen_*.s` (commit 54582cc, 2019, "Generated tests from Rick") agree with the model on
+  all three; the repository does not say they were recorded on a console. Priority between two NaN operands (SNaN before
+  QNaN, A before B before C) is not settled by any source we hold, so the generator emits at most one NaN operand per
+  case and no test depends on it. The same goes for the VSCR NJ flush of VMX ops other than the ones
+  `seq_vmx_nj_flush.s` pins: not generated as an assertion beyond that rule's analogy, marked unverified in
+  `ppc_model.py`.
 
 ## Keeping the list honest
 
@@ -49,7 +65,4 @@ the rule: a failure is a recompiler finding first. Findings of the first run:
 - To see whether a recompiler fix landed: `ppc.random_gaps_emit` (or `gen_random_instr.py --emit-gaps <dir>`) writes the
   left-out cases as `rand_gaps_*.s`; copy them into `tests/ppc/asm/` (git-ignored there), re-configure, run
   `ppc_tests 'rand_gaps_*'`: the ones that pass can have their entry removed.
-- `mnemonic` entries drop every case with that mnemonic: with the OE forms listed, `rand_vmx_under_rn.s` keeps only a few
-  cases (the host-rounding finding itself sits in per-case entries).
-
-`mtfsfi` and `mtfsb0`/`mtfsb1` are not used: the recompiler throws "Unimplemented PPC instruction: mtfsfi" (`mtfsf` works). A finding too.
+- `mnemonic` entries drop every case with that mnemonic (none are listed now).

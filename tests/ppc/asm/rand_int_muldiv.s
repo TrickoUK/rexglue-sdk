@@ -77,6 +77,16 @@ test_divdu_rand_0:
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
 
+test_mullw_rand_1:
+  #_ REGISTER_IN r4 0x0000000000009ADE
+  #_ REGISTER_IN r5 0x00000000000000DC
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x00000000008516C8
+  #_ REGISTER_OUT r7 0x0000000000000000
+
 test_mulhw_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
   #_ REGISTER_IN r5 0x00000000000000DC
@@ -92,6 +102,15 @@ test_mulhwu_rand_1:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+
+test_mulld_rand_1:
+  #_ REGISTER_IN r4 0x0000000000009ADE
+  #_ REGISTER_IN r5 0x00000000000000DC
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x00000000008516C8
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mulhd_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
@@ -110,32 +129,40 @@ test_mulhdu_rand_1:
 test_divw_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
   #_ REGISTER_IN r5 0x00000000000000DC
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000000000B4
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
   #_ REGISTER_IN r5 0x00000000000000DC
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000000000B4
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
   #_ REGISTER_IN r5 0x00000000000000DC
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000000000B4
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_1:
   #_ REGISTER_IN r4 0x0000000000009ADE
   #_ REGISTER_IN r5 0x00000000000000DC
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000000000B4
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_2:
   #_ REGISTER_IN r4 0x000000001000A126
@@ -212,6 +239,16 @@ test_divdu_rand_2:
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
 
+test_mullw_rand_3:
+  #_ REGISTER_IN r4 0x000000000000DBD0
+  #_ REGISTER_IN r5 0x0000000000000002
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x000000000001B7A0
+  #_ REGISTER_OUT r7 0x0000000000000000
+
 test_mulhw_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
   #_ REGISTER_IN r5 0x0000000000000002
@@ -227,6 +264,15 @@ test_mulhwu_rand_3:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+
+test_mulld_rand_3:
+  #_ REGISTER_IN r4 0x000000000000DBD0
+  #_ REGISTER_IN r5 0x0000000000000002
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x000000000001B7A0
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mulhd_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
@@ -245,32 +291,40 @@ test_mulhdu_rand_3:
 test_divw_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
   #_ REGISTER_IN r5 0x0000000000000002
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000006DE8
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
   #_ REGISTER_IN r5 0x0000000000000002
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000006DE8
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
   #_ REGISTER_IN r5 0x0000000000000002
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000006DE8
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_3:
   #_ REGISTER_IN r4 0x000000000000DBD0
   #_ REGISTER_IN r5 0x0000000000000002
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000006DE8
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_4:
   #_ REGISTER_IN r4 0x000000007FFFFFFF
@@ -347,6 +401,16 @@ test_divdu_rand_4:
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
 
+test_mullw_rand_5:
+  #_ REGISTER_IN r4 0xADCD32F13F274A06
+  #_ REGISTER_IN r5 0x000000007FFFFFFF
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x00000000C0D8B5FA
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
 test_mulhw_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
   #_ REGISTER_IN r5 0x000000007FFFFFFF
@@ -362,6 +426,15 @@ test_mulhwu_rand_5:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x000000001F93A502
+
+test_mulld_rand_5:
+  #_ REGISTER_IN r4 0xADCD32F13F274A06
+  #_ REGISTER_IN r5 0x000000007FFFFFFF
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0xF1C67211C0D8B5FA
+  #_ REGISTER_OUT r7 0x00000000C0000000
 
 test_mulhd_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
@@ -380,32 +453,40 @@ test_mulhdu_rand_5:
 test_divw_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
   #_ REGISTER_IN r5 0x000000007FFFFFFF
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
   #_ REGISTER_IN r5 0x000000007FFFFFFF
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
   #_ REGISTER_IN r5 0x000000007FFFFFFF
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0xFFFFFFFF5B9A65E2
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_5:
   #_ REGISTER_IN r4 0xADCD32F13F274A06
   #_ REGISTER_IN r5 0x000000007FFFFFFF
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x000000015B9A65E5
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_6:
   #_ REGISTER_IN r4 0x00000000FCD525D7
@@ -482,6 +563,16 @@ test_divdu_rand_6:
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
 
+test_mullw_rand_7:
+  #_ REGISTER_IN r4 0x0000000000000000
+  #_ REGISTER_IN r5 0x0000000000007DDA
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
+
 test_mulhw_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
   #_ REGISTER_IN r5 0x0000000000007DDA
@@ -497,6 +588,15 @@ test_mulhwu_rand_7:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+
+test_mulld_rand_7:
+  #_ REGISTER_IN r4 0x0000000000000000
+  #_ REGISTER_IN r5 0x0000000000007DDA
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mulhd_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
@@ -515,32 +615,40 @@ test_mulhdu_rand_7:
 test_divw_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
   #_ REGISTER_IN r5 0x0000000000007DDA
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
   #_ REGISTER_IN r5 0x0000000000007DDA
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
   #_ REGISTER_IN r5 0x0000000000007DDA
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_7:
   #_ REGISTER_IN r4 0x0000000000000000
   #_ REGISTER_IN r5 0x0000000000007DDA
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_8:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFF
@@ -617,6 +725,16 @@ test_divdu_rand_8:
   blr
   #_ REGISTER_OUT r3 0x01A41A41A41A41A4
 
+test_mullw_rand_9:
+  #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
+  #_ REGISTER_IN r5 0x0000000080000000
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x0000000080000000
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
 test_mulhw_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
   #_ REGISTER_IN r5 0x0000000080000000
@@ -632,6 +750,15 @@ test_mulhwu_rand_9:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x000000005E1F952C
+
+test_mulld_rand_9:
+  #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
+  #_ REGISTER_IN r5 0x0000000080000000
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0xDE1F952C80000000
+  #_ REGISTER_OUT r7 0x00000000C0000000
 
 test_mulhd_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
@@ -650,32 +777,40 @@ test_mulhdu_rand_9:
 test_divw_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
   #_ REGISTER_IN r5 0x0000000080000000
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
   #_ REGISTER_IN r5 0x0000000080000000
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000001
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
   #_ REGISTER_IN r5 0x0000000080000000
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0xFFFFFFFF678F4EF4
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_9:
   #_ REGISTER_IN r4 0xB3C7A779BC3F2A59
   #_ REGISTER_IN r5 0x0000000080000000
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000001678F4EF3
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_10:
   #_ REGISTER_IN r4 0x0000000000000062
@@ -752,6 +887,16 @@ test_divdu_rand_10:
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
 
+test_mullw_rand_11:
+  #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
+  #_ REGISTER_IN r5 0xB07D7C3521DE20DA
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x00000000BC43BE4C
+  #_ REGISTER_OUT r7 0x0000000000000000
+
 test_mulhw_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
   #_ REGISTER_IN r5 0xB07D7C3521DE20DA
@@ -767,6 +912,15 @@ test_mulhwu_rand_11:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x0000000021DE20D9
+
+test_mulld_rand_11:
+  #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
+  #_ REGISTER_IN r5 0xB07D7C3521DE20DA
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x9F050795BC43BE4C
+  #_ REGISTER_OUT r7 0x00000000C0000000
 
 test_mulhd_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
@@ -785,32 +939,40 @@ test_mulhdu_rand_11:
 test_divw_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
   #_ REGISTER_IN r5 0xB07D7C3521DE20DA
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
   #_ REGISTER_IN r5 0xB07D7C3521DE20DA
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000007
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
   #_ REGISTER_IN r5 0xB07D7C3521DE20DA
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_11:
   #_ REGISTER_IN r4 0x7FFFFFFFFFFFFFFE
   #_ REGISTER_IN r5 0xB07D7C3521DE20DA
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mullw_rand_12:
   #_ REGISTER_IN r4 0x0000000080000000
@@ -887,6 +1049,16 @@ test_divdu_rand_12:
   blr
   #_ REGISTER_OUT r3 0x0000000000000001
 
+test_mullw_rand_13:
+  #_ REGISTER_IN r4 0x000000007194E3AC
+  #_ REGISTER_IN r5 0x0000000000000023
+  mullwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x00000000875B2084
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
 test_mulhw_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
   #_ REGISTER_IN r5 0x0000000000000023
@@ -902,6 +1074,15 @@ test_mulhwu_rand_13:
   clrldi r3, r3, 32
   blr
   #_ REGISTER_OUT r3 0x000000000000000F
+
+test_mulld_rand_13:
+  #_ REGISTER_IN r4 0x000000007194E3AC
+  #_ REGISTER_IN r5 0x0000000000000023
+  mulldo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x0000000F875B2084
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_mulhd_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
@@ -920,29 +1101,98 @@ test_mulhdu_rand_13:
 test_divw_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
   #_ REGISTER_IN r5 0x0000000000000023
-  divw r3, r4, r5
+  divwo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000033EC4AD
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divwu_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
   #_ REGISTER_IN r5 0x0000000000000023
-  divwu r3, r4, r5
+  divwuo r3, r4, r5
   clrldi r3, r3, 32
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000033EC4AD
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divd_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
   #_ REGISTER_IN r5 0x0000000000000023
-  divd r3, r4, r5
+  divdo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000033EC4AD
+  #_ REGISTER_OUT r7 0x0000000000000000
 
 test_divdu_rand_13:
   #_ REGISTER_IN r4 0x000000007194E3AC
   #_ REGISTER_IN r5 0x0000000000000023
-  divdu r3, r4, r5
+  divduo r3, r4, r5
+  mfxer r7
   blr
   #_ REGISTER_OUT r3 0x00000000033EC4AD
+  #_ REGISTER_OUT r7 0x0000000000000000
+
+test_divwo_zero:
+  #_ REGISTER_IN r4 0x0000000000000007
+  #_ REGISTER_IN r5 0xFFFFFFFF00000000
+  divwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divwo_min:
+  #_ REGISTER_IN r4 0x0000000080000000
+  #_ REGISTER_IN r5 0xFFFFFFFFFFFFFFFF
+  divwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divwuo_zero:
+  #_ REGISTER_IN r4 0x0000000000000007
+  #_ REGISTER_IN r5 0x1234567800000000
+  divwuo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divdo_zero:
+  #_ REGISTER_IN r4 0x0000000000000007
+  #_ REGISTER_IN r5 0x0000000000000000
+  divdo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divdo_min:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0xFFFFFFFFFFFFFFFF
+  divdo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divduo_zero:
+  #_ REGISTER_IN r4 0x0000000000000007
+  #_ REGISTER_IN r5 0x0000000000000000
+  divduo r3, r4, r5
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r7 0x00000000C0000000
+
+test_divwo_high_word_only:
+  #_ REGISTER_IN r4 0x1234567800000006
+  #_ REGISTER_IN r5 0xFFFFFFFF00000003
+  divwo r3, r4, r5
+  clrldi r3, r3, 32
+  mfxer r7
+  blr
+  #_ REGISTER_OUT r3 0x0000000000000002
+  #_ REGISTER_OUT r7 0x0000000000000000

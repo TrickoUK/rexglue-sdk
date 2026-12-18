@@ -452,7 +452,8 @@ def gen_vmx(rng, out):
 
 
 def gen_vmx_under_rn(rng, out):
-    """VMX arithmetic always rounds to nearest, whatever the scalar FPSCR RN field says."""
+    """VMX arithmetic rounds to nearest, whatever the scalar FPSCR RN field says: documented for AltiVec (AltiVec PEM),
+    Xenia does the same; unverified on Xenon VMX128 (needs a console run of rand_vmx_under_rn.s)."""
     for mode in (1, 2, 3):
         for op in ("vaddfp", "vmaddfp", "vcfsx"):
             for i in range(CASES_PER_OP // 2):
@@ -492,8 +493,7 @@ def rint(rng):
 
 
 def cr0_of(r, so):
-    v = m.s64(r)
-    return ((8 if v < 0 else 4 if v > 0 else 2) | so) << 28
+    return m.cr0_32(r, so)
 
 
 def gen_int_arith(rng, out):
@@ -514,11 +514,10 @@ def gen_int_arith(rng, out):
             cin = rng.getrandbits(1)
             x, y, c = form(a, b)
             c_in = cin if c == "ca" else (c or 0)
-            total = x + y + c_in
-            r = total & m.M64
-            ca_out = total >> 64
-            sv = m.s64(x) + m.s64(y) + c_in
-            ov = 0 if -(1 << 63) <= sv < (1 << 63) else 1
+            r = (x + y + c_in) & m.M64
+            # 32-bit mode (ppc_model.py header): CA and OV from the low words
+            ca_out = m.add_carry32(x, y, c_in)
+            ov = m.add_ov32(x, y, c_in)
             case = Case("%s_rand_%d" % (op, i))
             case.group = op
             case.inp("r4", a)
@@ -553,7 +552,8 @@ def gen_int_muldiv(rng, out):
             c.body.append("clrldi r3, r3, 32")
         if ov is not None:
             c.body.append("mfxer r7")
-        c.out("r3", rd & (m.M32 if low32 else m.M64))
+        if rd is not None:  # None: the result is undefined (divide overflow), only XER is checked
+            c.out("r3", rd & (m.M32 if low32 else m.M64))
         if ov is not None:
             c.out("r7", (ov << 30) | (ov << 31))
         if rec:
@@ -573,18 +573,40 @@ def gen_int_muldiv(rng, out):
         mk("mulld_rand_%d" % i, a, b, "mulld" + v, p64, ov=(0 if -(1 << 63) <= p64 < (1 << 63) else 1) if v else None)
         mk("mulhd_rand_%d" % i, a, b, "mulhd", (p64 >> 64) & m.M64)
         mk("mulhdu_rand_%d" % i, a, b, "mulhdu", ((a * b) >> 64) & m.M64)
-        # division: defined cases only (divisor not zero, no INT_MIN / -1)
-        if sb != 0 and not (sa == -(1 << 31) and sb == -1):
+        # division: the result is checked in the defined cases only (divisor not zero, no INT_MIN / -1); the o forms
+        # set OV in the others (Book I 3.3.9: divwo, divwuo on the 32-bit operands, divdo, divduo on 64 in either mode)
+        ovw = 1 if sb == 0 or (sa == -(1 << 31) and sb == -1) else 0
+        if not ovw:
             q = abs(sa) // abs(sb) * (1 if (sa < 0) == (sb < 0) else -1)
-            mk("divw_rand_%d" % i, a, b, "divw", q, low32=True)
+            mk("divw_rand_%d" % i, a, b, "divw" + v, q, ov=0 if v else None, low32=True)
+        elif v:
+            mk("divw_rand_%d" % i, a, b, "divwo", None, ov=1, low32=True)
         if b & m.M32:
-            mk("divwu_rand_%d" % i, a, b, "divwu", (a & m.M32) // (b & m.M32), low32=True)
-        if m.s64(b) != 0 and not (m.s64(a) == -(1 << 63) and m.s64(b) == -1):
-            sa64, sb64 = m.s64(a), m.s64(b)
+            mk("divwu_rand_%d" % i, a, b, "divwu" + v, (a & m.M32) // (b & m.M32), ov=0 if v else None, low32=True)
+        elif v:
+            mk("divwu_rand_%d" % i, a, b, "divwuo", None, ov=1, low32=True)
+        sa64, sb64 = m.s64(a), m.s64(b)
+        if sb64 != 0 and not (sa64 == -(1 << 63) and sb64 == -1):
             q = abs(sa64) // abs(sb64) * (1 if (sa64 < 0) == (sb64 < 0) else -1)
-            mk("divd_rand_%d" % i, a, b, "divd", q)
+            mk("divd_rand_%d" % i, a, b, "divd" + v, q, ov=0 if v else None)
+        elif v:
+            mk("divd_rand_%d" % i, a, b, "divdo", None, ov=1)
         if b:
-            mk("divdu_rand_%d" % i, a, b, "divdu", a // b)
+            mk("divdu_rand_%d" % i, a, b, "divdu" + v, a // b, ov=0 if v else None)
+        elif v:
+            mk("divdu_rand_%d" % i, a, b, "divduo", None, ov=1)
+    # the overflow cases of the o forms, whatever the random inputs gave
+    for name, a, b, op, low32 in [("divwo_zero", 7, 0xFFFFFFFF00000000, "divwo", True),
+                                  ("divwo_min", 0x80000000, m.M64, "divwo", True),
+                                  ("divwuo_zero", 7, 0x1234567800000000, "divwuo", True),
+                                  ("divdo_zero", 7, 0, "divdo", False), ("divdo_min", 1 << 63, m.M64, "divdo", False),
+                                  ("divduo_zero", 7, 0, "divduo", False),
+                                  # a 32-bit form judges the low words only: these do not overflow
+                                  ("divwo_high_word_only", 0x1234567800000006, 0xFFFFFFFF00000003, None, True)]:
+        if op is None:
+            mk(name, a, b, "divwo", 2, ov=0, low32=True)
+        else:
+            mk(name, a, b, op, None, ov=1, low32=low32)
 
 
 def gen_int_shift(rng, out):
@@ -680,7 +702,7 @@ def build_files(skipped=None, gap_files=None, problems=None):
     for mode in (1, 2, 3):
         make("rand_fpu_round%d.s" % mode, gen_fpu, "FPU with FPSCR RN = %d (mtfsf)." % mode, mode)
     make("rand_vmx_float.s", gen_vmx, "VMX / VMX128 floats with VSCR NJ clear and set: NaN, denormals, saturation, rounding.")
-    make("rand_vmx_under_rn.s", gen_vmx_under_rn, "VMX arithmetic with the scalar FPSCR RN field set to 1, 2 and 3: VMX always rounds to nearest.")
+    make("rand_vmx_under_rn.s", gen_vmx_under_rn, "VMX arithmetic with the scalar FPSCR RN field set to 1, 2 and 3: expects round to nearest (AltiVec PEM rule, Xenia does the same; unverified on Xenon VMX128).")
     make("rand_int_arith.s", gen_int_arith, "Integer add/subtract family: carry in and out, overflow (o forms), record forms.")
     make("rand_int_muldiv.s", gen_int_muldiv, "Integer multiply and divide: high parts, overflow.")
     make("rand_int_shift.s", gen_int_shift, "Shifts (algebraic carry), count leading zeros, sign extension.")

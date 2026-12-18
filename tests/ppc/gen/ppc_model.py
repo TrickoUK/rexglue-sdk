@@ -17,12 +17,21 @@ console result, confirms it for Xenon: the generated tests avoid or isolate thos
     by the ISA text, unverified on Xenon hardware (the host default is the negative NaN). Kept: known_gaps.txt lists the
     cases the recompiler differs on.
   * fnmadd / fnmsub do not negate a NaN result (4.6.6 text): settled by the text, unverified on hardware.
-  * VMX floats: round to nearest only (AltiVec PEM; settled). With VSCR NJ set, denormal inputs and results become
+  * VMX floats: round to nearest only, whatever the scalar FPSCR RN holds: UNVERIFIED on Xenon (documented for AltiVec (AltiVec PEM, Motorola/Freescale), Xenia does the same (fixed VMX MXCSR);
+    verify with a console run of rand_vmx_under_rn.s, as for the NaN rules). With VSCR NJ set, denormal inputs and results become
     signed zero: settled for vaddfp, vmaddfp, vmulfp128, vaddfp128 (pinned by seq_vmx_nj_flush.s); for the other VMX
     and VMX128 ops it is the same rule applied by analogy: UNVERIFIED. NaN results use the single-precision default
     QNaN 0x7FC00000: unverified on hardware.
-  * Integer: 64-bit mode results; CA is the carry out of bit 0, OV the signed overflow of the 64-bit sum, CR0 the
-    signed compare of the whole 64-bit result with 0 (Book I 3.3.9; settled for 64-bit mode, which the Xenon runs in).
+  * Integer: titles run in 32-bit mode (MSR[SF] = 0). Results are the full 64-bit values, but the mode dependent
+    status follows the low 32 bits (Book I 3.3.9 and the Rc=1 rule: "in 32-bit mode ... the low-order 32 bits"): CA is
+    the carry out of bit 32, OV of the add, subtract and negate forms the signed overflow of the 32-bit sum, CR0 the
+    signed compare of the low 32 bits with 0. Doubleword multiply and divide (mulldo, divdo, divduo) judge OV on 64
+    bits in either mode; mullwo, divwo and divwuo on 32. Settled by the titles' own code: in the recompiled main-lane
+    and stable games (2026-12-18, 22 titles) there are 222 sign tests of CR0 (blt, bge, bgt, ble) right after a 32-bit
+    record form whose 64-bit result can never be negative (rlwinm. with MB = 0, rotlwi., slw., srw.: the high word is
+    0), e.g. `lwz r11,0(r27); rotlwi. r11,r11,0; bge`. In 64-bit mode CR0 would never be LT there (blt never taken,
+    bge always, ble the same as beq); the compiler emitted them because CR0 follows the low word. Xenia (Canary, "Titles run in 32-bit mode", its UpdateCR truncates
+    to 32 bits, CA and OV from the low words; its MSR "dumped from a real 360" is 0x9030, SF clear) agrees.
 """
 from fractions import Fraction
 import struct
@@ -425,3 +434,21 @@ def add_carry(a, b, cin):
 
 def add_ov(a, b, r):
     return ((a ^ r) & (b ^ r)) >> 63 & 1
+
+
+# 32-bit mode (the titles' mode, see the header): status from the low words.
+def add_carry32(a, b, cin):
+    """CA in 32-bit mode: the carry out of bit 32 of a + b + cin."""
+    return ((a & M32) + (b & M32) + cin) >> 32
+
+
+def add_ov32(a, b, cin):
+    """OV in 32-bit mode: a + b + cin overflows as a signed 32-bit sum."""
+    v = s32(a) + s32(b) + cin
+    return 0 if -(1 << 31) <= v < (1 << 31) else 1
+
+
+def cr0_32(r, so):
+    """CR0 after a record form in 32-bit mode: the low 32 bits of the result compared with 0, then SO."""
+    v = s32(r)
+    return ((8 if v < 0 else 4 if v > 0 else 2) | so) << 28

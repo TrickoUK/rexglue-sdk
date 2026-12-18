@@ -68,8 +68,15 @@ class Model(unittest.TestCase):
         self.assertEqual(m.add_ov((1 << 63) - 1, 1, ((1 << 63) - 1 + 1) & m.M64), 1)
         self.assertEqual(m.add_ov(1, 2, 3), 0)
 
-    def test_64_bit_carry_not_32_bit(self):  # the rule the recompiler differs on (known_gaps.txt)
-        self.assertEqual(m.add_carry(0xF1, 0xFFFFFFFF, 0), (0x1000000F0, 0))
+    def test_32_bit_mode_status(self):  # titles run with MSR[SF] = 0 (ppc_model.py header)
+        self.assertEqual(m.add_carry32(0xF1, 0xFFFFFFFF, 0), 1)  # carry out of bit 32, not of bit 0
+        self.assertEqual(m.add_carry32(m.M64, 1, 0), 1)
+        self.assertEqual(m.add_carry32(0xFFFFFFFF00000000, 0xFFFFFFFF00000000, 0), 0)  # high words ignored
+        self.assertEqual(m.add_ov32(0x7FFFFFFF, 1, 0), 1)
+        self.assertEqual(m.add_ov32((1 << 63) - 1, 1, 0), 0)  # low words -1 + 1: no 32-bit overflow
+        self.assertEqual(m.add_ov32(0, 0x7FFFFFFF, 1), 1)
+        self.assertEqual(m.cr0_32(0x80000000, 0), 8 << 28)  # 64-bit positive, low word negative: LT
+        self.assertEqual(m.cr0_32(0xFFFFFFFF00000000, 1), 3 << 28)  # low word zero: EQ, plus SO
 
 
 if __name__ == "__main__":
