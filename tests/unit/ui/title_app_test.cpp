@@ -2302,3 +2302,19 @@ REX_TEST_CASE_METHOD(StepFixture, "save sets: an unreadable switch journal stops
   CHECK(std::filesystem::exists(user / "saves" / "switch.toml"));
   (void)app.Shutdown();
 }
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: a start refuses sets another game window holds",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  MakeTwoSets(user);
+  auto other_window = rex::saves::SaveSetStore::Open(user);  // another window, in its menu
+  REQUIRE(other_window);
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message.contains("in use by another game window"));
+  CHECK(std::ranges::find(g_steps, std::string("launch")) == g_steps.end());
+  CHECK(LiveMarker(user) == "main");
+  (void)app.Shutdown();
+}

@@ -221,8 +221,8 @@ class REX_APP_API TitleApp : public App {
    * whole run, so another game window cannot switch the saves under this one. A folder without
    * save sets is not read or written.
    *
-   * @return Why the launch must stop (a cut-off switch that cannot be finished), empty when it
-   *         may go on.
+   * @return Why the launch must stop (a cut-off switch that cannot be finished, or save sets that
+   *         cannot be held: another game window has them), empty when it may go on.
    */
   std::string HoldSaveSets();
   /**

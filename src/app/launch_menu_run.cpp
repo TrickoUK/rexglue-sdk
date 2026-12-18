@@ -1197,8 +1197,13 @@ std::string TitleApp::HoldSaveSets() {
           "saves are all kept in {}; the game does not start until this is solved.",
           opened.error().message, rex::string::PathToUTF8(root));
     }
-    REXLOG_WARN("save sets: not held for this run, {}", opened.error().message);
-    return {};
+    // Running unheld would let the other window switch sets under this one (its switch renames
+    // the folders this game has open), so the start stops instead.
+    REXLOG_ERROR("save sets: not held for this run, {}", opened.error().message);
+    return std::format(
+        "The save sets in {} cannot be used now ({}). If another game window is "
+        "open, close it and start again.",
+        rex::string::PathToUTF8(root), opened.error().message);
   }
   HeldSaveSets() = std::move(*opened);
   return {};

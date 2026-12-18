@@ -439,6 +439,8 @@ Result<void> RunJournal(const std::filesystem::path& root, Journal journal, bool
           MoveForSwitch(root, root / name, saves / journal.from / kDataDir / name, conflict_dir));
     }
     journal.unpark = true;
+    // The park moves are on disk before the journal says they are done.
+    FlushFolders({root, saves / journal.from / kDataDir});
     REX_TRY_VOID(step("the journal's second step"));
     REX_TRY_VOID(WriteText(journal_path, JournalText(journal)));
   }
@@ -1500,6 +1502,9 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   g_steps.store(0);
   REX_TRY_VOID(Step("the journal"));
   REX_TRY_VOID(WriteText(SavesDir() / kSwitchFile, JournalText(journal)));
+  // The journal is on disk before the first move: file systems that keep no order of metadata
+  // changes (exFAT, FAT) could otherwise keep a move and lose the journal that explains it.
+  FlushFolders({SavesDir()});
   if (auto ran = RunJournal(root_, journal, true); !ran) {
     REXSYS_WARN(
         "save sets: the switch from '{}' to '{}' stopped, {}; it is finished at the next "
