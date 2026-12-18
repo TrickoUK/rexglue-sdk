@@ -8,6 +8,7 @@ add_executable(
   unit_tests
   test_memory.cpp
   test_logger.cpp
+  tsan_suppressions.cpp
   benchmark_pool.cpp
   thread_wait_state.cpp
   crash_child_runner.cpp

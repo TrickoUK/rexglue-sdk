@@ -16,6 +16,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
+#include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
@@ -29,6 +30,24 @@ namespace {
 std::atomic<int> g_violations{0};
 void CountViolation(LockRank, LockRank) {
   ++g_violations;
+}
+
+/**
+ * Takes a lower rank and then a higher one, and then the two in the other order, and returns the
+ * violations counted after each. The inversion is the point, and ThreadSanitizer's deadlock
+ * detector reports it too: tests/unit/tsan_suppressions.cpp names this helper.
+ */
+[[gnu::noinline]] std::pair<int, int> LockInBothOrdersOnPurpose(LockRank lower, LockRank higher) {
+  RankedMutex low(lower);
+  RankedMutex high(higher);
+  {
+    std::lock_guard low_lock(low);
+    std::lock_guard high_lock(high);
+  }
+  const int ascending = g_violations;
+  std::lock_guard high_lock(high);
+  std::lock_guard low_lock(low);
+  return {ascending, g_violations};
 }
 }  // namespace
 
@@ -161,18 +180,9 @@ REX_TEST_CASE("lock order compares the numbers of ranks a module defines", "[ker
 #endif
   g_violations = 0;
   auto previous = rex::platform::SetLockOrderHandler(&CountViolation);
-  {
-    RankedMutex low(LockRank{10});
-    RankedMutex high(LockRank{20});
-    {
-      std::lock_guard low_lock(low);
-      std::lock_guard high_lock(high);
-    }
-    CHECK(g_violations == 0);
-    std::lock_guard high_lock(high);
-    std::lock_guard low_lock(low);
-    CHECK(g_violations == 1);
-  }
+  const auto [ascending, descending] = LockInBothOrdersOnPurpose(LockRank{10}, LockRank{20});
+  CHECK(ascending == 0);
+  CHECK(descending == 1);
   rex::platform::SetLockOrderHandler(previous);
 }
 
