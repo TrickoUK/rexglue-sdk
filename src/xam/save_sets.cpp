@@ -238,6 +238,35 @@ std::optional<toml::table> ReadToml(const std::filesystem::path& path, std::stri
   }
 }
 
+// Makes a tree durable before it is renamed into place: every file and folder, the folders last.
+void FlushTree(const std::filesystem::path& path) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> folders{path};
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(path, ec); !ec && it != end;
+       it.increment(ec)) {
+    std::error_code entry_ec;
+    if (it->is_directory(entry_ec)) {
+      folders.push_back(it->path());
+    } else if (it->is_regular_file(entry_ec) && !platform::detail::FlushHostEntry(it->path())) {
+      REXSYS_WARN("save sets: '{}' could not be flushed to disk",
+                  rex::string::PathToUTF8(it->path()));
+    }
+  }
+  for (const std::filesystem::path& folder : folders) {
+    (void)platform::detail::FlushHostEntry(folder);
+  }
+}
+
+// Makes renames in these folders durable (a missing folder is skipped).
+void FlushFolders(std::initializer_list<std::filesystem::path> folders) {
+  for (const std::filesystem::path& folder : folders) {
+    if (IsDirectory(folder)) {
+      (void)platform::detail::FlushHostEntry(folder);
+    }
+  }
+}
+
 std::string TomlText(const toml::table& table) {
   std::ostringstream text;
   text << table;
@@ -363,8 +392,11 @@ std::optional<Journal> ReadJournal(const std::filesystem::path& path, std::strin
   return journal;
 }
 
-// Moves one set path of a switch. A path already moved is skipped; one found at both ends is not
-// overwritten: the copy being moved goes to backups/switch-conflict/.
+// Moves one set path of a switch. A path already moved is skipped. One found at both ends is never
+// overwritten or dropped: the copy the journal moves is the one that belongs there (parking: the
+// live files; unparking: the set's own), so whatever is in its way goes to
+// backups/switch-conflict/ first. Switch refuses to start with such leftovers; this covers files
+// put there by hand while a switch was cut off.
 Result<void> MoveForSwitch(const std::filesystem::path& root, const std::filesystem::path& from,
                            const std::filesystem::path& to,
                            std::optional<std::filesystem::path>& conflict_dir) {
@@ -375,13 +407,13 @@ Result<void> MoveForSwitch(const std::filesystem::path& root, const std::filesys
     if (!conflict_dir) {
       conflict_dir = NewStampedPath(root / kBackupsDir / kConflictDir);
     }
-    const std::filesystem::path aside = *conflict_dir / from.filename();
+    const std::filesystem::path aside = *conflict_dir / to.filename();
     REXSYS_WARN(
-        "save sets: '{}' is at both ends of the switch; the copy being moved is kept in "
-        "'{}', '{}' is left as it is",
-        rex::string::PathToUTF8(from.filename()), rex::string::PathToUTF8(aside),
-        rex::string::PathToUTF8(to));
-    return MoveEntry(from, aside);
+        "save sets: '{}' is at both ends of the switch; '{}' is kept in '{}' and '{}' moves "
+        "in its place",
+        rex::string::PathToUTF8(to.filename()), rex::string::PathToUTF8(to),
+        rex::string::PathToUTF8(aside), rex::string::PathToUTF8(from));
+    REX_TRY_VOID(MoveEntry(to, aside));
   }
   return MoveEntry(from, to);
 }
@@ -415,8 +447,11 @@ Result<void> RunJournal(const std::filesystem::path& root, Journal journal, bool
     REX_TRY_VOID(
         MoveForSwitch(root, saves / journal.to / kDataDir / name, root / name, conflict_dir));
   }
+  // The moves are made durable before the store says they are done and the journal goes.
+  FlushFolders({root, saves / journal.from / kDataDir, saves / journal.to / kDataDir});
   REX_TRY_VOID(step("the store"));
   REX_TRY_VOID(WriteStoreFile(root, journal.to));
+  FlushFolders({saves});
   REX_TRY_VOID(step("the journal's removal"));
   std::error_code ec;
   std::filesystem::remove(journal_path, ec);
@@ -425,6 +460,7 @@ Result<void> RunJournal(const std::filesystem::path& root, Journal journal, bool
         ErrorCategory::kIO,
         std::format("cannot remove '{}', {}", rex::string::PathToUTF8(journal_path), ec.message()));
   }
+  FlushFolders({saves});
   // Left empty by the moves; a name that is no set path stays in it, and so does the folder.
   const std::filesystem::path to_data = saves / journal.to / kDataDir;
   if (IsEmptyDirectory(to_data)) {
@@ -441,14 +477,17 @@ Result<bool> FinishLocked(const std::filesystem::path& root) {
   std::string why;
   std::optional<Journal> journal = ReadJournal(journal_path, &why);
   if (!journal) {
-    // Nothing tells which moves are left: every file is still in one place or the other, so the
-    // journal is put aside and the store's repair decides which set is active.
-    const std::filesystem::path aside =
-        NewStampedPath(root / kBackupsDir / kConflictDir) / kSwitchFile;
-    REXSYS_WARN("save sets: the switch journal is not read ({}); it is kept in '{}'", why,
-                rex::string::PathToUTF8(aside));
-    REX_TRY_VOID(MoveEntry(journal_path, aside));
-    return false;
+    // Nothing tells which moves are left, and the user folder may hold half of each set: nothing
+    // is moved and nothing starts on it. Every file is still in one place or the other.
+    REXSYS_ERROR("save sets: the switch journal '{}' is not read ({}); nothing is moved",
+                 rex::string::PathToUTF8(journal_path), why);
+    return Err<bool>(
+        ErrorCategory::kFormat,
+        std::format("the save set switch journal '{}' cannot be read ({}). The saves are all "
+                    "kept, live in '{}' or parked in '{}'; put them back by hand and remove "
+                    "the journal",
+                    rex::string::PathToUTF8(journal_path), why, rex::string::PathToUTF8(root),
+                    rex::string::PathToUTF8(SavesDirOf(root))));
   }
   REX_TRY_VOID(RunJournal(root, *journal, false));
   REXSYS_INFO("save sets: finished the switch from '{}' to '{}' that was cut off", journal->from,
@@ -648,6 +687,7 @@ Result<void> ImportOnePackage(filesystem::IFileSystemFactory& files,
 namespace testing {
 void SetFaultAfterSteps(i32 steps) {
   g_fault.store(steps);
+  g_steps.store(0);
 }
 i32 GetStepsTaken() {
   return g_steps.load();
@@ -927,6 +967,47 @@ std::vector<xam::SaveImportEntry> ImportSavePackages(
     *changed_out = changed;
   }
   return result;
+}
+
+// Moves the packages a run imported out of the drop folder into done/, with this title's other
+// saves of the same name (left there they would be imported again, over the progress made since),
+// as ImportSavePackages does when it consumes. For an import whose saves land somewhere that must
+// be in place first (a new save set): called once they are.
+void ConsumeImported(const std::filesystem::path& source, u32 title_id,
+                     const std::vector<xam::SaveImportEntry>& entries) {
+  std::error_code ec;
+  const bool is_folder = std::filesystem::is_directory(source, ec);
+  const std::filesystem::path done_root =
+      (is_folder ? source : source.parent_path()) / kImportDoneDir;
+  std::vector<std::string> imported;
+  for (const xam::SaveImportEntry& entry : entries) {
+    if (entry.outcome == xam::SaveImportEntry::Outcome::kImported) {
+      imported.push_back(rex::string::PathToUTF8(entry.path.filename()));
+    }
+  }
+  std::optional<std::filesystem::path> done_dir;
+  for (const xam::SaveImportEntry& entry : entries) {
+    const std::string name = rex::string::PathToUTF8(entry.path.filename());
+    const bool this_title = entry.info.title_id == title_id &&
+                            entry.info.content_type == kernel::XContentType::kSavedGame;
+    if (!this_title || !Exists(entry.path) ||
+        !std::ranges::any_of(imported, [&](const std::string& taken) {
+          return rex::string::utf8_equal_case(taken, name);
+        })) {
+      continue;
+    }
+    if (!done_dir) {
+      done_dir = NewStampedPath(done_root);
+    }
+    const std::filesystem::path to =
+        *done_dir / (is_folder ? entry.path.lexically_relative(source) : entry.path.filename());
+    if (const std::error_code moved = RenameForImport(entry.path, to)) {
+      REXSYS_WARN(
+          "save import: '{}' cannot be moved out of the drop folder, {}; it is imported "
+          "again at the next import",
+          rex::string::PathToUTF8(entry.path), moved.message());
+    }
+  }
 }
 
 // ---- the store ----
@@ -1314,10 +1395,10 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
   const std::filesystem::path from = active ? root_ : SetDir(id) / kDataDir;
   const std::vector<std::string> names = active ? ListSetPaths(root_) : ListNames(from);
   for (const std::string& entry : names) {
-    std::filesystem::copy(
-        from / entry, tmp / kDataDir / entry,
-        std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks,
-        ec);
+    // Links are followed: a copy holds the files themselves, never a link back into the source
+    // set (a later write through it would change both). A link to nothing fails the copy.
+    std::filesystem::copy(from / entry, tmp / kDataDir / entry,
+                          std::filesystem::copy_options::recursive, ec);
     if (ec) {
       return Err<std::string>(ErrorCategory::kIO,
                               std::format("'{}' cannot be copied, {}", entry, ec.message()));
@@ -1327,7 +1408,9 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
       NewSetInfo(new_id, TrimName(name), "copy", std::format("copy of {}", source->name));
   const std::string extra = std::format("source_set = \"{}\"\n", source->id);
   REX_TRY_VOID(WriteSet(tmp, info, extra));
+  FlushTree(tmp);
   REX_TRY_VOID(MoveEntry(tmp, SetDir(new_id)));
+  FlushFolders({SavesDir()});
   REXSYS_INFO("save sets: copied '{}' ({}) to '{}' ({})", source->name, source->id, info.name,
               new_id);
   Reload();
@@ -1395,6 +1478,16 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   if (!target || target->id != id) {
     return Err(ErrorCategory::kConfig, std::format("there is no save set '{}'", id));
   }
+  // Parking must not meet older copies of the live files: which one is right is not known here.
+  if (const std::vector<std::string> left = ListSetPaths(SetDir(active_) / kDataDir);
+      !left.empty()) {
+    return Err(ErrorCategory::kConfig,
+               std::format("the active save set '{}' still has parked files in '{}' ({}). Move "
+                           "them out of that folder (keep the ones you want live in '{}'), then "
+                           "switch again",
+                           active_, rex::string::PathToUTF8(SetDir(active_) / kDataDir),
+                           left.front(), rex::string::PathToUTF8(root_)));
+  }
   Journal journal;
   journal.from = active_;
   journal.to = std::string(id);
@@ -1417,6 +1510,31 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   REXSYS_INFO("save sets: switched {} -> {} ('{}')", journal.from, journal.to, target->name);
   active_ = journal.to;
   Reload();
+  return Ok();
+}
+
+Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted) {
+  std::string id = store.GetActiveId();
+  if (!wanted.empty()) {
+    const SetInfo* set = store.Find(wanted);
+    if (!set) {
+      return Err(ErrorCategory::kConfig, std::format("there is no save set '{}'", wanted));
+    }
+    id = set->id;
+  }
+  if (id != store.GetActiveId()) {
+    if (auto switched = store.Switch(id); !switched) {
+      // A switch stopped part way is finished from its journal, as the next start would; one
+      // that stopped before its journal left everything where it was.
+      if (auto finished = store.FinishPending(); !finished) {
+        return Err(finished.error());
+      }
+      if (store.GetActiveId() != id) {
+        return Err(switched.error());
+      }
+    }
+  }
+  store.MarkPlayed(id);
   return Ok();
 }
 
@@ -1482,16 +1600,17 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
     const SaveTree tree{
         .root = tmp / kDataDir, .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
     bool changed = false;
-    std::string packages;
+    // The packages stay in the drop folder until the set is in place: a set that cannot be
+    // written, or a crash before it is, leaves them there to import again.
     const auto entries = ImportSavePackages(
-        files, folder, true, title_id, tree, {},
+        files, folder, false, title_id, tree, {},
         [profile](const xam::PackageInfo& info) { return info.profile_id == profile; }, &changed);
     size_t imported = 0;
+    toml::array packages;
     for (const xam::SaveImportEntry& entry : entries) {
       if (entry.outcome == xam::SaveImportEntry::Outcome::kImported) {
         ++imported;
-        packages += std::format("{}\"{}\"", packages.empty() ? "" : ", ",
-                                rex::string::PathToUTF8(entry.path.filename()));
+        packages.push_back(rex::string::PathToUTF8(entry.path.filename()));
       } else if (entry.outcome == xam::SaveImportEntry::Outcome::kFailed) {
         ++result.failed;
       }
@@ -1500,12 +1619,16 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
       continue;
     }
     SetInfo info = NewSetInfo(id, set_name, "console-import", "Xbox 360 import");
-    const std::string extra = std::format(
-        "packages = [{}]\nprofile_id = \"{:016X}\"\n"
-        "title_id = \"{:08X}\"\n",
-        packages, profile, title_id);
-    REX_TRY_VOID(WriteSet(tmp, info, extra));
+    toml::table extra;
+    extra.insert("packages", std::move(packages));
+    extra.insert("profile_id", std::format("{:016X}", profile));
+    extra.insert("title_id", std::format("{:08X}", title_id));
+    REX_TRY_VOID(Step("the imported set's details"));
+    REX_TRY_VOID(WriteSet(tmp, info, TomlText(extra)));
+    FlushTree(tmp);
     REX_TRY_VOID(MoveEntry(tmp, SetDir(id)));
+    FlushFolders({SavesDir()});
+    ConsumeImported(folder, title_id, entries);
     REXSYS_INFO("save sets: imported {} save(s) of profile {:016X} into '{}' ({})", imported,
                 profile, set_name, id);
     result.imported += imported;

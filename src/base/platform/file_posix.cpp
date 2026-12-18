@@ -163,6 +163,16 @@ u32 GetHostProcessId() {
   return static_cast<u32>(getpid());
 }
 
+bool FlushHostEntry(const std::filesystem::path& path) {
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  const bool flushed = ::fsync(fd) == 0;
+  ::close(fd);
+  return flushed;
+}
+
 }  // namespace detail
 
 }  // namespace rex::platform

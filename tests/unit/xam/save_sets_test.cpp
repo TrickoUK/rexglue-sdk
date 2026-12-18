@@ -352,7 +352,8 @@ REX_TEST_CASE("A switch cut off at any step is finished at the next start", "[xa
   }
 }
 
-REX_TEST_CASE("A switch never overwrites a path found at both ends", "[xam][savesets]") {
+REX_TEST_CASE("A switch never overwrites a path found at both ends; the journal's copy wins",
+              "[xam][savesets]") {
   rex::test::TempFolder user;
   MakeUserFolder(user.path, "a");
   std::string other;
@@ -363,16 +364,50 @@ REX_TEST_CASE("A switch never overwrites a path found at both ends", "[xam][save
     other = *made;
   }
   // A journal cut off in its second step, and the live folder already has the path being brought
-  // back (it should not happen).
+  // back (put there by hand): the set's own copy goes live, the one in its way is kept aside.
   Put(user.path / "saves" / other / "data" / kTid / "profile" / "x", "parked copy");
   Put(user.path / "saves" / "switch.toml",
       std::format("format = 1\nfrom = \"main\"\nto = \"{}\"\nstep = \"unpark\"\npark = []\n"
                   "unpark = [\"{}\"]\n",
                   other, kTid));
   REQUIRE(SaveSetStore::FinishPendingSwitch(user.path).value());
-  CHECK(Get(user.path / kTid / "profile" / "User" / "63E83FFF") == "settings a");
-  CHECK(HasFileWith(user.path / "backups" / "switch-conflict", "parked copy"));
+  CHECK(Get(user.path / kTid / "profile" / "x") == "parked copy");
+  CHECK(HasFileWith(user.path / "backups" / "switch-conflict", "settings a"));
   CHECK(OpenStore(user.path)->GetActiveId() == other);
+}
+
+REX_TEST_CASE("Parking keeps the live files, never an older parked copy", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "new");
+  std::string other;
+  {
+    auto store = OpenStore(user.path);
+    auto made = store->Create("Other");
+    REQUIRE(made);
+    other = *made;
+  }
+  // An old copy of the live profile left in the active set's parked folder.
+  Put(user.path / "saves" / "main" / "data" / kXuid / kTid / "00000001" / "SLOT1" / "data.bin",
+      "progress old");
+  {
+    auto store = OpenStore(user.path);
+    auto switched = store->Switch(other);
+    REQUIRE_FALSE(switched);
+    CHECK(switched.error().message.contains("still has parked files"));
+    CHECK(store->GetActiveId() == "main");
+    CHECK_FALSE(fs::exists(user.path / "saves" / "switch.toml"));
+  }
+  CHECK(Get(user.path / kXuid / kTid / "00000001" / "SLOT1" / "data.bin") == "progress new");
+  // A cut-off park that meets one (put there while it was cut off): the live copy is parked, the
+  // old one kept aside.
+  Put(user.path / "saves" / "switch.toml",
+      std::format("format = 1\nfrom = \"main\"\nto = \"{}\"\nstep = \"park\"\npark = [\"{}\"]\n"
+                  "unpark = []\n",
+                  other, kXuid));
+  REQUIRE(SaveSetStore::FinishPendingSwitch(user.path).value());
+  CHECK(Get(user.path / "saves" / "main" / "data" / kXuid / kTid / "00000001" / "SLOT1" /
+            "data.bin") == "progress new");
+  CHECK(HasFileWith(user.path / "backups" / "switch-conflict", "progress old"));
 }
 
 REX_TEST_CASE("Delete keeps the active and picked sets and moves others to the backups",
@@ -469,16 +504,56 @@ REX_TEST_CASE("A lost store makes the one unparked set active, or the live saves
   CHECK(Snapshot(user.path, {"saves"}) == live);
 }
 
-REX_TEST_CASE("A damaged switch journal is put aside, nothing moved", "[xam][savesets]") {
+REX_TEST_CASE("A damaged switch journal is refused and kept, nothing moved", "[xam][savesets]") {
   rex::test::TempFolder user;
   MakeUserFolder(user.path, "a");
   OpenStore(user.path).reset();
   const auto live = Snapshot(user.path, {"saves"});
   Put(user.path / "saves" / "switch.toml", "step = 3");
-  CHECK(SaveSetStore::FinishPendingSwitch(user.path).value() == false);
-  CHECK_FALSE(fs::exists(user.path / "saves" / "switch.toml"));
-  CHECK(fs::exists(user.path / "backups" / "switch-conflict"));
-  CHECK(Snapshot(user.path, {"saves", "backups"}) == live);
+  auto finished = SaveSetStore::FinishPendingSwitch(user.path);
+  REQUIRE_FALSE(finished);
+  CHECK(finished.error().message.contains("cannot be read"));
+  CHECK_FALSE(SaveSetStore::Open(user.path));
+  CHECK(Get(user.path / "saves" / "switch.toml") == "step = 3");
+  CHECK_FALSE(fs::exists(user.path / "backups"));
+  CHECK(Snapshot(user.path, {"saves"}) == live);
+}
+
+REX_TEST_CASE("The set for this start is made active, or the start is refused", "[xam][savesets]") {
+  FaultOff fault_off;
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "a");
+  std::string other;
+  {
+    auto store = OpenStore(user.path);
+    auto made = store->Create("Other");
+    REQUIRE(made);
+    other = *made;
+  }
+  const auto live = Snapshot(user.path, {"saves"});
+  auto store = OpenStore(user.path);
+  // No such set: refused, nothing moved.
+  auto missing = rex::saves::ApplyChoice(*store, "Nope");
+  REQUIRE_FALSE(missing);
+  CHECK(missing.error().message.contains("no save set 'Nope'"));
+  // A switch that stops before its journal: refused, the old set still live.
+  rex::saves::testing::SetFaultAfterSteps(0);
+  REQUIRE_FALSE(rex::saves::ApplyChoice(*store, "Other"));
+  rex::saves::testing::SetFaultAfterSteps(-1);
+  CHECK(store->GetActiveId() == "main");
+  CHECK(Snapshot(user.path, {"saves"}) == live);
+  // One that stops part way is finished from its journal and goes on.
+  rex::saves::testing::SetFaultAfterSteps(2);
+  REQUIRE(rex::saves::ApplyChoice(*store, "Other"));
+  rex::saves::testing::SetFaultAfterSteps(-1);
+  CHECK(store->GetActiveId() == other);
+  CHECK_FALSE(store->Find(other)->last_played.empty());
+  // By name or id; the active one (empty) is kept.
+  REQUIRE(rex::saves::ApplyChoice(*store, "main"));
+  CHECK(store->GetActiveId() == "main");
+  REQUIRE(rex::saves::ApplyChoice(*store, ""));
+  CHECK(store->GetActiveId() == "main");
+  CHECK(Snapshot(user.path, {"saves"}) == live);
 }
 
 REX_TEST_CASE("One process at a time changes the save sets", "[xam][savesets]") {
@@ -534,6 +609,49 @@ REX_TEST_CASE("An import makes one new set per console profile and consumes the 
   CHECK(fs::exists(drop / "addon" / "PACK"));
   CHECK(rex::saves::ListWaitingImports(*factory.files, drop, kTitle).packages.empty());
   CHECK_FALSE(store->ImportIntoNewSets(*factory.files, drop, kTitle, "Again"));
+}
+
+REX_TEST_CASE("An import into a new set that cannot be put in place leaves the packages",
+              "[xam][savesets]") {
+  FaultOff fault_off;
+  Factory factory;
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "a");
+  const fs::path drop = user.path / "import";
+  WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
+  auto store = OpenStore(user.path);
+  rex::saves::testing::SetFaultAfterSteps(0);  // stops before the set's details are written
+  REQUIRE_FALSE(store->ImportIntoNewSets(*factory.files, drop, kTitle, "Xbox save"));
+  rex::saves::testing::SetFaultAfterSteps(-1);
+  CHECK(fs::exists(drop / "SLOT1"));
+  CHECK_FALSE(fs::exists(drop / "done"));
+  CHECK(store->GetSets().size() == 1);
+  for (const auto& entry : fs::directory_iterator(user.path / "saves")) {
+    CHECK_FALSE(entry.path().filename().string().starts_with(".tmp-"));
+  }
+  // The next try imports it.
+  auto again = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Xbox save");
+  REQUIRE(again);
+  CHECK(again->imported == 1);
+  CHECK_FALSE(fs::exists(drop / "SLOT1"));
+  const std::string details = Get(user.path / "saves" / again->set_ids[0] / "set.toml");
+  CHECK(
+      (details.contains("packages = [ 'SLOT1' ]") || details.contains("packages = [ \"SLOT1\" ]")));
+}
+
+REX_TEST_CASE("Duplicate copies the files a link points at, never the link", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "a");
+  Put(user.path / "elsewhere" / "save.bin", "outside");
+  fs::create_symlink(user.path / "elsewhere" / "save.bin", user.path / kXuid / "linked.bin");
+  auto store = OpenStore(user.path);
+  auto copy = store->Duplicate("main", "Copy");
+  REQUIRE(copy);
+  const fs::path copied = user.path / "saves" / *copy / "data" / kXuid / "linked.bin";
+  CHECK_FALSE(fs::is_symlink(copied));
+  CHECK(Get(copied) == "outside");
+  Put(copied, "changed in the copy");
+  CHECK(Get(user.path / "elsewhere" / "save.bin") == "outside");
 }
 
 REX_TEST_CASE("An import into the active set backs up the save it replaces", "[xam][savesets]") {

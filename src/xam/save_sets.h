@@ -235,4 +235,12 @@ class SaveSetStore : NonCopyable {
   std::string active_;
 };
 
+/**
+ * Makes the set `wanted` names (its id or its name; empty: the active one) active for this start
+ * and marks it played. An error when that set is not active afterwards (no such set, a switch
+ * that could not be made or finished): the game must not start on other saves than the ones
+ * asked for.
+ */
+Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted);
+
 }  // namespace rex::saves

@@ -66,11 +66,22 @@ using ui::MenuNow;
 constexpr std::string_view kSaveSetRow = "save_set";
 constexpr std::string_view kGameManagementPage = "game_management";
 
-// The store the launch menu opened: its lock is held for the rest of the process, so another game
-// window cannot switch the saves of a title that is running.
+// The save sets of this run. The store, once opened (at the start when the user folder has save
+// sets, else by the menu), keeps its lock for the rest of the process, so another game window
+// cannot switch the saves of a title that is running.
+struct SaveSetsRun {
+  std::unique_ptr<saves::SaveSetStore> store;
+  std::string stop;   // why the start must not go on, once known
+  bool menu = false;  // the launch menu showed the Save set row
+};
+
+SaveSetsRun& SaveSetsState() {
+  static SaveSetsRun run;
+  return run;
+}
+
 std::unique_ptr<saves::SaveSetStore>& HeldSaveSets() {
-  static std::unique_ptr<saves::SaveSetStore> store;
-  return store;
+  return SaveSetsState().store;
 }
 
 std::string SizeText(u64 bytes) {
@@ -263,26 +274,6 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
   return row;
 }
 
-// The arguments of a restart without saves.active: the switch is done, and the new process must
-// not switch again.
-std::vector<std::string> WithoutSaveSetArguments(const std::vector<std::string>& original) {
-  std::vector<std::string> args;
-  for (size_t i = 0; i < original.size(); ++i) {
-    const std::string& arg = original[i];
-    if (arg.starts_with("--saves.active=")) {
-      continue;
-    }
-    if (arg == "--saves.active") {
-      if (i + 1 < original.size() && !original[i + 1].starts_with("--")) {
-        ++i;
-      }
-      continue;
-    }
-    args.push_back(arg);
-  }
-  return args;
-}
-
 /** Draws the menu state; keyboard keys read here go to the state too (both on the UI thread). */
 class LaunchMenuDialog final : public ui::DialogBase {
  public:
@@ -299,22 +290,24 @@ class LaunchMenuDialog final : public ui::DialogBase {
     if (!state_.IsOpen()) {
       return false;
     }
+    // The keyboard is read once a frame, by the page while it is open, else by the main menu: an
+    // Esc or Enter that closes the page is not seen by the main menu too.
+    const bool on_page = page_ && page_->IsOpen();
+    const std::vector<launch::MenuKey> keys =
+        on_page ? ReadPageKeyboard(io) : ui::ReadMenuKeyboard();
+    RouteMenuKeys(on_page ? page_.get() : nullptr, state_, keys, MenuNow());
     if (page_ && page_->IsOpen()) {
-      ReadPageKeyboard(io);
-      if (page_->IsOpen()) {
-        DrawPage(io);
-        return true;
-      }
+      DrawPage(io);
+    } else {
+      DrawMenu(io);
     }
-    ReadKeyboard();
-    DrawMenu(io);
     return true;
   }
 
  private:
   // The page's keys from a keyboard. On the on-screen keyboard typed text goes in directly,
   // Backspace erases, the arrows move the cursor, Enter is Done and Esc cancels.
-  void ReadPageKeyboard(ImGuiIO& io) {
+  std::vector<launch::MenuKey> ReadPageKeyboard(ImGuiIO& io) {
     using launch::MenuKey;
     const f64 now = MenuNow();
     std::vector<MenuKey> keys;
@@ -352,10 +345,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
     } else {
       keys = ui::ReadMenuKeyboard();
     }
-    for (const MenuKey key : keys) {
-      page_->Press(key);
-      state_.Touch(now);
-    }
+    return keys;
   }
 
   void DrawPage(ImGuiIO& io) {
@@ -614,13 +604,6 @@ class LaunchMenuDialog final : public ui::DialogBase {
       y += key_h;
     }
     ImGui::SetCursorScreenPos(ImVec2(left, y + 8.0f * unit));
-  }
-
-  void ReadKeyboard() {
-    const f64 now = MenuNow();
-    for (const launch::MenuKey key : ui::ReadMenuKeyboard()) {
-      state_.Press(key, now);
-    }
   }
 
   void DrawMenu(ImGuiIO& io) {
@@ -986,14 +969,16 @@ bool TitleApp::RunLaunchMenu() {
   // kept while the game runs.
   menu.RemoveOption("import_saves");
   menu.RemoveOption(kSaveSetRow);
-  HeldSaveSets().reset();
   std::string store_error;
-  if (auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 2.0)) {
-    HeldSaveSets() = std::move(*opened);
-  } else {
-    store_error = opened.error().message;
-    REXLOG_WARN("save sets: not available, {}", store_error);
+  if (!HeldSaveSets()) {
+    if (auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 2.0)) {
+      HeldSaveSets() = std::move(*opened);
+    } else {
+      store_error = opened.error().message;
+      REXLOG_WARN("save sets: not available, {}", store_error);
+    }
   }
+  SaveSetsState().menu = HeldSaveSets() != nullptr;
   saves::SaveSetStore* store = HeldSaveSets().get();
   std::optional<StoreModel> model;
   if (store) {
@@ -1172,9 +1157,11 @@ bool TitleApp::RunLaunchMenu() {
     std::vector<std::string> args(GetCommandLine().GetAll().begin(),
                                   GetCommandLine().GetAll().end());
     REXLOG_INFO("launch menu: a changed setting applies on the next start, restarting");
-    // The set for this start is made active first, so the new process finds it on disk.
-    if (!ApplySaveSetChoice()) {
-      return false;
+    // The set for this start is made active first, so the new process finds it on disk. If it
+    // cannot be, there is no restart: the launch stops with the reason (LaunchTitle).
+    if (std::string stop = ApplySaveSetChoice(); !stop.empty()) {
+      REXLOG_ERROR("launch menu: not restarting, {}", stop);
+      return true;
     }
     args = WithoutSaveSetArguments(args);
     // Not saved to the player's file, so the next process is told on its command line.
@@ -1187,64 +1174,69 @@ bool TitleApp::RunLaunchMenu() {
   return true;
 }
 
-std::string TitleApp::FinishSaveSetSwitch() {
+std::string TitleApp::HoldSaveSets() {
+  SaveSetsState() = {};
   const std::filesystem::path root = REX_PATHS().user_root.Get();
-  if (!saves::SaveSetStore::HasPendingSwitch(root)) {
+  const bool pending = saves::SaveSetStore::HasPendingSwitch(root);
+  std::error_code ec;
+  if (!pending && !std::filesystem::is_directory(root / saves::kSavesDirName, ec)) {
+    return {};  // No save sets yet: nothing is read, written or held.
+  }
+  if (pending) {
+    REXLOG_INFO("save sets: a switch was cut off at the last start; finishing it");
+  }
+  // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
+  const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
+  auto opened = saves::SaveSetStore::Open(root, pending || restarted ? 10.0 : 2.0);
+  if (!opened) {
+    if (pending) {
+      REXLOG_ERROR("save sets: the switch cut off at the last start cannot be finished, {}",
+                   opened.error().message);
+      return std::format(
+          "A change of save set was cut off and cannot be finished ({}). The "
+          "saves are all kept in {}; the game does not start until this is solved.",
+          opened.error().message, rex::string::PathToUTF8(root));
+    }
+    REXLOG_WARN("save sets: not held for this run, {}", opened.error().message);
     return {};
   }
-  REXLOG_INFO("save sets: a switch was cut off at the last start; finishing it");
-  // A process this one replaced (a restart) may still hold the lock for a moment.
-  if (auto finished = saves::SaveSetStore::FinishPendingSwitch(root, 10.0); !finished) {
-    REXLOG_ERROR("save sets: the switch cut off at the last start cannot be finished, {}",
-                 finished.error().message);
-    return std::format(
-        "A change of save set was cut off and cannot be finished ({}). The saves "
-        "are all kept in {}; the game does not start until this is solved.",
-        finished.error().message, rex::string::PathToUTF8(root));
-  }
+  HeldSaveSets() = std::move(*opened);
   return {};
 }
 
-bool TitleApp::ApplySaveSetChoice() {
-  const std::string wanted = launch::GetSaveSettings().active.Get();
-  std::unique_ptr<saves::SaveSetStore>& held = HeldSaveSets();
-  if (wanted.empty() && !held) {
-    return true;  // Not asked for, and no menu: the saves are not touched.
+std::string TitleApp::ApplySaveSetChoice() {
+  SaveSetsRun& run = SaveSetsState();
+  if (!run.stop.empty()) {
+    return run.stop;
   }
-  if (!held) {
+  const std::string wanted = launch::GetSaveSettings().active.Get();
+  if (wanted.empty() && !run.menu) {
+    return {};  // Not asked for, and no menu: the saves are not touched.
+  }
+  const auto stop = [&run, &wanted](const std::string& why) {
+    REXLOG_ERROR("save sets: the set for this start ('{}') is not active, {}",
+                 wanted.empty() ? std::string("the active one") : wanted, why);
+    run.stop = std::format(
+        "The save set for this start could not be made active ({}). Nothing was started, so "
+        "no other saves are played or changed; see the log.",
+        why);
+    return run.stop;
+  };
+  if (!run.store) {
     auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 5.0);
     if (!opened) {
-      REXLOG_WARN("save sets: saves.active '{}' not applied, {}; playing the active set", wanted,
-                  opened.error().message);
-      return true;
+      return stop(opened.error().message);
     }
-    held = std::move(*opened);
+    run.store = std::move(*opened);
   }
-  saves::SaveSetStore& store = *held;
-  std::string id = store.GetActiveId();
-  if (!wanted.empty()) {
-    if (const saves::SetInfo* set = store.Find(wanted)) {
-      id = set->id;
-    } else {
-      REXLOG_WARN("save sets: there is no save set '{}'; playing the active set", wanted);
-    }
+  saves::SaveSetStore& store = *run.store;
+  if (auto applied = saves::ApplyChoice(store, wanted); !applied) {
+    return stop(applied.error().message);
   }
-  if (id != store.GetActiveId()) {
-    if (auto switched = store.Switch(id); !switched) {
-      // Finished from its journal, as the next start would; if that fails too the game must not
-      // start on a half switched folder.
-      if (auto finished = store.FinishPending(); !finished) {
-        REXLOG_ERROR("save sets: the switch to '{}' cannot be finished, {}", id,
-                     finished.error().message);
-        return false;
-      }
-    }
-  }
-  store.MarkPlayed(store.GetActiveId());
   const saves::SetInfo* playing = store.Find(store.GetActiveId());
   REXLOG_INFO("save sets: playing '{}' ({})", playing ? playing->name : std::string("?"),
               store.GetActiveId());
-  return true;
+  return {};
 }
 
 }  // namespace rex::app

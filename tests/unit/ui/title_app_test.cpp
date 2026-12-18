@@ -58,6 +58,7 @@
 #include <rex/string/path.h>
 
 #include "app/game_files_check.h"
+#include "xam/save_sets.h"
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
@@ -2165,4 +2166,139 @@ REX_TEST_CASE_METHOD(StepFixture,
   CHECK_FALSE(AnyLine(lines, "game files check:"));
   CHECK(rex::app::GameFilesScreenSamples() == frames);
   CHECK(app.Shutdown() != static_cast<int>(rex::ExitCode::kGameFilesMismatch));
+}
+
+namespace {
+
+// A user folder with save sets: "Main save" live (its marker says "main") and "Other" parked
+// (its marker says "other"). The store is closed again.
+std::string MakeTwoSets(const std::filesystem::path& user) {
+  const std::filesystem::path marker = std::filesystem::path("B13EBABEBABEBABE") / "marker.txt";
+  std::filesystem::create_directories((user / marker).parent_path());
+  std::ofstream(user / marker) << "main";
+  auto store = rex::saves::SaveSetStore::Open(user);
+  REQUIRE(store);
+  auto other = (*store)->Create("Other");
+  REQUIRE(other);
+  const std::filesystem::path parked = user / "saves" / *other / "data" / marker;
+  std::filesystem::create_directories(parked.parent_path());
+  std::ofstream(parked) << "other";
+  return *other;
+}
+
+std::string LiveMarker(const std::filesystem::path& user) {
+  std::ifstream file(user / "B13EBABEBABEBABE" / "marker.txt");
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+// Every entry under a folder with its contents.
+std::map<std::string, std::string> Tree(const std::filesystem::path& root) {
+  std::map<std::string, std::string> tree;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+    std::string text;
+    if (entry.is_regular_file()) {
+      std::ifstream file(entry.path(), std::ios::binary);
+      text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    tree[entry.path().lexically_relative(root).generic_string()] = text;
+  }
+  return tree;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "save sets: a start without the menu leaves a folder without sets as it is",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  std::filesystem::create_directories(user / "B13EBABEBABEBABE");
+  std::ofstream(user / "B13EBABEBABEBABE" / "marker.txt") << "main";
+  const auto before = Tree(user);
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK_FALSE(AnyLine(lines, "save sets:"));
+  CHECK_FALSE(std::filesystem::exists(user / "saves"));
+  CHECK(Tree(user) == before);
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: saves.active switches before the title loads",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--saves.active=Other"}));
+  const std::filesystem::path user = app.Folder() / "user";
+  const std::string other = MakeTwoSets(user);
+  std::string seen;
+  app.on_launch_settings = [&] { seen = LiveMarker(user); };
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(seen == "other");  // live before OnLaunchSettings, so before the title loads
+  CHECK(AnyLine(lines, std::format("save sets: switched main -> {}", other)));
+  CHECK(AnyLine(lines, std::format("save sets: playing 'Other' ({})", other)));
+  // The store stays locked while the title runs.
+  CHECK_FALSE(rex::saves::SaveSetStore::Open(user));
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: a set that cannot be made active stops the start",
+                     "[ui][title_app][savesets]") {
+  for (const bool fault : {false, true}) {
+    g_steps.clear();
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    REQUIRE(app.Start({fault ? "--saves.active=Other" : "--saves.active=Nope"}));
+    const std::filesystem::path user = app.Folder() / "user";
+    MakeTwoSets(user);
+    // A switch that stops before its journal leaves the old set live.
+    rex::saves::testing::SetFaultAfterSteps(fault ? 0 : -1);
+    const auto launched = app.LaunchTitle();
+    rex::saves::testing::SetFaultAfterSteps(-1);
+    REQUIRE_FALSE(launched);
+    CHECK(launched.error().message.contains("could not be made active"));
+    if (!fault) {
+      CHECK(launched.error().message.contains("no save set 'Nope'"));
+    }
+    CHECK(std::ranges::find(g_steps, std::string("launch")) == g_steps.end());
+    CHECK(LiveMarker(user) == "main");
+    (void)app.Shutdown();
+  }
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "save sets: a cut-off switch is finished at a start without the menu",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  const std::string other = MakeTwoSets(user);
+  {
+    auto store = rex::saves::SaveSetStore::Open(user);
+    REQUIRE(store);
+    rex::saves::testing::SetFaultAfterSteps(2);  // the journal and the first park move
+    CHECK_FALSE((*store)->Switch(other));
+    rex::saves::testing::SetFaultAfterSteps(-1);
+  }
+  REQUIRE(std::filesystem::exists(user / "saves" / "switch.toml"));
+  std::string seen;
+  app.on_launch_settings = [&] { seen = LiveMarker(user); };
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(AnyLine(lines, "finished the switch from 'main'"));
+  CHECK(seen == "other");
+  CHECK_FALSE(std::filesystem::exists(user / "saves" / "switch.toml"));
+  CHECK_FALSE(rex::saves::SaveSetStore::Open(user));  // held for the run, menu or not
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: an unreadable switch journal stops the start",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  MakeTwoSets(user);
+  std::ofstream(user / "saves" / "switch.toml") << "step = 3";
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message.contains("cannot be finished"));
+  CHECK(std::ranges::find(g_steps, std::string("launch")) == g_steps.end());
+  CHECK(std::filesystem::exists(user / "saves" / "switch.toml"));
+  (void)app.Shutdown();
 }

@@ -237,15 +237,15 @@ Result<void> TitleApp::LaunchTitle() {
   if (!state_->menu_done) {
     state_->menu_done = true;
     // A save set switch cut off at the last start is finished before anything reads the saves.
-    if (std::string stop = FinishSaveSetSwitch(); !stop.empty()) {
+    if (std::string stop = HoldSaveSets(); !stop.empty()) {
       return failure(stop);
     }
     // Install first: the menu shows what is installed.
     if (!RunInstall() || !RunLaunchMenu() || IsShutdownRequested()) {
       return Ok();
     }
-    if (!ApplySaveSetChoice()) {
-      return failure("the save set for this start could not be made active; see the log");
+    if (std::string stop = ApplySaveSetChoice(); !stop.empty()) {
+      return failure(stop);
     }
   }
   OnLaunchSettings();

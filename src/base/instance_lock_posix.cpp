@@ -9,6 +9,7 @@
  */
 
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 
 #include <cerrno>
 #include <format>
@@ -52,13 +53,14 @@ Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
 Result<InstanceLock> InstanceLock::AcquireFile(const std::filesystem::path& path) {
   const i32 fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) {
-    return Err<InstanceLock>(ErrorCategory::kPlatform, std::format("cannot open {}", path.string()),
-                             errno);
+    return Err<InstanceLock>(ErrorCategory::kPlatform,
+                             std::format("cannot open {}", rex::string::PathToUTF8(path)), errno);
   }
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
     close(fd);
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another holder has '{}'", path.string()), EWOULDBLOCK);
+                             std::format("another holder has '{}'", rex::string::PathToUTF8(path)),
+                             EWOULDBLOCK);
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->fd = fd;

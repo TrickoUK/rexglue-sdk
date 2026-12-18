@@ -135,6 +135,14 @@ u32 GetHostProcessId() {
   return GetCurrentProcessId();
 }
 
+bool FlushHostEntry(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec)) {
+    return true;  // NTFS logs the changes of a directory itself.
+  }
+  return FlushHostFile(path);
+}
+
 }  // namespace detail
 
 }  // namespace rex::platform

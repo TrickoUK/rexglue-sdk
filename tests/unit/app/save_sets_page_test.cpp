@@ -40,6 +40,8 @@ class FakeModel final : public rex::app::ISaveSetsModel {
     Add("b", "Test level save", false);
   }
 
+  int details_asked = 0;
+
   void Add(std::string id, std::string name, bool active) {
     rex::saves::SetInfo set;
     set.id = std::move(id);
@@ -69,7 +71,10 @@ class FakeModel final : public rex::app::ISaveSetsModel {
     return name;
   }
   std::string CheckCanAdd() override { return sets.size() >= limit ? "limit" : ""; }
-  std::string Details(std::string_view id) override { return std::format("details {}", id); }
+  std::string Details(std::string_view id) override {
+    ++details_asked;
+    return std::format("details {}", id);
+  }
   rex::Result<std::string> Create(std::string_view name) override {
     calls.push_back(std::format("create {}", name));
     Add(std::format("n{}", sets.size()), std::string(name), false);
@@ -466,4 +471,55 @@ REX_TEST_CASE("save sets row: the keyboard's pad keys and the trigger edges", "[
   CHECK(reader.Sample(0, 0, 0, 0.0, &other).empty());
   CHECK(reader.Sample(kPadX, 0, 0, 0.1, &other).empty());
   CHECK(other);
+}
+
+REX_TEST_CASE("save sets page: a set's details are worked out once per focus", "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  CHECK(page.GetDetails() == "details main");
+  CHECK(page.GetDetails() == "details main");  // every frame asks
+  CHECK(model.details_asked == 1);
+  page.Press(MenuKey::kDown);
+  CHECK(page.GetDetails() == "details b");
+  CHECK(model.details_asked == 2);
+  page.Press(MenuKey::kUp);
+  CHECK(page.GetDetails() == "details main");
+  CHECK(model.details_asked == 3);
+  // A change of the list (a rename here) works them out again.
+  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kAccept, MenuKey::kDefaults,
+                  MenuKey::kStart});
+  REQUIRE(page.GetView() == View::kList);
+  (void)page.GetDetails();
+  CHECK(model.details_asked == 4);
+}
+
+REX_TEST_CASE("save sets row: a key that closes the page is not the main menu's too",
+              "[app][savesets]") {
+  rex::launch::LaunchRow row;
+  row.id = "frame_rate";
+  row.label = "Frame rate";
+  row.labels = {"30 fps", "60 fps"};
+  row.current = 0;
+  row.base = 0;
+  rex::launch::LaunchMenuState state({row}, 10, 0.0);
+  state.Press(MenuKey::kUp, 0.1);
+  state.Press(MenuKey::kRight, 0.2);
+  REQUIRE(state.IsChanged(0));
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  const std::vector<MenuKey> esc{MenuKey::kBack};
+  rex::app::RouteMenuKeys(&page, state, esc, 1.0);  // Esc on the page's list closes it
+  CHECK_FALSE(page.IsOpen());
+  CHECK(state.IsChanged(0));  // the main menu did not take it as "undo"
+  CHECK(state.IsOpen());
+  CHECK_FALSE(state.GetSecondsLeft(2.0));             // keys on the page stop the countdown
+  rex::app::RouteMenuKeys(nullptr, state, esc, 3.0);  // the next Esc is the main menu's
+  CHECK_FALSE(state.IsChanged(0));
+}
+
+REX_TEST_CASE("save sets row: a restart does not switch again", "[app][savesets]") {
+  const std::vector<std::string> args{"game",       "--saves.active=b", "--x=1", "--saves.active",
+                                      "Test level", "--saves.active",   "--y"};
+  CHECK(rex::app::WithoutSaveSetArguments(args) ==
+        std::vector<std::string>{"game", "--x=1", "--y"});
 }

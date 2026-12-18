@@ -66,7 +66,7 @@ Result<InstanceLock> InstanceLock::AcquireFile(const std::filesystem::path& path
                   &overlapped)) {
     CloseHandle(file);
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another holder has '{}'", path.string()),
+                             std::format("another holder has '{}'", rex::string::PathToUTF8(path)),
                              ERROR_ALREADY_EXISTS);
   }
   auto handle = std::make_unique<detail::LockHandle>();

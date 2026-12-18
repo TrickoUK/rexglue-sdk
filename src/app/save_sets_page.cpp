@@ -244,6 +244,7 @@ SaveSetsPage::SaveSetsPage(ISaveSetsModel& model, std::string picked)
 
 void SaveSetsPage::Refresh(std::string_view focus_id) {
   sets_ = model_.List();
+  details_.reset();
   if (!focus_id.empty()) {
     for (size_t i = 0; i < sets_.size(); ++i) {
       if (sets_[i].id == focus_id) {
@@ -273,7 +274,13 @@ std::string SaveSetsPage::GetDetails() {
   if (focus_ < 0 || focus_ >= static_cast<i32>(sets_.size())) {
     return {};
   }
-  return model_.Details(sets_[static_cast<size_t>(focus_)].id);
+  // Asked every frame; the size behind it walks the set's files, so it is worked out once per
+  // focused set until the list changes.
+  const std::string& id = sets_[static_cast<size_t>(focus_)].id;
+  if (!details_ || details_->first != id) {
+    details_.emplace(id, model_.Details(id));
+  }
+  return details_->second;
 }
 
 void SaveSetsPage::OpenChoices(View view, std::string prompt, std::vector<std::string> choices,
@@ -536,6 +543,36 @@ void SaveSetsPage::FinishKeyboard() {
     case Pending::kNone:
       break;
   }
+}
+
+void RouteMenuKeys(SaveSetsPage* page, launch::LaunchMenuState& state,
+                   std::span<const MenuKey> keys, f64 now) {
+  for (const MenuKey key : keys) {
+    if (page) {
+      page->Press(key);
+      state.Touch(now);
+    } else {
+      state.Press(key, now);
+    }
+  }
+}
+
+std::vector<std::string> WithoutSaveSetArguments(const std::vector<std::string>& original) {
+  std::vector<std::string> args;
+  for (size_t i = 0; i < original.size(); ++i) {
+    const std::string& arg = original[i];
+    if (arg.starts_with("--saves.active=")) {
+      continue;
+    }
+    if (arg == "--saves.active") {
+      if (i + 1 < original.size() && !original[i + 1].starts_with("--")) {
+        ++i;
+      }
+      continue;
+    }
+    args.push_back(arg);
+  }
+  return args;
 }
 
 }  // namespace rex::app

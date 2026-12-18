@@ -13,8 +13,10 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/launch_menu.h>
@@ -201,6 +203,20 @@ class SaveSetsPage {
   std::optional<NameKeyboard> keyboard_;
   SaveSetsImport import_;
   std::string imported_; /**< The first set the last import made. */
+  /** The focused set's details (id, text), until the list changes. */
+  std::optional<std::pair<std::string, std::string>> details_;
 };
+
+/**
+ * Sends one frame's menu keys to the page when it is open (each one also stops the main menu's
+ * countdown), else to the main menu. One reading of the keys goes to one of them only: a key that
+ * closes the page is not handled by the main menu as well.
+ */
+void RouteMenuKeys(SaveSetsPage* page, launch::LaunchMenuState& state,
+                   std::span<const launch::MenuKey> keys, f64 now);
+
+/** A restart's arguments without saves.active: the switch is done, the new process must not
+ * switch again (both spellings, "--saves.active=x" and "--saves.active x"). */
+std::vector<std::string> WithoutSaveSetArguments(const std::vector<std::string>& original);
 
 }  // namespace rex::app

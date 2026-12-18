@@ -61,4 +61,11 @@ namespace rex::platform::detail {
  */
 [[nodiscard]] u32 GetHostProcessId();
 
+/**
+ * Makes a file's data, or a directory's entries (files renamed, made or removed in it), durable.
+ * POSIX: fsync through a read-only descriptor. Windows: a file is flushed; a directory needs
+ * nothing (NTFS logs its changes), so true.
+ */
+[[nodiscard]] REX_API bool FlushHostEntry(const std::filesystem::path& path);
+
 }  // namespace rex::platform::detail
