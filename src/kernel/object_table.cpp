@@ -62,10 +62,11 @@ std::unique_ptr<KernelObject> MakeGuestObject(u32 address, i32 as_type, X_DISPAT
       return MakeObject<EventObject>(*header);
     case kDispatcherMutant: {
       const auto* mutant = reinterpret_cast<const X_KMUTANT*>(native_ptr);
-      const bool owned_here = static_cast<i32>(static_cast<u32>(header->signal_state)) <= 0 &&
-                              KernelThread::IsInThread() &&
-                              KernelThread::GetCallingThread()->GetGuestObject() ==
-                                  static_cast<u32>(mutant->owner_thread);
+      const bool owned_here =
+          static_cast<i32>(header->signal_state.Load(std::memory_order_relaxed)) <= 0 &&
+          KernelThread::IsInThread() &&
+          KernelThread::GetCallingThread()->GetGuestObject() ==
+              mutant->owner_thread.Load(std::memory_order_relaxed);
       return MakeObject<MutantObject>(owned_here, address);
     }
     case 5: {
@@ -102,7 +103,7 @@ void PublishHostState(ObjectData& live, ObjectData& fresh) {
 
 void RebuildHostState(KernelObject& object, u32 address, i32 as_type, X_DISPATCH_HEADER* header,
                       void* native_ptr) {
-  if (!TypeMatchesHeader(object.GetType(), header->type)) {
+  if (!TypeMatchesHeader(object.GetType(), header->LoadType())) {
     return;
   }
   std::unique_ptr<KernelObject> fresh = MakeGuestObject(address, as_type, header, native_ptr);
@@ -481,7 +482,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
       const bool current = object->owns_guest_block
                                ? object->reinit_requests.load(std::memory_order_acquire) ==
                                      object->reinit_done.load(std::memory_order_acquire)
-                               : TypeMatchesHeader(object->GetType(), header->type);
+                               : TypeMatchesHeader(object->GetType(), header->LoadType());
       if (current) {
         object->pins.Pin();
         return ObjectPin(object, 0);
@@ -490,7 +491,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
   }
   std::lock_guard lock(identity_mutex_);
   if (as_type == -1) {
-    as_type = header->type;
+    as_type = header->LoadType();
   }
   bool stale = false;
   KernelObject* hit = nullptr;
@@ -498,7 +499,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     std::shared_lock table_lock(mutex_);
     if (auto block = block_objects_.find(address); block != block_objects_.end()) {
       if (block->second->owns_guest_block ||
-          TypeMatchesHeader(block->second->GetType(), header->type)) {
+          TypeMatchesHeader(block->second->GetType(), header->LoadType())) {
         block->second->pins.Pin();
         hit = block->second;
       } else {
