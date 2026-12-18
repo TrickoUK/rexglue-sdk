@@ -302,7 +302,15 @@ add_subdirectory(thirdparty)
 # ThreadSanitizer covers SDK targets only, vendored shared libraries do not link its runtime
 if (REXGLUE_ENABLE_TSAN)
   add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
-  add_link_options(-fsanitize=thread)
+  # -shared-libsan: the shared SDK libraries link with -Wl,--no-undefined, and clang puts the static runtime
+  # into executables only, so without this their __tsan_* symbols are undefined at link time.
+  # The runtime's folder goes into the rpath, as clang does not add it for the shared runtime.
+  execute_process(
+    COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libclang_rt.tsan-${CMAKE_SYSTEM_PROCESSOR}.so
+    OUTPUT_VARIABLE _rex_tsan_runtime OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+  get_filename_component(_rex_tsan_runtime_dir "${_rex_tsan_runtime}" DIRECTORY)
+  add_link_options(-fsanitize=thread -shared-libsan "-Wl,-rpath,${_rex_tsan_runtime_dir}")
 endif ()
 
 # Enable warnings after thirdparty

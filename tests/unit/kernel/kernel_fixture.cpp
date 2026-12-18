@@ -225,7 +225,9 @@ u32 Caller::Alloc(u32 size) {
 }
 
 u32 Caller::Load32(u32 address) const {
-  return *kernel::GetAddressSpace(runtime_).TranslateVirtual<const be_u32*>(address);
+  // Atomic (relaxed): tests poll words that guest threads are changing; a plain load is a data race (TSan).
+  return kernel::GetAddressSpace(runtime_).TranslateVirtual<const be_u32*>(address)->Load(
+    std::memory_order_relaxed);
 }
 
 u32 Caller::LoadAcquire32(u32 address) const {
@@ -234,7 +236,9 @@ u32 Caller::LoadAcquire32(u32 address) const {
 }
 
 u8 Caller::Load8(u32 address) const {
-  return *kernel::GetAddressSpace(runtime_).TranslateVirtual<u8*>(address);
+  // Atomic (relaxed), as Load32: guest threads may be changing the byte.
+  return std::atomic_ref<u8>(*kernel::GetAddressSpace(runtime_).TranslateVirtual<u8*>(address))
+    .load(std::memory_order_relaxed);
 }
 
 void Caller::Store32(u32 address, u32 value) {

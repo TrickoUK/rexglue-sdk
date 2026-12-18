@@ -50,7 +50,8 @@ struct Fixture {
 constexpr rex::u32 kWritePointerRegister = 0x01C5;
 
 void Put(rex::kernel::GuestAddressSpace& memory, rex::u32 physical, rex::u32 value) {
-  *memory.TranslatePhysical<be_u32*>(physical) = value;
+  // Atomic: the command processor thread polls these words with LoadAcquire32 while a test writes them.
+  memory.TranslatePhysical<be_u32*>(physical)->Store(value, std::memory_order_release);
 }
 
 rex::u32 Get(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
