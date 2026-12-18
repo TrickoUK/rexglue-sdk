@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -95,6 +96,18 @@ struct X_DISPATCH_HEADER {
   be_u32 signal_state; /**< Signal count of the object. */
   be_u32 wait_list_flink;
   be_u32 wait_list_blink;
+
+  /**
+   * Reads the type byte. Every lookup of a guest object by address reads it, while another thread
+   * may be initializing the object again: on the console a plain lbz that is single-copy atomic,
+   * so relaxed here.
+   */
+  u8 LoadType() const {
+    return std::atomic_ref<u8>(const_cast<u8&>(type)).load(std::memory_order_relaxed);
+  }
+
+  /** Stores the type byte, which lookups on other threads read (LoadType). */
+  void StoreType(u8 value) { std::atomic_ref<u8>(type).store(value, std::memory_order_relaxed); }
 };
 REX_STATIC_ASSERT_SIZE(X_DISPATCH_HEADER, 0x10);
 

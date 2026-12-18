@@ -25,8 +25,8 @@ SemaphoreObject::SemaphoreObject(i32 initial_count, i32 maximum_count_in)
 
 SemaphoreObject::SemaphoreObject(const X_KSEMAPHORE& header) {
   constexpr u32 kMaxCount = static_cast<u32>(std::numeric_limits<i32>::max());
-  const u32 limit = std::clamp(u32{header.limit}, 1u, kMaxCount);
-  const u32 count = std::min(u32{header.header.signal_state}, limit);
+  const u32 limit = std::clamp(header.limit.Load(std::memory_order_relaxed), 1u, kMaxCount);
+  const u32 count = std::min(header.header.signal_state.Load(std::memory_order_relaxed), limit);
   maximum_count = limit;
   semaphore = rex::platform::Semaphore::Create(static_cast<i32>(count), static_cast<i32>(limit));
 }

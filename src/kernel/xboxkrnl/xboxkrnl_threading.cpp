@@ -68,9 +68,28 @@ void DrainDPCsBelowDispatch(TitleRuntime& runtime) {
   }
 }
 
+// The Ke*Initialize* functions below write a dispatcher header that lookups of the object on other
+// threads read (X_DISPATCH_HEADER::LoadType), so they store its words atomically, as the console's
+// plain stores are single-copy atomic.
+
 void InitializeWaitList(X_DISPATCH_HEADER& header, u32 address) {
-  header.wait_list_flink = address + offsetof(X_DISPATCH_HEADER, wait_list_flink);
-  header.wait_list_blink = header.wait_list_flink;
+  const u32 head = address + offsetof(X_DISPATCH_HEADER, wait_list_flink);
+  header.wait_list_flink.Store(head, std::memory_order_relaxed);
+  header.wait_list_blink.Store(head, std::memory_order_relaxed);
+}
+
+void StoreHeaderByte(u8& byte, u8 value) {
+  std::atomic_ref<u8>(byte).store(value, std::memory_order_relaxed);
+}
+
+/** Writes the 16 bytes of an event, its dispatcher header, as a zero fill and the given fields. */
+void InitializeEventHeader(X_DISPATCH_HEADER& header, u8 type, u32 signal_state, u32 address) {
+  header.StoreType(type);
+  StoreHeaderByte(header.absolute, 0);
+  StoreHeaderByte(header.size, 0);
+  StoreHeaderByte(header.inserted, 0);
+  header.signal_state.Store(signal_state, std::memory_order_relaxed);
+  InitializeWaitList(header, address);
 }
 
 }  // namespace
@@ -450,16 +469,15 @@ void KeInitializeEvent_entry(GuestPtrT<X_KEVENT> event_ptr, u32 event_type, u32 
   auto& table = kernel::GetCurrent().GetObjectTable();
   if (Pinned<EventObject> existing(table.GetByAddress(event_ptr.GetGuestAddress()));
       existing && existing->manual_reset == (event_type == 0)) {
-    event_ptr->header.type = static_cast<u8>(event_type);
-    event_ptr->header.signal_state = initial_state;
+    event_ptr->header.StoreType(static_cast<u8>(event_type));
+    event_ptr->header.signal_state.Store(initial_state, std::memory_order_relaxed);
     initial_state ? existing->Set() : existing->Reset();
     return;
   }
   kernel::GetCurrent().GetObjectTable().ForgetAddress(event_ptr.GetGuestAddress());
-  event_ptr.Zero();
-  event_ptr->header.type = static_cast<u8>(event_type);
-  event_ptr->header.signal_state = initial_state;
-  InitializeWaitList(event_ptr->header, event_ptr.GetGuestAddress());
+  static_assert(sizeof(X_KEVENT) == sizeof(X_DISPATCH_HEADER));
+  InitializeEventHeader(event_ptr->header, static_cast<u8>(event_type), initial_state,
+                        event_ptr.GetGuestAddress());
   if (!table.Resolve<EventObject>(event_ptr.GetGuestAddress(), static_cast<i32>(event_type))) {
     REXKRNL_WARN("KeInitializeEvent({:08X}) could not create the event",
                  event_ptr.GetGuestAddress());
@@ -584,10 +602,10 @@ u32 NtClearEvent_entry(u32 handle) {
 void KeInitializeSemaphore_entry(GuestPtrT<X_KSEMAPHORE> semaphore_ptr, u32 count, u32 limit) {
   kernel::GetCurrent().GetObjectTable().ForgetAddress(semaphore_ptr.GetGuestAddress());
   // The header type 5 marks a semaphore.
-  semaphore_ptr->header.type = 5;
+  semaphore_ptr->header.StoreType(5);
   InitializeWaitList(semaphore_ptr->header, semaphore_ptr.GetGuestAddress());
-  semaphore_ptr->header.signal_state = count;
-  semaphore_ptr->limit = limit;
+  semaphore_ptr->header.signal_state.Store(count, std::memory_order_relaxed);
+  semaphore_ptr->limit.Store(limit, std::memory_order_relaxed);
 
   auto sem = kernel::GetCurrent().GetObjectTable().Resolve<SemaphoreObject>(
       semaphore_ptr.GetGuestAddress(), 5);
@@ -726,14 +744,14 @@ u32 NtReleaseMutant_entry(u32 mutant_handle, MappedU32 previous_count_ptr) {
 void KeInitializeMutant_entry(GuestPtrT<X_KMUTANT> mutant, u32 initial_owner) {
   kernel::GetCurrent().GetObjectTable().ForgetAddress(mutant.GetGuestAddress());
   KernelThread* thread = KernelThread::GetCallingThread();
-  mutant->header.type = kDispatcherMutant;
+  mutant->header.StoreType(kDispatcherMutant);
   InitializeWaitList(mutant->header, mutant.GetGuestAddress());
   const bool owned = initial_owner && thread;
   if (initial_owner && !thread) {
     REXKRNL_WARN("KeInitializeMutant with an initial owner and no thread");
   }
-  mutant->header.signal_state = owned ? 0 : 1;
-  mutant->owner_thread = owned ? thread->GetGuestObject() : 0;
+  mutant->header.signal_state.Store(owned ? 0 : 1, std::memory_order_relaxed);
+  mutant->owner_thread.Store(owned ? thread->GetGuestObject() : 0, std::memory_order_relaxed);
   mutant->abandoned = 0;
   (void)kernel::GetCurrent().GetObjectTable().Resolve<MutantObject>(mutant.GetGuestAddress(),
                                                                     kDispatcherMutant);
@@ -807,10 +825,10 @@ u32 NtCreateTimer_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr, u32
 void KeInitializeTimerEx_entry(GuestPtrT<X_KTIMER> timer_ptr, u32 timer_type, u32 proc_type) {
   kernel::GetCurrent().GetObjectTable().ForgetAddress(timer_ptr.GetGuestAddress());
   InitializeWaitList(timer_ptr->header, timer_ptr.GetGuestAddress());
-  timer_ptr->header.type = static_cast<u8>(timer_type + kDispatcherManualResetTimer);
-  timer_ptr->header.process_type = static_cast<u8>(proc_type);
-  timer_ptr->header.inserted = 0;
-  timer_ptr->header.signal_state = 0;
+  timer_ptr->header.StoreType(static_cast<u8>(timer_type + kDispatcherManualResetTimer));
+  StoreHeaderByte(timer_ptr->header.process_type, static_cast<u8>(proc_type));
+  StoreHeaderByte(timer_ptr->header.inserted, 0);
+  timer_ptr->header.signal_state.Store(0, std::memory_order_relaxed);
   timer_ptr->due_time = 0;
   timer_ptr->period = 0;
   timer_ptr->table_bucket_entry.flink_ptr = 0;
@@ -1391,11 +1409,45 @@ struct X_ERWLOCK {
 };
 REX_STATIC_ASSERT_SIZE(X_ERWLOCK, 0x38);
 
+namespace {
+
+// The counts of a read/write lock change under its spin lock, as on the console, but titles may
+// read them without it, where an aligned word is single-copy atomic. So they are loaded and stored
+// atomically (relaxed); the spin lock still orders the changes.
+
+template <typename T>
+T LoadCount(const BE<T>& word) {
+  return word.Load(std::memory_order_relaxed);
+}
+
+template <typename T>
+void StoreCount(BE<T>& word, T value) {
+  word.Store(value, std::memory_order_relaxed);
+}
+
+/** Adds to a count held under the spin lock, and returns the new value. */
+template <typename T>
+T AddCount(BE<T>& word, T delta) {
+  const T value = static_cast<T>(LoadCount(word) + delta);
+  StoreCount(word, value);
+  return value;
+}
+
+/** Subtracts from a count held under the spin lock, and returns the new value. */
+template <typename T>
+T SubCount(BE<T>& word, T delta) {
+  const T value = static_cast<T>(LoadCount(word) - delta);
+  StoreCount(word, value);
+  return value;
+}
+
+}  // namespace
+
 void ExInitializeReadWriteLock_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
-  lock_ptr->lock_count = -1;
-  lock_ptr->writers_waiting_count = 0;
-  lock_ptr->readers_waiting_count = 0;
-  lock_ptr->readers_entry_count = 0;
+  StoreCount(lock_ptr->lock_count, -1);
+  StoreCount(lock_ptr->writers_waiting_count, 0u);
+  StoreCount(lock_ptr->readers_waiting_count, 0u);
+  StoreCount(lock_ptr->readers_entry_count, 0u);
   GuestPtrT<X_KEVENT> event_ptr(&lock_ptr->writer_event,
                                 lock_ptr.GetGuestAddress() + offsetof(X_ERWLOCK, writer_event));
   GuestPtrT<X_KSEMAPHORE> sem_ptr(
@@ -1411,14 +1463,14 @@ void ExAcquireReadWriteLockExclusive_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
   auto old_irql =
       KeKfAcquireSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock);
 
-  i32 lock_count = ++lock_ptr->lock_count;
+  i32 lock_count = AddCount(lock_ptr->lock_count, 1);
   if (!lock_count) {
     KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                         old_irql);
     return;
   }
 
-  lock_ptr->writers_waiting_count++;
+  AddCount(lock_ptr->writers_waiting_count, 1u);
 
   KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                       old_irql);
@@ -1432,8 +1484,8 @@ u32 ExTryToAcquireReadWriteLockExclusive_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
       KeKfAcquireSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock);
 
   u32 result;
-  if (lock_ptr->lock_count < 0) {
-    lock_ptr->lock_count = 0;
+  if (LoadCount(lock_ptr->lock_count) < 0) {
+    StoreCount(lock_ptr->lock_count, 0);
     result = 1;
   } else {
     result = 0;
@@ -1449,15 +1501,16 @@ void ExAcquireReadWriteLockShared_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
   auto old_irql =
       KeKfAcquireSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock);
 
-  i32 lock_count = ++lock_ptr->lock_count;
-  if (!lock_count || (lock_ptr->readers_entry_count && !lock_ptr->writers_waiting_count)) {
-    lock_ptr->readers_entry_count++;
+  i32 lock_count = AddCount(lock_ptr->lock_count, 1);
+  if (!lock_count ||
+      (LoadCount(lock_ptr->readers_entry_count) && !LoadCount(lock_ptr->writers_waiting_count))) {
+    AddCount(lock_ptr->readers_entry_count, 1u);
     KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                         old_irql);
     return;
   }
 
-  lock_ptr->readers_waiting_count++;
+  AddCount(lock_ptr->readers_waiting_count, 1u);
 
   KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                       old_irql);
@@ -1471,10 +1524,10 @@ u32 ExTryToAcquireReadWriteLockShared_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
       KeKfAcquireSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock);
 
   u32 result;
-  if (lock_ptr->lock_count < 0 ||
-      (lock_ptr->readers_entry_count && !lock_ptr->writers_waiting_count)) {
-    lock_ptr->lock_count++;
-    lock_ptr->readers_entry_count++;
+  if (LoadCount(lock_ptr->lock_count) < 0 ||
+      (LoadCount(lock_ptr->readers_entry_count) && !LoadCount(lock_ptr->writers_waiting_count))) {
+    AddCount(lock_ptr->lock_count, 1);
+    AddCount(lock_ptr->readers_entry_count, 1u);
     result = 1;
   } else {
     result = 0;
@@ -1490,36 +1543,36 @@ void ExReleaseReadWriteLock_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
   auto old_irql =
       KeKfAcquireSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock);
 
-  i32 lock_count = --lock_ptr->lock_count;
+  i32 lock_count = SubCount(lock_ptr->lock_count, 1);
 
   if (lock_count < 0) {
-    lock_ptr->readers_entry_count = 0;
+    StoreCount(lock_ptr->readers_entry_count, 0u);
     KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                         old_irql);
     return;
   }
 
-  if (!lock_ptr->readers_entry_count) {
+  if (!LoadCount(lock_ptr->readers_entry_count)) {
     // The exclusive owner is releasing, so the lock goes to the waiting readers, or else to a
     // waiting writer.
-    auto readers_waiting_count = lock_ptr->readers_waiting_count;
+    const u32 readers_waiting_count = LoadCount(lock_ptr->readers_waiting_count);
     if (readers_waiting_count) {
-      lock_ptr->readers_waiting_count = 0;
-      lock_ptr->readers_entry_count = readers_waiting_count;
+      StoreCount(lock_ptr->readers_waiting_count, 0u);
+      StoreCount(lock_ptr->readers_entry_count, readers_waiting_count);
       KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                           old_irql);
       KeReleaseSemaphore(lock_ptr.GetGuestAddress() + offsetof(X_ERWLOCK, reader_semaphore), 1,
                          readers_waiting_count, 0);
       return;
     }
-  } else if (--lock_ptr->readers_entry_count) {
+  } else if (SubCount(lock_ptr->readers_entry_count, 1u)) {
     // Other readers still hold the lock.
     KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                         old_irql);
     return;
   }
 
-  lock_ptr->writers_waiting_count--;
+  SubCount(lock_ptr->writers_waiting_count, 1u);
   KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                       old_irql);
   KeSetEvent(lock_ptr.GetGuestAddress() + offsetof(X_ERWLOCK, writer_event), 1, 0);

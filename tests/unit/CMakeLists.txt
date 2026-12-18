@@ -8,6 +8,7 @@ add_executable(
   unit_tests
   test_memory.cpp
   test_logger.cpp
+  tsan_suppressions.cpp
   benchmark_pool.cpp
   thread_wait_state.cpp
   crash_child_runner.cpp
@@ -95,6 +96,7 @@ add_executable(
   kernel/lock_order_test.cpp
   kernel/pinned_wait_test.cpp
   kernel/sync_test.cpp
+  kernel/guest_word_race_test.cpp
   kernel/event_benchmark_test.cpp
   kernel/enumerate_test.cpp
   kernel/handles_test.cpp

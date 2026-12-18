@@ -391,8 +391,25 @@ REX_STATIC_ASSERT_SIZE(X_RTL_CRITICAL_SECTION, 28);
 static_assert(offsetof(X_RTL_CRITICAL_SECTION, lock_count) %
                   std::atomic_ref<i32>::required_alignment ==
               0);
+static_assert(offsetof(X_RTL_CRITICAL_SECTION, owning_thread) %
+                  std::atomic_ref<u32>::required_alignment ==
+              0);
 
 namespace {
+
+/**
+ * Reads owning_thread. A thread that does not own the section compares it with itself before it
+ * enters, while the owner stores and clears it: on the console a plain lwz that is single-copy
+ * atomic, so relaxed here. A thread reads its own id there only after storing it itself.
+ */
+u32 LoadOwner(const X_RTL_CRITICAL_SECTION& cs) {
+  return cs.owning_thread.Load(std::memory_order_relaxed);
+}
+
+/** Stores owning_thread, which threads that do not own the section read (LoadOwner). */
+void StoreOwner(X_RTL_CRITICAL_SECTION& cs, u32 thread) {
+  cs.owning_thread.Store(thread, std::memory_order_relaxed);
+}
 
 bool TryAcquireLockCount(X_RTL_CRITICAL_SECTION& cs) {
   i32 expected = -1;
@@ -486,12 +503,12 @@ void ResetHostEvent(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
 }  // namespace
 
 void RtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs) {
-  cs->header.type = 1;
+  cs->header.StoreType(1);
   cs->header.absolute = 0;
-  cs->header.signal_state = 0;
+  cs->header.signal_state.Store(0, std::memory_order_relaxed);
   cs->lock_count = -1;
   cs->recursion_count = 0;
-  cs->owning_thread = 0;
+  StoreOwner(*cs, 0);
 }
 
 void RtlInitializeCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
@@ -509,12 +526,12 @@ X_STATUS RtlInitializeCriticalSectionAndSpinCount(X_RTL_CRITICAL_SECTION* cs, u3
     spin_count_div_256 = 255;
   }
 
-  cs->header.type = 1;
+  cs->header.StoreType(1);
   cs->header.absolute = spin_count_div_256;
-  cs->header.signal_state = 0;
+  cs->header.signal_state.Store(0, std::memory_order_relaxed);
   cs->lock_count = -1;
   cs->recursion_count = 0;
-  cs->owning_thread = 0;
+  StoreOwner(*cs, 0);
 
   return X_STATUS_SUCCESS;
 }
@@ -530,7 +547,7 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   u32 cur_thread = KernelThread::GetCallingThread()->GetGuestObject();
   u32 spin_count = cs->header.absolute * 256;
 
-  if (cs->owning_thread == cur_thread) {
+  if (LoadOwner(*cs) == cur_thread) {
     AddLockCount(*cs, 1);
     cs->recursion_count++;
     return;
@@ -541,7 +558,7 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   bool spinning = spin_count != 0;
   while (spinning) {
     if (TryAcquireLockCount(*cs)) {
-      cs->owning_thread = cur_thread;
+      StoreOwner(*cs, cur_thread);
       cs->recursion_count = 1;
       return;
     }
@@ -562,8 +579,8 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
     AcquireContended(cs);
   }
 
-  REX_ASSERT(cs->owning_thread == 0);
-  cs->owning_thread = cur_thread;
+  REX_ASSERT(LoadOwner(*cs) == 0);
+  StoreOwner(*cs, cur_thread);
   cs->recursion_count = 1;
 }
 
@@ -571,10 +588,10 @@ u32 RtlTryEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   u32 thread = KernelThread::GetCallingThread()->GetGuestObject();
 
   if (TryAcquireLockCount(*cs)) {
-    cs->owning_thread = thread;
+    StoreOwner(*cs, thread);
     cs->recursion_count = 1;
     return 1;
-  } else if (cs->owning_thread == thread) {
+  } else if (LoadOwner(*cs) == thread) {
     AddLockCount(*cs, 1);
     ++cs->recursion_count;
     return 1;
@@ -584,7 +601,7 @@ u32 RtlTryEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
 }
 
 void RtlLeaveCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
-  REX_ASSERT(cs->owning_thread == KernelThread::GetCallingThread()->GetGuestObject());
+  REX_ASSERT(LoadOwner(*cs) == KernelThread::GetCallingThread()->GetGuestObject());
 
   REX_ASSERT(cs->recursion_count > 0);
   if (--cs->recursion_count != 0) {
@@ -594,7 +611,7 @@ void RtlLeaveCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
     return;
   }
 
-  cs->owning_thread = 0;
+  StoreOwner(*cs, 0);
   if (AddLockCount(*cs, -1) != -1) {
     auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
     if (event && HasSleeper(*event)) {

@@ -54,6 +54,8 @@ The command fails when a map file has no symbols or a label that starts with `te
 
 `REXGLUE_ENABLE_SANITIZERS` builds with UndefinedBehaviorSanitizer (AddressSanitizer is off: it conflicts with the guest memory mapping at 0x100000000). For data races, configure with the `linux-amd64-tsan` preset (`REXGLUE_ENABLE_TSAN`, Debug only, SDK targets only), then run the unit tests with `ctest -R "^unit\." -j<n>`. See [CMake reference](reference/cmake.md).
 
+A race TSan finds in SDK code is fixed, not suppressed. Kernel code that reads or writes a guest word another thread may change at the same time (a lock's owner or counts, a dispatcher header) uses atomic loads and stores (`EndianValue::Load`/`Store`, relaxed where the console uses a plain load or store, as its aligned loads and stores are single-copy atomic). `tests/unit/tsan_suppressions.cpp` holds the only suppressions, each for a test helper that does on purpose what TSan reports, with its reason.
+
 ## Code Style
 
 The code follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html), with the formatting in `.clang-format` and the naming checks in `.clang-tidy`. Format with clang-format before you commit.

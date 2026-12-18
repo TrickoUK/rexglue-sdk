@@ -70,6 +70,14 @@ void CountingHandler() {
   ++g_handler_calls;
 }
 
+/**
+ * Frees a block that is already free. The allocator reads the block's header to find that, which
+ * ThreadSanitizer reports as a use after free: tests/unit/tsan_suppressions.cpp names this helper.
+ */
+[[gnu::noinline]] void FreeTwiceOnPurpose(void* block) {
+  HostFree(block);
+}
+
 }  // namespace
 
 REX_TEST_CASE("A block allocated before main is usable and freed normally", "[base][memory]") {
@@ -285,7 +293,7 @@ REX_TEST_CASE("A block freed twice is reported", "[base][memory]") {
   void* block = HostAlloc(64);
   REQUIRE(block != nullptr);
   HostFree(block);
-  HostFree(block);
+  FreeTwiceOnPurpose(block);
   CHECK(g_error_count == 1);
   CHECK(g_last_error == rex::memory::detail::BlockError::kForeignPointer);
   CHECK(g_last_error_ptr == block);

@@ -24,7 +24,7 @@ EventObject::EventObject(bool manual_reset_in, bool initial_state) : manual_rese
 }
 
 EventObject::EventObject(const X_DISPATCH_HEADER& header) {
-  switch (header.type) {
+  switch (header.LoadType()) {
     case 0x00:
       manual_reset = true;
       break;
@@ -35,7 +35,7 @@ EventObject::EventObject(const X_DISPATCH_HEADER& header) {
       REX_ASSERT_ALWAYS();
       return;
   }
-  const bool initial_state = header.signal_state ? true : false;
+  const bool initial_state = header.signal_state.Load(std::memory_order_relaxed) != 0;
   event = manual_reset ? rex::platform::Event::CreateManualResetEvent(initial_state)
                        : rex::platform::Event::CreateAutoResetEvent(initial_state);
   REX_ASSERT(event != nullptr);
