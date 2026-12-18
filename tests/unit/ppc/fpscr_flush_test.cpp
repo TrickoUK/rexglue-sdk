@@ -149,6 +149,39 @@ REX_TEST_CASE("RestoreGuestBits brings back the RN of a word saved in VMX roundi
   CHECK(HostRound() == rex::ppc::kRoundUp);
 }
 
+REX_TEST_CASE("the flush mode calls of opted-out code leave VMX rounding for the guest RN",
+              "[ppc][fpscr]") {
+  // vmx_round_nearest is per module: code of a module on the default leaves the host in VMX
+  // rounding, then code of a module with vmx_round_nearest = false runs with the flush mode calls
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  fpscr.StoreToHost(rex::ppc::kRoundUp);
+  fpscr.EnterVmxMode(true);
+  REQUIRE(HostRound() == rex::ppc::kRoundNearest);
+  fpscr.DisableFlushMode();  // its first FPU instruction
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  CHECK((fpscr.csr & FPSCR::kVmxRoundingBit) == 0);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == 0);
+
+  fpscr.EnterVmxMode(true);
+  fpscr.SetFlushMode(true);  // its first VMX instruction: VMX rounds by RN in the opt-out
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  CHECK((fpscr.csr & FPSCR::kVmxRoundingBit) == 0);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == FPSCR::kFlushMask);
+
+  fpscr.EnterVmxMode(false);
+  fpscr.DisableFlushModeUnconditional();
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  CHECK((fpscr.csr & FPSCR::kVmxRoundingBit) == 0);
+
+  fpscr.EnterVmxMode(false);
+  fpscr.EnableFlushModeUnconditional();
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  CHECK((fpscr.csr & FPSCR::kVmxRoundingBit) == 0);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == FPSCR::kFlushMask);
+}
+
 REX_TEST_CASE("HostWord drops the VMX rounding bit and rounds to nearest only with it",
               "[ppc][fpscr]") {
   const u32 up = static_cast<u32>(FPSCR::Platform::kGuestToHost[rex::ppc::kRoundUp]);

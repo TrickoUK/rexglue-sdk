@@ -372,30 +372,50 @@ struct FPSCRRegister {
     SetCSR(csr);
   }
 
-  /** Turns on flush to zero mode and writes csr to the host without checking its current state. */
+  // The flush mode calls below are what code recompiled with vmx_round_nearest = false emits. Such
+  // code may run after VMX code of a module on the default (EnterVmxMode, host rounding to
+  // nearest): the key is per module. So each also leaves VMX rounding, and the host gets the guest
+  // RN back, as the opt-out expects; code that only ever uses them never sets kVmxRoundingBit.
+
+  /** The flush mode and VMX rounding bits of csr. */
+  static constexpr u32 kFlushStateMask = static_cast<u32>(kFlushMask) | kVmxRoundingBit;
+
+  /**
+   * Turns on flush to zero mode, leaves VMX rounding and writes csr to the host without checking
+   * its current state.
+   */
   void EnableFlushModeUnconditional() noexcept {
-    csr |= kFlushMask;
+    csr = (csr & ~kVmxRoundingBit) | kFlushMask;
     SetCSR(csr);
   }
 
-  /** Turns off flush to zero mode and writes csr to the host without checking its current state. */
+  /**
+   * Turns off flush to zero mode, leaves VMX rounding and writes csr to the host without checking
+   * its current state.
+   */
   void DisableFlushModeUnconditional() noexcept {
-    csr &= ~kFlushMask;
+    csr &= ~kFlushStateMask;
     SetCSR(csr);
   }
 
-  /** Turns on flush to zero mode, writing csr to the host only when the mode was off. */
+  /**
+   * Turns on flush to zero mode and leaves VMX rounding, writing csr to the host only when either
+   * changes.
+   */
   void EnableFlushMode() noexcept {
-    if ((csr & kFlushMask) != kFlushMask) [[unlikely]] {
-      csr |= kFlushMask;
+    if ((csr & kFlushStateMask) != kFlushMask) [[unlikely]] {
+      csr = (csr & ~kVmxRoundingBit) | kFlushMask;
       SetCSR(csr);
     }
   }
 
-  /** Turns off flush to zero mode, writing csr to the host only when the mode was on. */
+  /**
+   * Turns off flush to zero mode and leaves VMX rounding, writing csr to the host only when either
+   * was on.
+   */
   void DisableFlushMode() noexcept {
-    if ((csr & kFlushMask) != 0) [[unlikely]] {
-      csr &= ~kFlushMask;
+    if ((csr & kFlushStateMask) != 0) [[unlikely]] {
+      csr &= ~kFlushStateMask;
       SetCSR(csr);
     }
   }
