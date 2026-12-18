@@ -53,18 +53,32 @@ Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
 Result<InstanceLock> InstanceLock::AcquireFile(const std::filesystem::path& path) {
   const i32 fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) {
+    const int error = errno;
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("cannot open {}", rex::string::PathToUTF8(path)), errno);
+                             std::format("cannot open {}, {}", rex::string::PathToUTF8(path),
+                                         std::generic_category().message(error)),
+                             error == EWOULDBLOCK ? EIO : error);
   }
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    const int error = errno;
     close(fd);
+    if (error == EWOULDBLOCK) {
+      return Err<InstanceLock>(
+          ErrorCategory::kPlatform,
+          std::format("another holder has '{}'", rex::string::PathToUTF8(path)), EWOULDBLOCK);
+    }
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another holder has '{}'", rex::string::PathToUTF8(path)),
-                             EWOULDBLOCK);
+                             std::format("cannot lock '{}', {}", rex::string::PathToUTF8(path),
+                                         std::generic_category().message(error)),
+                             error);
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->fd = fd;
   return InstanceLock(std::move(handle));
+}
+
+bool InstanceLock::IsHeldElsewhere(const Error& error) {
+  return error.category == ErrorCategory::kPlatform && error.code == EWOULDBLOCK;
 }
 
 InstanceLock::InstanceLock(std::unique_ptr<detail::LockHandle> handle)

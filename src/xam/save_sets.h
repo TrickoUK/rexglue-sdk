@@ -243,4 +243,8 @@ class SaveSetStore : NonCopyable {
  */
 Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted);
 
+/** Reports whether an Open error means another process holds the save sets' lock, rather than a
+ * folder or lock file that cannot be used at all (no permission, a read-only disk). */
+bool IsInUse(const Error& error);
+
 }  // namespace rex::saves

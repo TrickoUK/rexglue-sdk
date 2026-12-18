@@ -58,20 +58,37 @@ Result<InstanceLock> InstanceLock::AcquireFile(const std::filesystem::path& path
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) {
-    return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("CreateFileW failed ({})", GetLastError()));
+    const DWORD error = GetLastError();
+    return Err<InstanceLock>(
+        ErrorCategory::kPlatform,
+        std::format("cannot open '{}' ({})", rex::string::PathToUTF8(path), error),
+        error == ERROR_LOCK_VIOLATION ? static_cast<int>(ERROR_ACCESS_DENIED)
+                                      : static_cast<int>(error));
   }
   OVERLAPPED overlapped{};
   if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD,
                   &overlapped)) {
+    const DWORD error = GetLastError();
     CloseHandle(file);
-    return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another holder has '{}'", rex::string::PathToUTF8(path)),
-                             ERROR_ALREADY_EXISTS);
+    if (error == ERROR_LOCK_VIOLATION) {
+      return Err<InstanceLock>(
+          ErrorCategory::kPlatform,
+          std::format("another holder has '{}'", rex::string::PathToUTF8(path)),
+          static_cast<int>(ERROR_LOCK_VIOLATION));
+    }
+    return Err<InstanceLock>(
+        ErrorCategory::kPlatform,
+        std::format("cannot lock '{}' ({})", rex::string::PathToUTF8(path), error),
+        static_cast<int>(error));
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->file = file;
   return InstanceLock(std::move(handle));
+}
+
+bool InstanceLock::IsHeldElsewhere(const Error& error) {
+  return error.category == ErrorCategory::kPlatform &&
+         error.code == static_cast<int>(ERROR_LOCK_VIOLATION);
 }
 
 InstanceLock::InstanceLock(std::unique_ptr<detail::LockHandle> handle)

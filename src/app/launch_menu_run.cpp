@@ -1197,13 +1197,23 @@ std::string TitleApp::HoldSaveSets() {
           "saves are all kept in {}; the game does not start until this is solved.",
           opened.error().message, rex::string::PathToUTF8(root));
     }
-    // Running unheld would let the other window switch sets under this one (its switch renames
-    // the folders this game has open), so the start stops instead.
-    REXLOG_ERROR("save sets: not held for this run, {}", opened.error().message);
-    return std::format(
-        "The save sets in {} cannot be used now ({}). If another game window is "
-        "open, close it and start again.",
-        rex::string::PathToUTF8(root), opened.error().message);
+    if (saves::IsInUse(opened.error())) {
+      // Running unheld would let the other window switch sets under this one (its switch
+      // renames the folders this game has open), so the start stops instead.
+      REXLOG_ERROR("save sets: not held for this run, {}", opened.error().message);
+      return std::format(
+          "The save sets in {} cannot be used now ({}). If another game window is "
+          "open, close it and start again.",
+          rex::string::PathToUTF8(root), opened.error().message);
+    }
+    // They cannot be opened at all here (no permission, a read-only disk, a store that cannot
+    // be repaired): no other process can take their lock either, so the game runs on the live
+    // saves as they are, without a switch.
+    REXLOG_ERROR(
+        "save sets: '{}' cannot be used ({}); the game runs on the live saves without "
+        "save sets",
+        rex::string::PathToUTF8(root / saves::kSavesDirName), opened.error().message);
+    return {};
   }
   HeldSaveSets() = std::move(*opened);
   return {};

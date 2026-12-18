@@ -70,6 +70,13 @@ class REX_API InstanceLock : public MoveOnly {
    */
   [[nodiscard]] static Result<InstanceLock> AcquireFile(const std::filesystem::path& path);
 
+  /**
+   * Reports whether an error of AcquireFile means another holder has the lock (POSIX
+   * EWOULDBLOCK, Windows ERROR_LOCK_VIOLATION), rather than a file that cannot be opened or
+   * locked at all (no permission, a read-only disk).
+   */
+  [[nodiscard]] static bool IsHeldElsewhere(const Error& error);
+
  private:
   explicit InstanceLock(std::unique_ptr<detail::LockHandle> handle);
   std::unique_ptr<detail::LockHandle> handle_;

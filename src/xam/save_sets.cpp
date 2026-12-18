@@ -414,6 +414,9 @@ Result<void> MoveForSwitch(const std::filesystem::path& root, const std::filesys
         rex::string::PathToUTF8(to.filename()), rex::string::PathToUTF8(to),
         rex::string::PathToUTF8(aside), rex::string::PathToUTF8(from));
     REX_TRY_VOID(MoveEntry(to, aside));
+    // backups/switch-conflict/<stamp> was made for it: its entry is on disk too.
+    FlushFolders(
+        {conflict_dir->parent_path().parent_path(), conflict_dir->parent_path(), *conflict_dir});
   }
   return MoveEntry(from, to);
 }
@@ -439,8 +442,9 @@ Result<void> RunJournal(const std::filesystem::path& root, Journal journal, bool
           MoveForSwitch(root, root / name, saves / journal.from / kDataDir / name, conflict_dir));
     }
     journal.unpark = true;
-    // The park moves are on disk before the journal says they are done.
-    FlushFolders({root, saves / journal.from / kDataDir});
+    // The park moves are on disk before the journal says they are done (the data/ folder they
+    // made too).
+    FlushFolders({root, saves / journal.from, saves / journal.from / kDataDir});
     REX_TRY_VOID(step("the journal's second step"));
     REX_TRY_VOID(WriteText(journal_path, JournalText(journal)));
   }
@@ -510,12 +514,18 @@ Result<platform::InstanceLock> TakeLock(const std::filesystem::path& root, f64 w
       std::chrono::steady_clock::now() + std::chrono::duration<f64>(std::max(wait_seconds, 0.0));
   for (;;) {
     auto lock = platform::InstanceLock::AcquireFile(saves / kLockFile);
-    if (lock || std::chrono::steady_clock::now() >= deadline) {
-      if (!lock) {
-        return Err<platform::InstanceLock>(ErrorCategory::kIO,
-                                           "save sets are in use by another game window");
-      }
+    if (lock) {
       return lock;
+    }
+    if (!platform::InstanceLock::IsHeldElsewhere(lock.error())) {
+      // Cannot be locked at all (no permission, a read-only disk): no one else can either.
+      return Err<platform::InstanceLock>(lock.error());
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      // Kept as the platform's "held" error, so IsInUse tells it apart.
+      Error held = lock.error();
+      held.message = "save sets are in use by another game window";
+      return Err<platform::InstanceLock>(std::move(held));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
@@ -1516,6 +1526,10 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   active_ = journal.to;
   Reload();
   return Ok();
+}
+
+bool IsInUse(const Error& error) {
+  return platform::InstanceLock::IsHeldElsewhere(error);
 }
 
 Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted) {

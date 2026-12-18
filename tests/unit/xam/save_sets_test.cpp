@@ -562,8 +562,26 @@ REX_TEST_CASE("One process at a time changes the save sets", "[xam][savesets]") 
   auto second = SaveSetStore::Open(user.path);
   REQUIRE_FALSE(second);
   CHECK(second.error().message.contains("in use"));
+  CHECK(rex::saves::IsInUse(second.error()));
   first.reset();
   CHECK(SaveSetStore::Open(user.path));
+}
+
+REX_TEST_CASE("A lock file that cannot be opened is no other window's lock", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  OpenStore(user.path).reset();
+  const fs::path lock = user.path / "saves" / ".lock";
+  REQUIRE(fs::exists(lock));
+  fs::permissions(lock, fs::perms::owner_read);
+  if (std::ofstream(lock, std::ios::app).is_open()) {
+    fs::permissions(lock, fs::perms::owner_read | fs::perms::owner_write);
+    SKIP("permissions are not enforced for this user");
+  }
+  auto opened = SaveSetStore::Open(user.path, 1.0);
+  fs::permissions(lock, fs::perms::owner_read | fs::perms::owner_write);
+  REQUIRE_FALSE(opened);
+  CHECK_FALSE(rex::saves::IsInUse(opened.error()));
+  CHECK(opened.error().message.contains(".lock"));
 }
 
 REX_TEST_CASE("An import makes one new set per console profile and consumes the packages",

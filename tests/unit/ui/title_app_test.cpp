@@ -2318,3 +2318,39 @@ REX_TEST_CASE_METHOD(StepFixture, "save sets: a start refuses sets another game 
   CHECK(LiveMarker(user) == "main");
   (void)app.Shutdown();
 }
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "save sets: sets that cannot be used at all are left, the game runs",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  MakeTwoSets(user);
+  const std::filesystem::path lock = user / "saves" / ".lock";
+  REQUIRE(std::filesystem::exists(lock));
+  std::filesystem::permissions(lock, std::filesystem::perms::owner_read);
+  if (std::ofstream(lock, std::ios::app).is_open()) {
+    std::filesystem::permissions(
+        lock, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    SKIP("permissions are not enforced for this user");
+  }
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const auto launched = app.LaunchTitle();
+  guard.Reset();
+  std::filesystem::permissions(
+      lock, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  lines.reserve(captured.size());
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  REQUIRE(launched);  // no other window can hold them either: the live saves are played
+  CHECK(AnyLine(lines, "cannot be used"));
+  CHECK(AnyLine(lines, (user / "saves").string()));
+  CHECK(std::ranges::find(g_steps, std::string("launch")) != g_steps.end());
+  CHECK(LiveMarker(user) == "main");
+  CHECK(app.Shutdown() == 0);
+}
