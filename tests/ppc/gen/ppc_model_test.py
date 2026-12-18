@@ -52,6 +52,25 @@ class Model(unittest.TestCase):
         self.assertEqual(m.fp_mul(0x7FEFFFFFFFFFFFFF, 0x4000000000000000, D), 0x7FF0000000000000)
         self.assertEqual(m.fp_mul(0x7FEFFFFFFFFFFFFF, 0x4000000000000000, D, 1), 0x7FEFFFFFFFFFFFFF)
 
+    def test_addc_carry_pinned_by_instr_addc(self):  # instr_addc.s test_addc_1..3: r6 = CA after addc
+        def addc(a, b):
+            r, ca = m.add_carry(a, b, 0)
+            return r, ca
+        self.assertEqual(addc(1, 2), (3, 0))
+        self.assertEqual(addc(m.M64, 0), (m.M64, 0))
+        self.assertEqual(addc(m.M64, 1), (0, 1))
+
+    def test_adde_carry_in_pinned_by_instr_adde(self):  # instr_adde.s test_adde_2: CA=1 in, 1 + 2 + 1 = 4
+        self.assertEqual(m.add_carry(1, 2, 1), (4, 0))
+        self.assertEqual(m.add_carry(m.M64, 0, 1), (0, 1))
+
+    def test_overflow_flag(self):
+        self.assertEqual(m.add_ov(1 << 63 - 1 if False else (1 << 63) - 1, 1, ((1 << 63) - 1 + 1) & m.M64), 1)
+        self.assertEqual(m.add_ov(1, 2, 3), 0)
+
+    def test_64_bit_carry_not_32_bit(self):  # the rule the recompiler differs on (known_gaps.txt)
+        self.assertEqual(m.add_carry(0xF1, 0xFFFFFFFF, 0), (0x1000000F0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

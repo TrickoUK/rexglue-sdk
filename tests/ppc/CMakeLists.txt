@@ -96,7 +96,16 @@ if (Python3_FOUND)
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen/gen_random_instr.py --check --out
                    ${CMAKE_CURRENT_SOURCE_DIR}/asm
   )
-  set_tests_properties(ppc.random_model_selftest ppc.random_tests_current PROPERTIES LABELS "ppc;generator")
+  # The left-out cases can be emitted (rand_gaps_*.s) to see which pass once the recompiler is fixed
+  add_test(NAME ppc.random_gaps_emit
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen/gen_random_instr.py --emit-gaps
+                   ${CMAKE_CURRENT_BINARY_DIR}/gaps
+  )
+  set_tests_properties(ppc.random_model_selftest ppc.random_tests_current ppc.random_gaps_emit
+                       PROPERTIES LABELS "ppc;generator")
+else ()
+  message(WARNING "Python 3 not found: the generated PPC tests (asm/rand_*.s) still build and run, but the checks that keep "
+                  "them honest (ppc.random_model_selftest, ppc.random_tests_current, ppc.random_gaps_emit) are not registered")
 endif ()
 
 message(STATUS "Configured PPC test suite with ${NUM_TESTS} test files")

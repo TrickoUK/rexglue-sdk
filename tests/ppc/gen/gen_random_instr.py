@@ -17,6 +17,7 @@ finding. A finding is listed in KNOWN_GAPS (instruction group, why) so the suite
 emitted until the recompiler is fixed and the entry removed. Nothing here is copied from a game.
 """
 import argparse
+import hashlib
 import os
 import random
 import struct
@@ -33,9 +34,13 @@ GAPS_FILE = os.path.join(HERE, "known_gaps.txt")
 
 
 def load_gaps():
-    """known_gaps.txt: `mnemonic <mn> # reason` (every case using it is left out) and
-    `case <file> <case name> # reason`. Written from runs against the recompiler; see the header."""
-    mnemonics, cases = {}, {}
+    """known_gaps.txt, written from runs against the recompiler (see the header):
+      mnemonic <mn>  # reason      every case using that mnemonic is left out
+      case <file> <key>  # reason  one case, keyed by a hash of its content (not its position, so a change of
+                                   the generator that leaves the case alone leaves the entry valid)
+      expect <n>                   the number of cases the entries leave out: --check fails on another number
+    """
+    mnemonics, cases, expect = {}, {}, None
     if os.path.exists(GAPS_FILE):
         for line in open(GAPS_FILE):
             line = line.strip()
@@ -47,10 +52,12 @@ def load_gaps():
                 mnemonics[f[1]] = why.strip()
             elif f[0] == "case":
                 cases[(f[1], f[2])] = why.strip()
-    return mnemonics, cases
+            elif f[0] == "expect":
+                expect = int(f[1])
+    return mnemonics, cases, expect
 
 
-GAP_MNEMONICS, GAP_CASES = load_gaps()
+GAP_MNEMONICS, GAP_CASES, GAP_EXPECT = load_gaps()
 
 
 def hx64(x):
@@ -74,6 +81,11 @@ class Case:
 
     def out(self, reg, val):
         self.outs.append((reg, val))
+
+    def key(self):
+        """Content hash (inputs, code, expected results; not the name)."""
+        text = self.render().split("\n", 1)[1]
+        return hashlib.sha1(text.encode()).hexdigest()[:12]
 
     def mnemonic(self):
         for b in self.body:
@@ -167,6 +179,28 @@ def sgl(rng):
 
 
 # ---- FPU --------------------------------------------------------------------------------------------
+def _one_nan(vals, isnan, fresh):
+    """At most one NaN operand per case: with two or more the result depends on the NaN priority, which no
+    source we hold settles (ppc_model.py header), so such cases are not generated."""
+    seen = False
+    for i, v in enumerate(vals):
+        if isnan(v):
+            if seen:
+                while isnan(v):
+                    v = fresh()
+                vals[i] = v
+            seen = True
+    return vals
+
+
+def dbls(rng, n):
+    return _one_nan([dbl(rng) for _ in range(n)], lambda x: m.is_nan(x, D), lambda: dbl(rng))
+
+
+def sgls_d(rng, n):
+    return _one_nan([sgl_as_double(rng) for _ in range(n)], lambda x: m.is_nan(x, D), lambda: sgl_as_double(rng))
+
+
 def gen_fpu(rng, out, mode=0):
     pre = ["mtfsf 255, f9"] if mode else []
     tag = "" if mode == 0 else "_rn%d" % mode
@@ -185,7 +219,7 @@ def gen_fpu(rng, out, mode=0):
 
     def bin3(op, fn, single=False):
         def build(c):
-            a, b = (sgl_as_double(rng), sgl_as_double(rng)) if single else (dbl(rng), dbl(rng))
+            a, b = sgls_d(rng, 2) if single else dbls(rng, 2)
             c.inp("f1", a)
             c.inp("f2", b)
             c.body.append("%s f3, f1, f2" % op)
@@ -198,7 +232,7 @@ def gen_fpu(rng, out, mode=0):
     bin3("fdiv", lambda a, b: m.fp_div(a, b, D, mode))
 
     def fmul_build(c):
-        a, b = dbl(rng), dbl(rng)
+        a, b = dbls(rng, 2)
         c.inp("f1", a)
         c.inp("f2", b)
         c.body.append("fmul f3, f1, f2")
@@ -207,7 +241,7 @@ def gen_fpu(rng, out, mode=0):
 
     def fused(op, negate, sub):
         def build(c):
-            a, b, cc = dbl(rng), dbl(rng), dbl(rng)
+            a, b, cc = dbls(rng, 3)
             c.inp("f1", a)
             c.inp("f2", b)
             c.inp("f3", cc)
@@ -222,7 +256,7 @@ def gen_fpu(rng, out, mode=0):
     if mode == 0:
         def single_op(op, fn):
             def build(c):
-                a, b = sgl_as_double(rng), sgl_as_double(rng)
+                a, b = sgls_d(rng, 2)
                 c.inp("f1", a)
                 c.inp("f2", b)
                 c.body.append("%s f3, f1, f2" % op)
@@ -248,7 +282,7 @@ def gen_fpu(rng, out, mode=0):
         single_op("fdivs", swiden(lambda a, b: m.fp_div(a, b, S)))
 
         def fmadds_build(c):
-            a, b, cc = sgl_as_double(rng), sgl_as_double(rng), sgl_as_double(rng)
+            a, b, cc = sgls_d(rng, 3)
             c.inp("f1", a)
             c.inp("f2", b)
             c.inp("f3", cc)
@@ -265,7 +299,7 @@ def gen_fpu(rng, out, mode=0):
 
     if mode == 0:
         def fsel_build(c):
-            a, b, cc = dbl(rng), dbl(rng), dbl(rng)
+            a, b, cc = dbls(rng, 3)
             c.inp("f1", a)
             c.inp("f2", b)
             c.inp("f3", cc)
@@ -322,6 +356,19 @@ def fcti(a, mode, wide):
 def gen_vmx(rng, out):
     def vec(): return [sgl(rng) for _ in range(4)]
 
+    def vecs(n):
+        """n vectors with at most one NaN operand per lane (the NaN-priority rules are not settled: see ppc_model.py)."""
+        vs = [vec() for _ in range(n)]
+        for lane in range(4):
+            seen = False
+            for v in vs:
+                if m.is_nan(v[lane], S):
+                    if seen:
+                        while m.is_nan(v[lane], S):
+                            v[lane] = sgl(rng)
+                    seen = True
+        return vs
+
     def nj_pre(nj):
         return ["mtvscr v8"], [("v8", [0, 0, 0, 0x00010000 if nj else 0])]
 
@@ -344,7 +391,7 @@ def gen_vmx(rng, out):
                    ("vmulfp128", lambda a, b, nj: m.v_mul(a, b, nj)), ("vmaxfp128", lambda a, b, nj: m.v_minmax(a, b, nj, True)),
                    ("vminfp128", lambda a, b, nj: m.v_minmax(a, b, nj, False))):
         def build(c, nj, op=op, fn=fn):
-            a, b = vec(), vec()
+            a, b = vecs(2)
             c.inp("v4", a)
             c.inp("v5", b)
             d = "v0" if op.endswith("128") else "v3"
@@ -355,7 +402,7 @@ def gen_vmx(rng, out):
 
     for op, nm in (("vmaddfp", False), ("vnmsubfp", True)):
         def build(c, nj, op=op, nm=nm):
-            a, cc, b = vec(), vec(), vec()
+            a, cc, b = vecs(3)
             c.inp("v4", a)
             c.inp("v5", cc)
             c.inp("v6", b)
@@ -366,7 +413,7 @@ def gen_vmx(rng, out):
 
     for kind in ("eq", "gt", "ge"):
         def build(c, nj, kind=kind):
-            a, b = vec(), vec()
+            a, b = vecs(2)
             c.inp("v4", a)
             c.inp("v5", b)
             c.body.append("vcmp%sfp v3, v4, v5" % kind)
@@ -415,13 +462,14 @@ def gen_vmx_under_rn(rng, out):
                 c.inp("v8", [0, 0, 0, 0])
                 c.body += ["mtvscr v8", "mtfsf 255, f9"]
                 vec = lambda: [rng.choice([rand_single(rng), rand_single(rng), 0x3F800001]) for _ in range(4)]
+                vecs = lambda n: [vec() for _ in range(n)]  # no NaN here: rand_single never makes one
                 if op == "vaddfp":
-                    a, b = vec(), vec()
+                    a, b = vecs(2)
                     c.inp("v4", a); c.inp("v5", b)
                     c.body.append("vaddfp v3, v4, v5")
                     c.out("v3", [m.v_add(a[k], b[k], False) for k in range(4)])
                 elif op == "vmaddfp":
-                    a, b, d = vec(), vec(), vec()
+                    a, b, d = vecs(3)
                     c.inp("v4", a); c.inp("v5", b); c.inp("v6", d)
                     c.body.append("vmaddfp v3, v4, v5, v6")
                     c.out("v3", [m.v_madd(a[k], b[k], d[k], False) for k in range(4)])
@@ -461,7 +509,6 @@ def gen_int_arith(rng, out):
     for op, form in forms.items():
         for i in range(CASES_PER_OP):
             variant = rng.choice(["", "o", ".", "o."]) if i >= 8 else ["", "o", ".", "o."][i % 4]
-            mn = op + variant.replace("o", "o") if variant else op
             mn = op + variant
             a, b = rint(rng), rint(rng)
             cin = rng.getrandbits(1)
@@ -470,7 +517,6 @@ def gen_int_arith(rng, out):
             total = x + y + c_in
             r = total & m.M64
             ca_out = total >> 64
-            ov = 0 if not (-(1 << 63) <= m.s64(x) + m.s64(y) + c_in < (1 << 63)) is False else 0
             sv = m.s64(x) + m.s64(y) + c_in
             ov = 0 if -(1 << 63) <= sv < (1 << 63) else 1
             case = Case("%s_rand_%d" % (op, i))
@@ -597,22 +643,38 @@ HEADER = """# GENERATED by tests/ppc/gen/gen_random_instr.py (seed %s): do not e
 """
 
 
-def build_files(skipped=None):
+def build_files(skipped=None, gap_files=None, problems=None):
+    """files: name -> text of the kept cases. skipped: appended (file, case name, key, reason) per left-out case.
+    gap_files: filled with name -> text of the left-out cases (rand_gaps_*.s). problems: appended with a line per
+    known_gaps.txt entry that matched no generated case (a stale or mistyped entry)."""
     files = {}
+    used_mn, used_case = set(), set()
 
     def make(fname, fn, note, *extra):
         rng = random.Random("ppc-random-" + fname)
         cases = []
         fn(rng, cases, *extra)
-        kept = []
+        kept, gapped = [], []
         for c in cases:
-            gap = GAP_MNEMONICS.get(c.mnemonic()) or GAP_CASES.get((fname, "test_" + c.name))
+            mn = c.mnemonic()
+            gap = None
+            if mn in GAP_MNEMONICS:
+                gap = GAP_MNEMONICS[mn]
+                used_mn.add(mn)
+            elif (fname, c.key()) in GAP_CASES:
+                gap = GAP_CASES[(fname, c.key())]
+                used_case.add((fname, c.key()))
             if gap:
+                gapped.append(c)
                 if skipped is not None:
-                    skipped.append((fname, c.name, gap))
-                continue
-            kept.append(c)
+                    skipped.append((fname, c.name, c.key(), gap))
+            else:
+                kept.append(c)
         files[fname] = HEADER % (fname, note) + "\n" + "\n".join(c.render() for c in kept)
+        if gap_files is not None and gapped:
+            gap_files["rand_gaps_" + fname[len("rand_"):]] = (
+                "# Cases left out by known_gaps.txt (the recompiler differs from the model): run to see which now pass.\n\n"
+                + "\n".join(c.render() for c in gapped))
 
     make("rand_fpu_arith.s", gen_fpu, "FPU: double and single arithmetic, fused ops, conversions, NaN and denormal inputs.", 0)
     for mode in (1, 2, 3):
@@ -622,6 +684,16 @@ def build_files(skipped=None):
     make("rand_int_arith.s", gen_int_arith, "Integer add/subtract family: carry in and out, overflow (o forms), record forms.")
     make("rand_int_muldiv.s", gen_int_muldiv, "Integer multiply and divide: high parts, overflow.")
     make("rand_int_shift.s", gen_int_shift, "Shifts (algebraic carry), count leading zeros, sign extension.")
+    if problems is not None:
+        for mn in sorted(set(GAP_MNEMONICS) - used_mn):
+            problems.append("known_gaps.txt: mnemonic %s matches no generated case" % mn)
+        for f, k in sorted(set(GAP_CASES) - used_case):
+            problems.append("known_gaps.txt: case %s %s matches no generated case" % (f, k))
+        n = len(skipped) if skipped is not None else None
+        if n is not None and GAP_EXPECT is not None and n != GAP_EXPECT:
+            problems.append("known_gaps.txt: expect %d, but %d cases are left out" % (GAP_EXPECT, n))
+        if GAP_EXPECT is None and (GAP_MNEMONICS or GAP_CASES):
+            problems.append("known_gaps.txt: no `expect <n>` line")
     return files
 
 
@@ -630,13 +702,35 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "..", "asm"))
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--list-skipped", action="store_true")
+    ap.add_argument("--emit-gaps", metavar="DIR", help="write the left-out cases as DIR/rand_gaps_*.s (a fix landed? re-configure, run ppc_tests 'rand_gaps_*')")
+    ap.add_argument("--keys", action="store_true", help="print file, case name, key of every generated case (also the left-out ones)")
     args = ap.parse_args()
-    skipped = []
-    files = build_files(skipped)
-    if args.list_skipped:
-        for f, n, why in skipped:
-            print(f, n, why)
+    skipped, problems, gap_files = [], [], {}
+    files = build_files(skipped, gap_files, problems)
+    if args.keys:
+        saved = (dict(GAP_MNEMONICS), dict(GAP_CASES))
+        GAP_MNEMONICS.clear(); GAP_CASES.clear()
+        for fname, fn, extra in [("rand_fpu_arith.s", gen_fpu, (0,)), ("rand_fpu_round1.s", gen_fpu, (1,)), ("rand_fpu_round2.s", gen_fpu, (2,)),
+                                 ("rand_fpu_round3.s", gen_fpu, (3,)), ("rand_vmx_float.s", gen_vmx, ()), ("rand_vmx_under_rn.s", gen_vmx_under_rn, ()),
+                                 ("rand_int_arith.s", gen_int_arith, ()), ("rand_int_muldiv.s", gen_int_muldiv, ()), ("rand_int_shift.s", gen_int_shift, ())]:
+            rng = random.Random("ppc-random-" + fname)
+            cs = []
+            fn(rng, cs, *extra)
+            for c in cs:
+                print(fname, "test_" + c.name, c.key(), c.mnemonic())
+        GAP_MNEMONICS.update(saved[0]); GAP_CASES.update(saved[1])
         return 0
+    if args.list_skipped:
+        for f, n, k, why in skipped:
+            print(f, n, k, why)
+        return 0
+    if args.emit_gaps:
+        os.makedirs(args.emit_gaps, exist_ok=True)
+        for fname, text in gap_files.items():
+            with open(os.path.join(args.emit_gaps, fname), "w") as f:
+                f.write(text)
+        print("wrote %d files with %d left-out cases to %s" % (len(gap_files), len(skipped), args.emit_gaps))
+        return 1 if problems else 0
     if args.check:
         bad = 0
         for fname, text in files.items():
@@ -648,12 +742,17 @@ def main():
             if have != text:
                 print("gen_random_instr: %s differs from the generator output; re-run tests/ppc/gen/gen_random_instr.py" % fname)
                 bad = 1
-        return bad
+        print("gen_random_instr: %d cases left out by known_gaps.txt (expected %s)" % (len(skipped), GAP_EXPECT))
+        for p in problems:
+            print("gen_random_instr: " + p)
+        return 1 if (bad or problems) else 0
+    for p in problems:
+        print("gen_random_instr: " + p, file=sys.stderr)
     for fname, text in files.items():
         with open(os.path.join(args.out, fname), "w") as f:
             f.write(text)
-    print("wrote %d files, %d cases" % (len(files), sum(t.count("\ntest_") + (1 if t.startswith("test_") else 0) for t in files.values())))
-    return 0
+    print("wrote %d files, %d cases, %d left out" % (len(files), sum(t.count("\ntest_") + (1 if t.startswith("test_") else 0) for t in files.values()), len(skipped)))
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

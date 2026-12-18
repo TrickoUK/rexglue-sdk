@@ -1,6 +1,9 @@
-# Known recompiler deviations from the reference model (tests/ppc/gen/ppc_model.py), found by the first run of the generated
-# tests (2026-12-18). Cases listed here are left out of the generated .s files until the recompiler is fixed; then remove the
-# line and regenerate. `mnemonic` lines drop every case using that mnemonic. See tests/ppc/gen/README.md for what each one is.
+# Known recompiler deviations from the reference model (ppc_model.py), found by runs of the generated tests (2026-12-18).
+# Cases listed here are left out of the generated .s files until the recompiler is fixed; then remove the line and regenerate.
+# Entries: `mnemonic <mn>` drops every case using that mnemonic (rand_vmx_under_rn.s keeps almost nothing when vaddfp-like
+# mnemonics are listed: here only the OE forms are); `case <file> <content key>` one case (the key is a hash of the case, the
+# case name after # is for reading); `expect <n>` the number of cases left out, checked by --check. An entry that matches no
+# case is an error. Reasons say what source states the rule; "unverified" means no hardware result backs it. See README.md.
 
 mnemonic addco  # unimplemented: the recompiler throws "Unimplemented PPC instruction"
 mnemonic addco.  # unimplemented: the recompiler throws "Unimplemented PPC instruction"
@@ -27,136 +30,132 @@ mnemonic subfo.  # unimplemented: the recompiler throws "Unimplemented PPC instr
 mnemonic subfzeo  # unimplemented: the recompiler throws "Unimplemented PPC instruction"
 mnemonic subfzeo.  # unimplemented: the recompiler throws "Unimplemented PPC instruction"
 
-case rand_fpu_arith.s test_fnmadd_rand_11  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_arith.s test_fnmadd_rand_3  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_arith.s test_fnmsub_rand_1  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_arith.s test_fnmsub_rand_13  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_arith.s test_fnmsub_rand_2  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fadd_rn1_rand_3  # NaN operand or invalid operation: NaN priority (ISA: signalling before quiet) or the default NaN sign (host: negative) differs
-case rand_fpu_round1.s test_fnmadd_rn1_rand_2  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_0  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_10  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_13  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_2  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_4  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_5  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round1.s test_fnmsub_rn1_rand_8  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmadd_rn2_rand_10  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmadd_rn2_rand_4  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmadd_rn2_rand_9  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmsub_rn2_rand_10  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmsub_rn2_rand_11  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round2.s test_fnmsub_rn2_rand_6  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmadd_rn3_rand_0  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmadd_rn3_rand_10  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmadd_rn3_rand_2  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmadd_rn3_rand_6  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmsub_rn3_rand_1  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmsub_rn3_rand_13  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmsub_rn3_rand_3  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_fpu_round3.s test_fnmsub_rn3_rand_6  # fnmadd/fnmsub negate a NaN result (ISA: a NaN result keeps its sign)
-case rand_int_arith.s test_add_rand_10  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addc_rand_12  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addc_rand_2  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addc_rand_4  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_adde_rand_12  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_adde_rand_13  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_adde_rand_2  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_addme_rand_2  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addme_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addze_rand_2  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_addze_rand_4  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_addze_rand_9  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_neg_rand_9  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subf_rand_13  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subf_rand_2  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subf_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subf_rand_9  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfc_rand_11  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_subfc_rand_2  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfc_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfe_rand_2  # XER.CA from the 32-bit carry (ISA 64-bit mode: carry out of bit 0)
-case rand_int_arith.s test_subfe_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfme_rand_10  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfme_rand_13  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfme_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfze_rand_11  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_int_arith.s test_subfze_rand_6  # record form: CR0 compared on the low 32 bits of the result (ISA 64-bit mode: all 64 bits)
-case rand_vmx_float.s test_vmaddfp_nj_rand_6  # NaN operand or invalid operation: NaN priority (ISA: signalling before quiet) or the default NaN sign (host: negative) differs
-case rand_vmx_float.s test_vmaxfp128_nj_rand_0  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp128_nj_rand_1  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp128_nj_rand_4  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp128_nj_rand_6  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_ieee_rand_3  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_ieee_rand_4  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_ieee_rand_5  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_nj_rand_1  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_nj_rand_2  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_nj_rand_4  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmaxfp_nj_rand_5  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp128_ieee_rand_1  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp128_ieee_rand_6  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp128_nj_rand_2  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp128_nj_rand_3  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp_ieee_rand_0  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp_ieee_rand_1  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp_ieee_rand_5  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp_nj_rand_4  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vminfp_nj_rand_5  # NaN operand: the host max/min returns the second operand (AltiVec returns the NaN)
-case rand_vmx_float.s test_vmulfp128_nj_rand_3  # NaN operand or invalid operation: NaN priority (ISA: signalling before quiet) or the default NaN sign (host: negative) differs
-case rand_vmx_under_rn.s test_vaddfp_rn1_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn1_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn1_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn1_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn1_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn2_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn3_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn3_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn3_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn3_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vaddfp_rn3_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn1_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn2_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vcfsx_rn3_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn1_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn2_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_0  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_1  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_2  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_3  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_4  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_5  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
-case rand_vmx_under_rn.s test_vmaddfp_rn3_rand_6  # VMX arithmetic follows the host rounding mode that mtfsf set (RN); hardware: always round to nearest
+case rand_fpu_arith.s 289430d5fbc2  # test_fnmsub_rand_1: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_arith.s 4f70486b12e3  # test_fnmadd_rand_11: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_arith.s 7617f51d05a4  # test_fnmsub_rand_13: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_arith.s 99a3cf8a7d5a  # test_fnmsub_rand_2: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_arith.s eef90366e56b  # test_fnmadd_rand_3: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s 2213eb94c774  # test_fnmadd_rn1_rand_2: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s 22936e3d2e58  # test_fnmsub_rn1_rand_4: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s 5cad0d08faeb  # test_fnmsub_rn1_rand_8: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s 6f17033a7878  # test_fnmsub_rn1_rand_0: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s 934a4aa688e3  # test_fadd_rn1_rand_3: invalid operation (inf-inf, 0*inf, 0/0): host default NaN is negative 0xFFF8.../0xFFC0...; Power ISA Book I 4.5.1 gives 0x7FF8... (Xenon hardware unverified)
+case rand_fpu_round1.s dfb996673cf6  # test_fnmsub_rn1_rand_9: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s fd9d425b47ed  # test_fnmsub_rn1_rand_2: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round1.s fe00ea61e4f9  # test_fnmsub_rn1_rand_12: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s 0db3859c68fb  # test_fnmsub_rn2_rand_10: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s 104e4dd1cfa2  # test_fnmadd_rn2_rand_8: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s 6374a66b7313  # test_fnmsub_rn2_rand_6: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s 85d1dcdc8b4b  # test_fnmadd_rn2_rand_10: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s e0b914f46fcf  # test_fnmsub_rn2_rand_11: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round2.s fd8544609702  # test_fnmadd_rn2_rand_4: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s 02b002de4fdd  # test_fnmsub_rn3_rand_0: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s 43403e21d73c  # test_fnmadd_rn3_rand_9: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s 63e4b5cc6246  # test_fnmadd_rn3_rand_5: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s a2d263f55c92  # test_fnmadd_rn3_rand_0: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s b616553df8f6  # test_fnmsub_rn3_rand_3: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s bcf7e1c68052  # test_fnmsub_rn3_rand_13: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s c099df9f38e5  # test_fnmsub_rn3_rand_5: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_fpu_round3.s db9dfaca8fb4  # test_fnmadd_rn3_rand_1: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
+case rand_int_arith.s 0da92ad8f290  # test_subfe_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 24a6fa8b5f18  # test_adde_rand_12: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s 24e27cb09d29  # test_subf_rand_2: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 44b4726815d5  # test_add_rand_10: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 47b71e3f27c0  # test_addze_rand_2: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 5374e6abccbc  # test_addze_rand_4: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s 56af3e45bba9  # test_addc_rand_12: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 67e23ecf6a01  # test_subfme_rand_13: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 6a44c0c7327e  # test_subfc_rand_2: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 73d75f33a91b  # test_addc_rand_4: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s 7a9a0d2d6463  # test_subf_rand_13: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 7bf317c3fbfb  # test_neg_rand_9: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 7e94797b9a7b  # test_addme_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 7ee3b0e7c8c9  # test_addc_rand_2: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 8744a4504d11  # test_subfme_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 8830990287df  # test_subfc_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s 96b826ca3986  # test_subf_rand_9: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s b710c2a52d74  # test_subfme_rand_10: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s c811bf6b5545  # test_addze_rand_9: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s cafcac025e13  # test_subfc_rand_11: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s cccb9126e454  # test_subfe_rand_2: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s cd9309bac6cf  # test_addme_rand_2: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s ceed2f747d61  # test_subfze_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s d9380651a8e1  # test_subf_rand_6: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s e60d970bd25b  # test_adde_rand_13: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_int_arith.s ed5c3d690788  # test_adde_rand_2: XER.CA from the 32-bit carry; Power ISA Book I 3.3.9: in 64-bit mode CA is the carry out of bit 0
+case rand_int_arith.s fd44e0b3d954  # test_subfze_rand_11: Rc form: CR0 from the low 32 bits; Power ISA Book I 3.3.9: in 64-bit mode CR0 is set from the whole 64-bit result
+case rand_vmx_float.s 00a2682270cf  # test_vmaxfp128_ieee_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 020ce2177e09  # test_vmaxfp128_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 1268e503fe8f  # test_vmaxfp_nj_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 41c8e3293e29  # test_vmaxfp_nj_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 46fbb5b4dd47  # test_vminfp128_ieee_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 574ef24ec8e5  # test_vmaxfp_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 5d2149da68d1  # test_vmaxfp_ieee_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 5f3d3f1799c8  # test_vmulfp128_nj_rand_6: invalid operation (inf-inf, 0*inf, 0/0): host default NaN is negative 0xFFF8.../0xFFC0...; Power ISA Book I 4.5.1 gives 0x7FF8... (Xenon hardware unverified)
+case rand_vmx_float.s 6cd8fd6294b6  # test_vminfp_ieee_rand_0: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 725252509e05  # test_vmaxfp_nj_rand_2: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 7b811fbb248f  # test_vminfp_nj_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 7ff01dce54ec  # test_vminfp_nj_rand_2: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s 91f038cb0df5  # test_vminfp128_ieee_rand_6: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s b0803baa16e6  # test_vminfp_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s b5764a562fc4  # test_vmaxfp_ieee_rand_3: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s caa1e9905c3d  # test_vmaxfp128_ieee_rand_6: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s e1cc8359ecf8  # test_vmaxfp128_ieee_rand_0: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_float.s f54cba8f2ecd  # test_vmaxfp128_nj_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
+case rand_vmx_under_rn.s 0266934cb7cf  # test_vcfsx_rn2_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 04598495271c  # test_vcfsx_rn2_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 05f47c5c272d  # test_vmaddfp_rn2_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 0e524699f7ac  # test_vmaddfp_rn2_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 0fd95bb14c8b  # test_vmaddfp_rn1_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 1589ab6fbf56  # test_vaddfp_rn3_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 1786f03dbb50  # test_vmaddfp_rn1_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 17f072dd3b8e  # test_vaddfp_rn3_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 1dcbc452536d  # test_vaddfp_rn2_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 27a1ae50861e  # test_vaddfp_rn1_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 2844745ad591  # test_vmaddfp_rn3_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 2cf2e66fb6e1  # test_vaddfp_rn3_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 36aa073c43e9  # test_vmaddfp_rn1_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 3890069a8e5b  # test_vcfsx_rn3_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 3db8b21adaa3  # test_vcfsx_rn1_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 46eae8a281f9  # test_vmaddfp_rn3_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 4766acae0481  # test_vcfsx_rn1_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 489edfa00d22  # test_vmaddfp_rn1_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 4eed69725be5  # test_vmaddfp_rn1_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 52fe0ae6d8fa  # test_vcfsx_rn1_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 5562cf41881a  # test_vcfsx_rn1_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 5b5ced92a190  # test_vmaddfp_rn1_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 64670ea1f7e2  # test_vcfsx_rn2_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 68e23ae3a71a  # test_vmaddfp_rn2_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 6c87c40b2aa1  # test_vcfsx_rn1_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 6db8be6bfd48  # test_vmaddfp_rn3_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 6f2e4e3f0ec0  # test_vaddfp_rn3_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 7285712a85e3  # test_vaddfp_rn1_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 72f0c9087349  # test_vaddfp_rn2_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 731e15ab95b6  # test_vcfsx_rn1_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 769802399955  # test_vcfsx_rn2_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 7bc0a321010c  # test_vcfsx_rn2_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 84b5978181a8  # test_vaddfp_rn1_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 8fea282d3e87  # test_vaddfp_rn2_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 95adb3a457ef  # test_vaddfp_rn2_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 97531c105dea  # test_vcfsx_rn3_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 97ac235e72b6  # test_vaddfp_rn2_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s 99d6cc7b4982  # test_vmaddfp_rn3_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s a2699fe154f1  # test_vcfsx_rn3_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s a692e72baa8a  # test_vmaddfp_rn2_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s a76d8f56df65  # test_vcfsx_rn3_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s aafda7dee339  # test_vmaddfp_rn3_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s c1571ebce487  # test_vmaddfp_rn3_rand_4: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s c3eb0f51642e  # test_vaddfp_rn1_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s c9ab1588f886  # test_vcfsx_rn3_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s d1766c2e9d2d  # test_vaddfp_rn2_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s d5feac49e4b6  # test_vcfsx_rn1_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s db174dcbf0b1  # test_vmaddfp_rn2_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s ebeab0d8d42c  # test_vmaddfp_rn3_rand_5: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s f4041aa90117  # test_vmaddfp_rn2_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s f4e77a08d9ed  # test_vmaddfp_rn2_rand_6: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s f6defebf1130  # test_vcfsx_rn2_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s fb421f909d9b  # test_vmaddfp_rn1_rand_1: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s fc8fccbf004a  # test_vcfsx_rn3_rand_3: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s fdcffe9bcf7c  # test_vaddfp_rn1_rand_0: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+case rand_vmx_under_rn.s fe5cd2d1c560  # test_vaddfp_rn3_rand_2: VMX float ops follow the host rounding mode that mtfsf set; AltiVec PEM: VMX float arithmetic always rounds to nearest (FPSCR RN does not apply to it)
+expect 220

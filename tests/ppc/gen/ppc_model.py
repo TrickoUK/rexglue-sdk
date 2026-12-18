@@ -5,14 +5,24 @@ on the host's FPU, on the recompiler's lowering or on Python's float. It is writ
 architecture rules (Power ISA book I, AltiVec PEM) and the Xbox 360 notes the existing instr_*.s tests
 record; it is not copied from the recompiler.
 
-Rules the model implements:
-  * FPU (double and single forms): round to nearest even or the FPSCR RN mode, denormals kept, one rounding
-    for fused ops; NaN operands: the first NaN of (A, B, C) wins, a signalling NaN is quieted; an invalid
-    operation (inf - inf, 0 * inf, 0 / 0, inf / inf) gives the default QNaN 0x7FF8000000000000; a
-    negating fused op does not negate a NaN.
-  * VMX floats: round to nearest only; with VSCR NJ set, denormal inputs and results become signed zero;
-    NaN rules as above with the single-precision default QNaN 0x7FC00000.
-  * Integer: 64-bit mode results, carry and overflow as the ISA defines them.
+Each rule says what backs it. "Settled" = stated by the cited ISA text (Power ISA 2.07 Book I, AltiVec PEM) or pinned
+by an existing fixed instr_*.s test. "Unverified" = the architecture text says it but no source we hold, and no
+console result, confirms it for Xenon: the generated tests avoid or isolate those cases (see below).
+
+  * FPU (Book I 4.6.2-4.6.6): round to nearest even or the FPSCR RN mode (4.3.6), denormals kept (settled: instr_fadd.s),
+    one rounding for fused ops (settled); a signalling NaN is quieted (settled, 4.5.1).
+  * Several NaN operands (priority between them: A, B, C, SNaN before QNaN): UNVERIFIED. The generator emits at most
+    one NaN operand per case, so no generated test depends on that priority.
+  * Invalid operations (inf - inf, 0 * inf, 0 / 0, inf / inf) give the default QNaN 0x7FF8000000000000 (4.5.1): settled
+    by the ISA text, unverified on Xenon hardware (the host default is the negative NaN). Kept: known_gaps.txt lists the
+    cases the recompiler differs on.
+  * fnmadd / fnmsub do not negate a NaN result (4.6.6 text): settled by the text, unverified on hardware.
+  * VMX floats: round to nearest only (AltiVec PEM; settled). With VSCR NJ set, denormal inputs and results become
+    signed zero: settled for vaddfp, vmaddfp, vmulfp128, vaddfp128 (pinned by seq_vmx_nj_flush.s); for the other VMX
+    and VMX128 ops it is the same rule applied by analogy: UNVERIFIED. NaN results use the single-precision default
+    QNaN 0x7FC00000: unverified on hardware.
+  * Integer: 64-bit mode results; CA is the carry out of bit 0, OV the signed overflow of the 64-bit sum, CR0 the
+    signed compare of the whole 64-bit result with 0 (Book I 3.3.9; settled for 64-bit mode, which the Xenon runs in).
 """
 from fractions import Fraction
 import struct
