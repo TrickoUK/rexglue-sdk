@@ -65,7 +65,7 @@ class Model(unittest.TestCase):
         self.assertEqual(m.add_carry(m.M64, 0, 1), (0, 1))
 
     def test_overflow_flag(self):
-        self.assertEqual(m.add_ov(1 << 63 - 1 if False else (1 << 63) - 1, 1, ((1 << 63) - 1 + 1) & m.M64), 1)
+        self.assertEqual(m.add_ov((1 << 63) - 1, 1, ((1 << 63) - 1 + 1) & m.M64), 1)
         self.assertEqual(m.add_ov(1, 2, 3), 0)
 
     def test_64_bit_carry_not_32_bit(self):  # the rule the recompiler differs on (known_gaps.txt)
