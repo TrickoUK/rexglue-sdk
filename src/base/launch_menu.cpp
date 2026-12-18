@@ -18,6 +18,7 @@
 #include <format>
 #include <limits>
 #include <set>
+#include <utility>
 
 #include <rex/hid/pad.h>
 #include <rex/logging/log_category.h>
@@ -119,6 +120,7 @@ LaunchRow EvaluateRow(const LaunchOption& option, const SettingLookup& lookup,
   row.help = option.help;
   row.needs_option = option.needs_option;
   row.needs_value = option.needs_value;
+  row.page = option.page;
   std::vector<std::string> names;
   for (const LaunchChoice& choice : option.choices) {
     row.labels.push_back(choice.label);
@@ -389,9 +391,22 @@ LaunchSettings& LaunchMenu::GetSettings() {
   return settings;
 }
 
+SaveSettings& GetSaveSettings() {
+  static SaveSettings& settings = [] -> SaveSettings& {
+    static SaveSettings owner;
+    if (auto registered = REX_SETTINGS().Register(owner); !registered) {
+      std::fprintf(stderr, "save settings are not registered, %s\n",
+                   registered.error().message.c_str());
+    }
+    return owner;
+  }();
+  return settings;
+}
+
 LaunchMenu& GetLaunchMenu() {
   static LaunchMenu menu;
   (void)menu.GetSettings();
+  (void)GetSaveSettings();
   return menu;
 }
 
@@ -507,6 +522,8 @@ void LaunchMenuState::Press(MenuKey key, f64) {
     case MenuKey::kAccept:
       if (IsPlayFocused()) {
         outcome_ = Outcome::kPlay;
+      } else if (!rows_[static_cast<size_t>(focus_)].page.empty()) {
+        page_request_ = static_cast<size_t>(focus_);
       } else {
         Change(1, true);
       }
@@ -531,7 +548,26 @@ void LaunchMenuState::Press(MenuKey key, f64) {
         }
       }
       break;
+    case MenuKey::kX:
+    case MenuKey::kLeftShoulder:
+    case MenuKey::kRightShoulder:
+    case MenuKey::kLeftTrigger:
+    case MenuKey::kRightTrigger:
+      break;
   }
+}
+
+std::optional<size_t> LaunchMenuState::TakePageRequest() {
+  return std::exchange(page_request_, std::nullopt);
+}
+
+void LaunchMenuState::ReplaceRow(size_t row, LaunchRow replacement, i32 value) {
+  if (row >= rows_.size()) {
+    return;
+  }
+  const i32 count = static_cast<i32>(replacement.labels.size());
+  rows_[row] = std::move(replacement);
+  values_[row] = value >= 0 && value < count ? value : rows_[row].current;
 }
 
 bool LaunchMenuState::HasChanges() const {

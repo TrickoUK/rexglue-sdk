@@ -64,6 +64,24 @@ class REX_API LaunchSettings final : public SettingOwner {
               kNoSave);
 };
 
+/**
+ * The saves.* settings (SAVE-MANAGEMENT-PLAN.md). The launch menu's Save set row sets
+ * saves.active; the command line can give it too. Never written to the player's file: the save
+ * set store records the active set.
+ */
+class REX_API SaveSettings final : public SettingOwner {
+ public:
+  SaveSettings() : SettingOwner("saves") {}
+
+  REX_SETTING(std::string, active, "",
+              "The save set to use at this start, by id or name; empty keeps the active one. It "
+              "becomes the active set before the title loads",
+              kNoSave, kLockedInGame);
+};
+
+/** Returns the saves.* settings, registered on the first call. */
+REX_API SaveSettings& GetSaveSettings();
+
 /** One value of an option. A choice sets one or more settings. */
 struct LaunchChoice {
   std::string label;                                       /**< "60 fps". */
@@ -92,6 +110,8 @@ struct LaunchOption {
   /** Optional: the row is greyed out unless the option of this id shows the value needs_value. */
   std::string needs_option = {};
   std::string needs_value = {}; /**< That option's choice label, such as "FSR 1". */
+  /** Optional: A on the row opens this page (the launch run shows it) instead of a next value. */
+  std::string page = {};
   // NOLINTEND(readability-redundant-member-init)
 };
 
@@ -110,6 +130,7 @@ struct LaunchRow {
   bool restart = false; /**< A setting of the row applies only on the next start. */
   std::string needs_option; /**< LaunchOption::needs_option. */
   std::string needs_value;
+  std::string page; /**< LaunchOption::page. */
 };
 
 /** Reads a setting's text and layer for the menu; the registry, or a fake in tests. */
@@ -274,6 +295,12 @@ enum class MenuKey : u8 {
   kStart,    /**< Start: start from anywhere. */
   kBack,     /**< B, Esc: undo this session's changes. */
   kDefaults, /**< Y: reset unlocked rows to their defaults, after a second press. */
+  // The on-screen keyboard's own keys; the launch menu and the prompts ignore them.
+  kX,             /**< X: backspace. */
+  kLeftShoulder,  /**< LB: cursor left. */
+  kRightShoulder, /**< RB: cursor right. */
+  kLeftTrigger,   /**< LT: shift. */
+  kRightTrigger,  /**< RT: symbols. */
 };
 
 /** The menu's state: focus, values, countdown. ImGui only draws it, so it is tested without one. */
@@ -299,6 +326,15 @@ class REX_API LaunchMenuState {
 
   /** Ends the menu when the countdown runs out. */
   void Tick(f64 now);
+
+  /** The row whose page A asked for (LaunchRow::page), once; empty when none was. */
+  std::optional<size_t> TakePageRequest();
+
+  /**
+   * Replaces a row, as a page that changed what it lists leaves it, with the value it shows. The
+   * value it opened with (undo, "changed") is the new row's current one.
+   */
+  void ReplaceRow(size_t row, LaunchRow replacement, i32 value);
 
   Outcome GetOutcome() const { return outcome_; }
   bool IsOpen() const { return outcome_ == Outcome::kOpen; }
@@ -330,6 +366,7 @@ class REX_API LaunchMenuState {
   bool stopped_ = false;
   bool pad_seen_ = false;
   bool confirm_defaults_ = false;
+  std::optional<size_t> page_request_;
   Outcome outcome_ = Outcome::kOpen;
 };
 

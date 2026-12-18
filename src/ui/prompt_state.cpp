@@ -185,6 +185,11 @@ void PromptState::Press(MenuKey key) {
       }
       break;
     case MenuKey::kStart:
+    case MenuKey::kX:
+    case MenuKey::kLeftShoulder:
+    case MenuKey::kRightShoulder:
+    case MenuKey::kLeftTrigger:
+    case MenuKey::kRightTrigger:
       break;
   }
 }

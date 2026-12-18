@@ -22,8 +22,7 @@
 namespace rex::xam {
 
 UserProfile::UserProfile() {
-  // A title rejects any XUID with bits 54 or 55 set (mask 0x00C0000000000000).
-  xuid_ = 0xB13EBABEBABEBABE;
+  xuid_ = kSignedInXuid;
   name_ = "User";
 
   // XPROFILE_GAMER_YAXIS_INVERSION

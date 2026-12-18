@@ -44,7 +44,26 @@ set(REXXAM_SOURCES
 list(TRANSFORM REXXAM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
 add_library(rexxam-objects OBJECT ${REXXAM_SOURCES})
-add_library(rexxam SHARED module_entry.cpp $<TARGET_OBJECTS:rexxam-objects>)
+
+# Save sets and the console save import (SAVE-MANAGEMENT-PLAN.md): built into rexxam, whose content
+# manager imports through them, and into rexapp, whose launch menu runs them before a title loads.
+add_library(rexsaves-objects OBJECT save_sets.cpp)
+set_target_properties(
+  rexsaves-objects
+  PROPERTIES CXX_VISIBILITY_PRESET hidden
+             VISIBILITY_INLINES_HIDDEN ON
+             POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(
+  rexsaves-objects
+  PUBLIC $<BUILD_INTERFACE:${REXGLUE_ROOT}/include> $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
+  PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty
+)
+target_link_libraries(rexsaves-objects PUBLIC rexbase PRIVATE tomlplusplus)
+
+add_library(
+  rexxam SHARED module_entry.cpp $<TARGET_OBJECTS:rexxam-objects> $<TARGET_OBJECTS:rexsaves-objects>
+)
 add_library(rex::xam ALIAS rexxam)
 rex_target_headers(rexxam DIRS xam)
 rexglue_link_host_allocator(rexxam)

@@ -1,0 +1,469 @@
+/**
+ * @file        tests/unit/app/save_sets_page_test.cpp
+ * @brief       The Game management page, its on-screen keyboard, and the launch menu's Save set
+ *              row (SAVE-MANAGEMENT-PLAN.md section 8, menu state machines), driven by scripted
+ *              keys over a fake store
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <algorithm>
+#include <format>
+#include <string>
+#include <vector>
+
+#include <rex/hid/pad.h>
+#include <rex/launch_menu.h>
+#include <rex/string/text.h>
+
+#include "app/save_sets_page.h"
+#include "ui/menu_input.h"
+
+namespace {
+
+using rex::app::NameKeyboard;
+using rex::app::SaveSetsPage;
+using rex::launch::MenuKey;
+using View = SaveSetsPage::View;
+
+/** A store in memory: what the page asked for is recorded. */
+class FakeModel final : public rex::app::ISaveSetsModel {
+ public:
+  FakeModel() {
+    Add("main", "Main save", true);
+    Add("b", "Test level save", false);
+  }
+
+  void Add(std::string id, std::string name, bool active) {
+    rex::saves::SetInfo set;
+    set.id = std::move(id);
+    set.name = std::move(name);
+    set.active = active;
+    sets.push_back(set);
+  }
+
+  std::vector<rex::saves::SetInfo> List() override { return sets; }
+  std::string CheckName(std::string_view name, std::string_view except_id) override {
+    const std::string trimmed = rex::saves::TrimName(name);
+    if (trimmed.empty()) {
+      return "Enter a name.";
+    }
+    for (const auto& set : sets) {
+      if (set.id != except_id && rex::string::utf8_equal_case(set.name, trimmed)) {
+        return "taken";
+      }
+    }
+    return {};
+  }
+  std::string UniqueName(std::string_view base) override {
+    std::string name(base);
+    for (int n = 2; !CheckName(name, {}).empty(); ++n) {
+      name = std::format("{} ({})", base, n);
+    }
+    return name;
+  }
+  std::string CheckCanAdd() override { return sets.size() >= limit ? "limit" : ""; }
+  std::string Details(std::string_view id) override { return std::format("details {}", id); }
+  rex::Result<std::string> Create(std::string_view name) override {
+    calls.push_back(std::format("create {}", name));
+    Add(std::format("n{}", sets.size()), std::string(name), false);
+    return sets.back().id;
+  }
+  rex::Result<std::string> Duplicate(std::string_view id, std::string_view name) override {
+    calls.push_back(std::format("duplicate {} {}", id, name));
+    Add(std::format("d{}", sets.size()), std::string(name), false);
+    return sets.back().id;
+  }
+  rex::Result<void> Rename(std::string_view id, std::string_view name) override {
+    calls.push_back(std::format("rename {} {}", id, name));
+    for (auto& set : sets) {
+      if (set.id == id) {
+        set.name = std::string(name);
+      }
+    }
+    return rex::Ok();
+  }
+  rex::Result<void> Delete(std::string_view id, std::string_view picked) override {
+    calls.push_back(std::format("delete {} picked {}", id, picked));
+    std::erase_if(sets, [&](const auto& set) { return set.id == id; });
+    return rex::Ok();
+  }
+  rex::app::SaveSetsImport Waiting() override { return waiting; }
+  std::string DefaultImportName() override { return "Xbox save 18 Dec 2026"; }
+  rex::Result<rex::saves::ImportIntoSetsResult> ImportNew(std::string_view name) override {
+    calls.push_back(std::format("import new {}", name));
+    Add("imp", std::string(name), false);
+    rex::saves::ImportIntoSetsResult result;
+    result.set_ids = {"imp"};
+    result.imported = 1;
+    result.message = "1 save imported.";
+    return result;
+  }
+  rex::Result<rex::saves::ImportIntoSetsResult> ImportActive() override {
+    calls.push_back("import active");
+    rex::saves::ImportIntoSetsResult result;
+    result.imported = 1;
+    result.message = "1 save imported into 'Main save'.";
+    return result;
+  }
+
+  std::vector<rex::saves::SetInfo> sets;
+  std::vector<std::string> calls;
+  size_t limit = 20;
+  rex::app::SaveSetsImport waiting;
+};
+
+void PressAll(SaveSetsPage& page, std::initializer_list<MenuKey> keys) {
+  for (const MenuKey key : keys) {
+    page.Press(key);
+  }
+}
+
+// Moves the keyboard's focus to a character key by the d-pad, as a player would, and types it.
+void TypeByPad(NameKeyboard& keyboard, rex::u32 row, rex::u32 key) {
+  while (keyboard.GetFocusRow() != row) {
+    keyboard.Press(MenuKey::kUp);
+  }
+  while (keyboard.GetFocusKey() != key) {
+    keyboard.Press(MenuKey::kRight);
+  }
+  keyboard.Press(MenuKey::kAccept);
+}
+
+}  // namespace
+
+// ---- keyboard ----
+
+REX_TEST_CASE("save sets keyboard: opens on Done, so a default name is one press",
+              "[app][savesets]") {
+  NameKeyboard keyboard("Name", "New save");
+  CHECK(keyboard.GetFocusRow() == NameKeyboard::kRows - 1);
+  CHECK(keyboard.GetAction(keyboard.GetFocusRow(), keyboard.GetFocusKey()) ==
+        NameKeyboard::Action::kDone);
+  keyboard.Press(MenuKey::kAccept);
+  CHECK(keyboard.GetOutcome() == NameKeyboard::Outcome::kDone);
+  CHECK(keyboard.GetText() == "New save");
+}
+
+REX_TEST_CASE("save sets keyboard: typing, capitals at word starts, shift, symbols, space",
+              "[app][savesets]") {
+  NameKeyboard keyboard("Name", "");
+  TypeByPad(keyboard, 1, 9);           // T: a capital at the start
+  TypeByPad(keyboard, 0, 4);           // e
+  keyboard.Press(MenuKey::kDefaults);  // Y: space
+  TypeByPad(keyboard, 1, 1);           // L: a capital after a space
+  TypeByPad(keyboard, 2, 6);           // 0
+  CHECK(keyboard.GetText() == "Te L0");
+  keyboard.Press(MenuKey::kLeftTrigger);  // LT: shift stays on
+  TypeByPad(keyboard, 0, 0);
+  TypeByPad(keyboard, 0, 1);
+  CHECK(keyboard.GetText() == "Te L0AB");
+  keyboard.Press(MenuKey::kLeftTrigger);
+  TypeByPad(keyboard, 0, 2);
+  CHECK(keyboard.GetText() == "Te L0ABc");
+  keyboard.Press(MenuKey::kRightTrigger);  // RT: symbols
+  CHECK(keyboard.IsSymbols());
+  CHECK(keyboard.GetLabel(0, 0) == "(");
+  TypeByPad(keyboard, 0, 0);
+  CHECK(keyboard.GetText() == "Te L0ABc(");
+  keyboard.Press(MenuKey::kRightTrigger);
+  CHECK(keyboard.GetLabel(0, 0) == "a");
+}
+
+REX_TEST_CASE("save sets keyboard: cursor, backspace at the start, the length limit",
+              "[app][savesets]") {
+  NameKeyboard keyboard("Name", "abc", 5);
+  keyboard.Press(MenuKey::kLeftShoulder);
+  keyboard.Press(MenuKey::kLeftShoulder);
+  CHECK(keyboard.GetCursor() == 1);
+  keyboard.Press(MenuKey::kX);
+  CHECK(keyboard.GetText() == "bc");
+  CHECK(keyboard.GetCursor() == 0);
+  keyboard.Press(MenuKey::kX);  // nothing before the cursor
+  CHECK(keyboard.GetText() == "bc");
+  keyboard.Type("XYZ!");  // at the cursor, up to the limit of 5
+  CHECK(keyboard.GetText() == "XYZbc");
+  CHECK_FALSE(keyboard.GetError().empty());
+  keyboard.Press(MenuKey::kRightShoulder);
+  keyboard.Press(MenuKey::kRightShoulder);
+  keyboard.Press(MenuKey::kRightShoulder);
+  CHECK(keyboard.GetCursor() == 5);
+  // Typed text keeps printable ASCII only.
+  NameKeyboard typed("Name", "");
+  typed.Type("a\tb\x01");
+  CHECK(typed.GetText() == "ab");
+  // Backspace removes a whole character of a name read from set.toml.
+  NameKeyboard utf8("Name", "S\xC3\xA9");
+  utf8.Backspace();
+  CHECK(utf8.GetText() == "S");
+}
+
+REX_TEST_CASE("save sets keyboard: B cancels, Start is done, Refuse opens it again",
+              "[app][savesets]") {
+  NameKeyboard keyboard("Name", "x");
+  keyboard.Press(MenuKey::kStart);
+  CHECK(keyboard.GetOutcome() == NameKeyboard::Outcome::kDone);
+  keyboard.Refuse("taken");
+  CHECK(keyboard.GetOutcome() == NameKeyboard::Outcome::kOpen);
+  CHECK(keyboard.GetError() == "taken");
+  keyboard.Press(MenuKey::kBack);
+  CHECK(keyboard.GetOutcome() == NameKeyboard::Outcome::kCanceled);
+}
+
+REX_TEST_CASE("save sets keyboard: the wide row moves by its keys and wraps", "[app][savesets]") {
+  NameKeyboard keyboard("Name", "");
+  keyboard.Press(MenuKey::kRight);
+  CHECK(keyboard.GetFocusKey() == 0);  // from Done round to Shift
+  keyboard.Press(MenuKey::kUp);
+  CHECK(keyboard.GetFocusRow() == 3);
+  CHECK(keyboard.GetFocusKey() == 0);
+  keyboard.Press(MenuKey::kDown);
+  keyboard.Press(MenuKey::kLeft);
+  CHECK(keyboard.GetAction(keyboard.GetFocusRow(), keyboard.GetFocusKey()) ==
+        NameKeyboard::Action::kDone);
+}
+
+// ---- page ----
+
+REX_TEST_CASE("save sets page: New makes a set from a typed name; a taken name is refused",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  CHECK(page.GetFocus() == 0);
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown});
+  REQUIRE(page.IsNewFocused());
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetText() == "New save");
+  // Done on a taken name stays open and says why.
+  while (page.GetKeyboard()->GetLength() > 0) {
+    page.Press(MenuKey::kX);
+  }
+  page.Type("main save");
+  page.Press(MenuKey::kStart);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetError() == "taken");
+  page.Press(MenuKey::kX);
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls == std::vector<std::string>{"create main sav"});
+  CHECK(page.GetSets()[static_cast<size_t>(page.GetFocus())].name == "main sav");
+  CHECK(page.IsOpen());
+}
+
+REX_TEST_CASE("save sets page: an empty name is refused; cancel does nothing", "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  while (page.GetKeyboard()->GetLength() > 0) {
+    page.Press(MenuKey::kX);
+  }
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetKeyboard()->GetError() == "Enter a name.");
+  page.Press(MenuKey::kBack);
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls.empty());
+}
+
+REX_TEST_CASE("save sets page: the action list renames, duplicates and picks a set",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  page.Press(MenuKey::kDown);  // Test level save
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kActions);
+  CHECK(page.GetChoices().size() == 5);
+  PressAll(page, {MenuKey::kDown, MenuKey::kAccept});  // Rename
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetText() == "Test level save");
+  page.Type(" 2");
+  page.Press(MenuKey::kStart);
+  CHECK(model.calls.back() == "rename b Test level save 2");
+
+  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetText() == "Test level save 2 copy");
+  page.Press(MenuKey::kAccept);  // Done is focused
+  CHECK(model.calls.back() == "duplicate b Test level save 2 copy");
+
+  // Use for this start closes the page with that set picked; nothing is switched.
+  page.Press(MenuKey::kAccept);
+  page.Press(MenuKey::kAccept);
+  CHECK_FALSE(page.IsOpen());
+  CHECK(page.GetPicked() != "main");
+  CHECK(model.calls.size() == 2);
+}
+
+REX_TEST_CASE("save sets page: delete asks first with Keep focused, and refuses sets in use",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "b");
+  // The set picked for this start, which the page opens on.
+  REQUIRE(page.GetFocus() == 1);
+  page.Press(MenuKey::kAccept);
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  CHECK(page.GetView() == View::kList);
+  CHECK(page.IsStatusError());
+  // The active set.
+  PressAll(page, {MenuKey::kUp, MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                  MenuKey::kAccept});
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls.empty());
+
+  model.Add("c", "Spare", false);
+  SaveSetsPage other(model, "main");
+  PressAll(other, {MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(other, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  REQUIRE(other.GetView() == View::kConfirmDelete);
+  CHECK(other.GetChoiceFocus() == 0);
+  CHECK(other.GetChoices()[0] == "Keep");
+  other.Press(MenuKey::kAccept);  // Keep
+  CHECK(other.GetView() == View::kList);
+  CHECK(model.calls.empty());
+  PressAll(other,
+           {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  REQUIRE(other.GetView() == View::kConfirmDelete);
+  PressAll(other, {MenuKey::kRight, MenuKey::kAccept});
+  CHECK(model.calls == std::vector<std::string>{"delete c picked main"});
+  CHECK(other.GetSets().size() == 2);
+}
+
+REX_TEST_CASE("save sets page: New and Duplicate say so at the limit", "[app][savesets]") {
+  FakeModel model;
+  model.limit = 2;
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  CHECK(page.GetView() == View::kList);
+  CHECK(page.GetStatus() == "limit");
+  PressAll(page,
+           {MenuKey::kUp, MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  CHECK(page.GetView() == View::kList);
+  CHECK(page.GetStatus() == "limit");
+  CHECK(model.calls.empty());
+}
+
+REX_TEST_CASE("save sets page: import into a new named set, then use it for this start",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown});
+  REQUIRE(page.IsImportFocused());
+  page.Press(MenuKey::kAccept);
+  CHECK(page.GetView() == View::kList);  // nothing waits
+  CHECK(page.IsStatusError());
+
+  model.waiting.lines = {"Made-up save   SLOT1   10 KB"};
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kImport);
+  CHECK(page.GetChoiceFocus() == 0);  // a new set by default
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetText() == "Xbox save 18 Dec 2026");
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kUseImported);
+  CHECK(model.calls == std::vector<std::string>{"import new Xbox save 18 Dec 2026"});
+  page.Press(MenuKey::kAccept);  // Yes
+  CHECK_FALSE(page.IsOpen());
+  CHECK(page.GetPicked() == "imp");
+}
+
+REX_TEST_CASE("save sets page: import into the active set, and B leaves the page",
+              "[app][savesets]") {
+  FakeModel model;
+  model.waiting.lines = {"one"};
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(page, {MenuKey::kDown, MenuKey::kAccept});
+  CHECK(model.calls == std::vector<std::string>{"import active"});
+  CHECK(page.GetView() == View::kList);
+  CHECK(page.IsOpen());
+  page.Press(MenuKey::kBack);
+  CHECK_FALSE(page.IsOpen());
+  CHECK(page.GetPicked() == "main");
+}
+
+REX_TEST_CASE("save sets page: no import when the title ID cannot be read", "[app][savesets]") {
+  FakeModel model;
+  model.waiting.unavailable = "no title ID";
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  CHECK(page.GetView() == View::kList);
+  CHECK(page.GetStatus() == "no title ID");
+}
+
+// ---- the main menu's row ----
+
+REX_TEST_CASE("save sets row: left/right picks a set, B undoes it, A asks for the page",
+              "[app][savesets]") {
+  rex::launch::LaunchRow row;
+  row.id = "save_set";
+  row.label = "Save set";
+  row.labels = {"Main save", "Test level save"};
+  row.notes = {"active", ""};
+  row.current = 0;
+  row.base = 0;
+  row.page = "game_management";
+  rex::launch::LaunchMenuState state({row}, 10, 0.0);
+  state.Press(MenuKey::kUp, 0.1);
+  REQUIRE(state.GetFocus() == 0);
+  state.Press(MenuKey::kRight, 0.2);
+  CHECK(state.GetValue(0) == 1);
+  CHECK(state.IsChanged(0));
+  state.Press(MenuKey::kBack, 0.3);
+  CHECK(state.GetValue(0) == 0);
+  CHECK_FALSE(state.TakePageRequest());
+  state.Press(MenuKey::kAccept, 0.4);
+  CHECK(state.GetValue(0) == 0);  // A opens the page, it does not step the value
+  CHECK(state.TakePageRequest() == std::optional<size_t>(0));
+  CHECK_FALSE(state.TakePageRequest());
+  CHECK(state.IsOpen());
+
+  // The page made a set and picked it: the row is replaced, its pick shown as a change.
+  row.labels = {"Main save", "Test level save", "New save"};
+  row.notes = {"active", "", ""};
+  state.ReplaceRow(0, row, 2);
+  CHECK(state.GetValue(0) == 2);
+  CHECK(state.IsChanged(0));
+  state.Press(MenuKey::kBack, 0.5);
+  CHECK(state.GetValue(0) == 0);
+}
+
+REX_TEST_CASE("save sets row: input on the page stops the countdown", "[app][savesets]") {
+  rex::launch::LaunchMenuState state({}, 10, 0.0);
+  REQUIRE(state.GetSecondsLeft(1.0));
+  state.Touch(2.0);  // what the launch run does for every key on the page
+  CHECK_FALSE(state.GetSecondsLeft(3.0));
+  state.Tick(20.0);
+  CHECK(state.IsOpen());
+}
+
+REX_TEST_CASE("save sets row: the keyboard's pad keys and the trigger edges", "[app][savesets]") {
+  using namespace rex::hid;
+  rex::ui::MenuExtraKeys keys;
+  rex::ui::MenuPads pads;
+  pads.left_trigger = 255;  // held as the reader starts: no press
+  CHECK(keys.Read(pads, 0).empty());
+  pads.left_trigger = 0;
+  CHECK(keys.Read(pads, 0).empty());
+  pads.left_trigger = 200;
+  CHECK(keys.Read(pads, 0) == std::vector<MenuKey>{MenuKey::kLeftTrigger});
+  pads.left_trigger = 100;  // not let go far enough
+  CHECK(keys.Read(pads, 0).empty());
+  pads.left_trigger = 200;
+  CHECK(keys.Read(pads, 0).empty());
+  pads.right_trigger = 255;
+  CHECK(keys.Read(pads, kPadX | kPadLeftShoulder) ==
+        std::vector<MenuKey>{MenuKey::kX, MenuKey::kLeftShoulder, MenuKey::kRightTrigger});
+  // The launch menu's own reader still gives no key for X: it only stops the countdown.
+  rex::launch::PadKeyReader reader;
+  bool other = false;
+  CHECK(reader.Sample(0, 0, 0, 0.0, &other).empty());
+  CHECK(reader.Sample(kPadX, 0, 0, 0.1, &other).empty());
+  CHECK(other);
+}

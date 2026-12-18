@@ -21,6 +21,7 @@
 #include <imgui.h>
 
 #include <rex/hid/input_system.h>
+#include <rex/hid/pad.h>
 #include <rex/launch_menu.h>
 #include <rex/types.h>
 
@@ -59,6 +60,8 @@ struct MenuPads {
   u16 presses = 0; /**< Went down since the last read, short taps too (PadView::kUI only). */
   i32 x = 0;
   i32 y = 0;
+  u8 left_trigger = 0; /**< The most pressed of any pad. */
+  u8 right_trigger = 0;
 };
 
 enum class PadView : u8 {
@@ -73,6 +76,8 @@ inline MenuPads ReadMenuPads(hid::IInputSystem* input, PadView view) {
   }
   const auto merge = [&pads](const hid::PadState& state) {
     pads.buttons |= state.buttons;
+    pads.left_trigger = std::max(pads.left_trigger, state.left_trigger);
+    pads.right_trigger = std::max(pads.right_trigger, state.right_trigger);
     const i32 x = state.thumb_lx;
     const i32 y = state.thumb_ly;
     if (std::abs(x) + std::abs(y) > std::abs(pads.x) + std::abs(pads.y)) {
@@ -143,6 +148,52 @@ class MenuPadReader {
   bool pad_seen_ = false;
   u16 held_ = 0;
   u16 pressed_ = 0;
+};
+
+/**
+ * The on-screen keyboard's own pad keys (X, LB, RB, LT, RT) from a read of MenuPadReader: buttons
+ * that went down, and triggers pulled past half way (again once let go below a quarter).
+ */
+class MenuExtraKeys {
+ public:
+  std::vector<launch::MenuKey> Read(const MenuPads& pads, u16 pressed) {
+    using launch::MenuKey;
+    std::vector<MenuKey> keys;
+    if (pressed & hid::kPadX) {
+      keys.push_back(MenuKey::kX);
+    }
+    if (pressed & hid::kPadLeftShoulder) {
+      keys.push_back(MenuKey::kLeftShoulder);
+    }
+    if (pressed & hid::kPadRightShoulder) {
+      keys.push_back(MenuKey::kRightShoulder);
+    }
+    const auto trigger = [&keys](u8 value, bool& down, MenuKey key) {
+      if (!down && value >= kPull) {
+        down = true;
+        keys.push_back(key);
+      } else if (down && value < kRelease) {
+        down = false;
+      }
+    };
+    if (first_) {
+      // A trigger held as the reader starts is no press.
+      first_ = false;
+      left_down_ = pads.left_trigger >= kPull;
+      right_down_ = pads.right_trigger >= kPull;
+      return keys;
+    }
+    trigger(pads.left_trigger, left_down_, MenuKey::kLeftTrigger);
+    trigger(pads.right_trigger, right_down_, MenuKey::kRightTrigger);
+    return keys;
+  }
+
+ private:
+  static constexpr u8 kPull = 128;
+  static constexpr u8 kRelease = 64;
+  bool first_ = true;
+  bool left_down_ = false;
+  bool right_down_ = false;
 };
 
 /**

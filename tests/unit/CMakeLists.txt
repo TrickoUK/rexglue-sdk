@@ -198,6 +198,7 @@ add_executable(
   app/early_settings_test.cpp
   app/game_files_check_test.cpp
   app/launch_menu_test.cpp
+  app/save_sets_page_test.cpp
   app/tool_action_test.cpp
   base/cli_arg_list_test.cpp
   base/settings_test.cpp
@@ -254,6 +255,7 @@ add_executable(
   kernel/module_object_test.cpp
   xam/achievement_manager_test.cpp
   xam/content_package_test.cpp
+  xam/save_sets_test.cpp
   kernel/xcontent_test.cpp
   kernel/xdbf_test.cpp
   kernel/xstatus_test.cpp
@@ -360,6 +362,7 @@ target_sources(
           $<TARGET_OBJECTS:rexui-objects>
           $<TARGET_OBJECTS:rexfilesystem-objects>
           $<TARGET_OBJECTS:rexinstall-objects>
+          $<TARGET_OBJECTS:rexsaves-objects>
 )
 
 # The DXBC translator, which the D3D12 driver builds into its own module.

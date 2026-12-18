@@ -62,6 +62,14 @@ class REX_API InstanceLock : public MoveOnly {
    */
   [[nodiscard]] static Result<InstanceLock> Acquire(std::string_view name);
 
+  /**
+   * Takes the lock of a file, created when missing: one holder at a time across processes, a
+   * second open of the same file in this process included. The file is left in place.
+   *
+   * @return The held lock, or an error as Acquire's.
+   */
+  [[nodiscard]] static Result<InstanceLock> AcquireFile(const std::filesystem::path& path);
+
  private:
   explicit InstanceLock(std::unique_ptr<detail::LockHandle> handle);
   std::unique_ptr<detail::LockHandle> handle_;

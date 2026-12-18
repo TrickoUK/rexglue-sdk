@@ -21,10 +21,16 @@ namespace rex::platform {
 
 struct detail::LockHandle {
   HANDLE mutex = nullptr;
+  HANDLE file = INVALID_HANDLE_VALUE;
   ~LockHandle() {
     if (mutex) {
       ReleaseMutex(mutex);
       CloseHandle(mutex);
+    }
+    if (file != INVALID_HANDLE_VALUE) {
+      OVERLAPPED overlapped{};
+      UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &overlapped);
+      CloseHandle(file);
     }
   }
 };
@@ -44,6 +50,27 @@ Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->mutex = mutex;
+  return InstanceLock(std::move(handle));
+}
+
+Result<InstanceLock> InstanceLock::AcquireFile(const std::filesystem::path& path) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return Err<InstanceLock>(ErrorCategory::kPlatform,
+                             std::format("CreateFileW failed ({})", GetLastError()));
+  }
+  OVERLAPPED overlapped{};
+  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD,
+                  &overlapped)) {
+    CloseHandle(file);
+    return Err<InstanceLock>(ErrorCategory::kPlatform,
+                             std::format("another holder has '{}'", path.string()),
+                             ERROR_ALREADY_EXISTS);
+  }
+  auto handle = std::make_unique<detail::LockHandle>();
+  handle->file = file;
   return InstanceLock(std::move(handle));
 }
 

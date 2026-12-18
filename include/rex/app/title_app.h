@@ -215,6 +215,21 @@ class REX_APP_API TitleApp : public App {
    * the next start.
    */
   bool RunLaunchMenu();
+  /**
+   * Finishes a save set switch that was cut off (SAVE-MANAGEMENT-PLAN.md section 6), at every
+   * first launch, menu or not. Reads only when there is none.
+   *
+   * @return Why the launch must stop (the switch cannot be finished), empty when it may go on.
+   */
+  std::string FinishSaveSetSwitch();
+  /**
+   * Makes the set saves.active names (the launch menu's row, or the command line) active before
+   * the title loads, and notes it played. Does nothing when no set was asked for and the menu did
+   * not open the store.
+   *
+   * @return False when the launch must not go on: a switch that cannot be finished.
+   */
+  bool ApplySaveSetChoice();
   /** Imports the waiting saves of the loaded title when title.import_saves asks for it, once. */
   void ImportWaitingSaves(rex::kernel::TitleRuntime& title);
 

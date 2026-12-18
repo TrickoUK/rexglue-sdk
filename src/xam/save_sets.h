@@ -1,0 +1,238 @@
+/**
+ * @file        xam/save_sets.h
+ * @brief       Named save sets of a user folder (SAVE-MANAGEMENT-PLAN.md): the active set stays
+ *              where saves always were, the others are parked under saves/<id>/data/
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <rex/filesystem/stfs.h>
+#include <rex/platform/process.h>
+#include <rex/result.h>
+#include <rex/types.h>
+#include <rex/utility.h>
+#include <rex/xam/content_manager.h>
+
+namespace rex::filesystem {
+class IFileSystemFactory;
+}  // namespace rex::filesystem
+
+namespace rex::saves {
+
+inline constexpr std::string_view kSavesDirName = "saves";
+inline constexpr std::string_view kMainSetId = "main";
+inline constexpr std::string_view kMainSetName = "Main save";
+inline constexpr size_t kMaxSets = 20;
+inline constexpr size_t kMaxNameLength = 32; /**< In characters (code points). */
+inline constexpr size_t kDeletedSetsKept = 5;
+
+/**
+ * True for an entry name at the user root that belongs to a save set: a profile folder (16 hex
+ * digits, not the shared all-zero one that holds add-ons) or a title folder (8 hex digits, the
+ * title-specific profile settings). The one definition of what a set holds.
+ */
+bool IsSetPathName(std::string_view name);
+
+/** The set paths (folders only) under a root, sorted. */
+std::vector<std::string> ListSetPaths(const std::filesystem::path& root);
+
+/** A name with the spaces at both ends removed. */
+std::string TrimName(std::string_view name);
+
+/** Counts the characters (UTF-8 code points) of a text. */
+size_t CountCharacters(std::string_view text);
+
+/** One save set, as the menu lists it. */
+struct SetInfo {
+  std::string id;
+  std::string name;
+  std::string source;      /**< existing, new, copy, console-import, recovered. */
+  std::string source_note; /**< "copy of Main save", "Xbox 360 import". */
+  std::string created;     /**< "2026-12-18 15:30:12", local time; may be empty. */
+  std::string last_played; /**< Empty when never played. */
+  bool active = false;
+  bool metadata_damaged = false; /**< set.toml unreadable or missing. */
+  bool data_missing = false;     /**< A parked set without data/: listed as empty. */
+};
+
+/** Test hooks: a stop after a number of steps of an operation, as a crash would leave it. */
+namespace testing {
+/** Fails the operation before step `steps` (0 = before the first). Negative turns it off. */
+void SetFaultAfterSteps(i32 steps);
+/** The steps taken by the last switch, to size a fault sweep. */
+i32 GetStepsTaken();
+}  // namespace testing
+
+/** A console save package waiting in the drop folder, for the page's import list. */
+struct WaitingPackage {
+  std::filesystem::path path;
+  std::string display_name;
+  u64 size = 0;
+  u64 profile_id = 0;
+};
+
+/** What waits in the drop folder for a title. */
+struct WaitingImports {
+  std::vector<WaitingPackage> packages; /**< This title's saves, one per save name. */
+  size_t ignored = 0;                   /**< Other titles, profiles, add-ons: skipped, left. */
+};
+
+/** Lists the saves of a title waiting in a drop folder (done/ not searched). Reads headers only. */
+WaitingImports ListWaitingImports(filesystem::IFileSystemFactory& files,
+                                  const std::filesystem::path& folder, u32 title_id);
+
+/** Where an import writes: a tree laid out as the user folder is. */
+struct SaveTree {
+  std::filesystem::path root;    /**< <root>/<XUID>/<TID>/00000001/<name>/ and its header. */
+  std::filesystem::path backups; /**< backups/: <TID>/<time>/ for replaced saves, staging/. */
+  u64 xuid = 0;
+};
+
+/** Lets the content manager hold a save while it is replaced; empty in the launch menu. */
+struct SaveImportHooks {
+  /** Called before a save folder is replaced; an error skips the package. */
+  std::function<Result<void>(const std::filesystem::path& save_path,
+                             const kernel::XCONTENT_AGGREGATE_DATA& data)>
+      begin;
+  std::function<void(const std::filesystem::path& save_path)> end;
+};
+
+/**
+ * Imports console save packages into a save tree: the body of ContentManager::ImportSaves, usable
+ * before a title loads.
+ *
+ * @param source A package or a folder of them (done/ skipped).
+ * @param consume Moves each package taken into done/<time>/ beside it.
+ * @param accept Optional: only packages it accepts are looked at (the others are not listed).
+ * @param changed Set true when a save was imported.
+ */
+std::vector<xam::SaveImportEntry> ImportSavePackages(
+    filesystem::IFileSystemFactory& files, const std::filesystem::path& source, bool consume,
+    u32 title_id, const SaveTree& tree, const SaveImportHooks& hooks,
+    const std::function<bool(const xam::PackageInfo&)>& accept, bool* changed);
+
+/** The package information a header gives. */
+xam::PackageInfo BuildPackageInfo(const filesystem::XContentPackageHeader& header);
+
+/** What an import into new sets did. */
+struct ImportIntoSetsResult {
+  std::vector<std::string> set_ids; /**< One per console profile that had a save imported. */
+  size_t imported = 0;
+  size_t failed = 0;
+  std::string message; /**< "2 saves imported into 'Xbox save 18 Dec 2026'". */
+};
+
+/**
+ * The save sets of one user folder. Opening takes saves/.lock for the life of the object, so one
+ * process at a time changes them.
+ */
+class SaveSetStore : NonCopyable {
+ public:
+  ~SaveSetStore();
+
+  /** True when saves/switch.toml says a switch was cut off. Reads only. */
+  static bool HasPendingSwitch(const std::filesystem::path& user_root);
+
+  /**
+   * Finishes a switch that was cut off (a crash, a kill), the one thing done at a start without
+   * the menu. Writes nothing when there is no journal.
+   *
+   * @return True when a switch was finished.
+   */
+  static Result<bool> FinishPendingSwitch(const std::filesystem::path& user_root,
+                                          f64 lock_wait_seconds = 5.0);
+
+  /**
+   * Opens the store: takes the lock, finishes a cut-off switch, removes stale temporary sets,
+   * registers the existing folder as "Main save" when there is no store yet, and repairs a
+   * damaged one (SAVE-MANAGEMENT-PLAN.md section 6).
+   *
+   * @param lock_wait_seconds How long to wait for another process's lock.
+   */
+  static Result<std::unique_ptr<SaveSetStore>> Open(const std::filesystem::path& user_root,
+                                                    f64 lock_wait_seconds = 0.0);
+
+  const std::filesystem::path& GetRoot() const { return root_; }
+
+  /** The sets, last played first. */
+  const std::vector<SetInfo>& GetSets() const { return sets_; }
+  const std::string& GetActiveId() const { return active_; }
+  /** A set by id, or by name ignoring case. */
+  const SetInfo* Find(std::string_view id_or_name) const;
+
+  /**
+   * Checks a name for a set: 1 to kMaxNameLength characters after trimming, printable, unique
+   * ignoring case (except_id's own name excepted).
+   *
+   * @return Empty when it may be used, else why not.
+   */
+  std::string CheckName(std::string_view name, std::string_view except_id = {}) const;
+
+  /** base, or base " (2)", " (3)"... the first not taken. */
+  std::string UniqueName(std::string_view base) const;
+
+  /** Why no set can be added now (the limit), empty when one can. */
+  std::string CheckCanAdd() const;
+
+  /** Bytes of a set's files (the live paths of the active one). */
+  u64 GetSize(std::string_view id) const;
+
+  Result<std::string> Create(std::string_view name);
+  Result<std::string> Duplicate(std::string_view id, std::string_view name);
+  Result<void> Rename(std::string_view id, std::string_view name);
+  /** Moves a set to backups/deleted-sets/; refused for the active set and for `picked`. */
+  Result<void> Delete(std::string_view id, std::string_view picked = {});
+  /** Finishes a switch cut off in this process (the lock is held), then reads the sets again. */
+  Result<bool> FinishPending();
+  /** Makes another set active, under the journal. */
+  Result<void> Switch(std::string_view id);
+  /** Notes that a set is played at this start. */
+  void MarkPlayed(std::string_view id);
+
+  /**
+   * Imports this title's waiting saves into new sets, one per console profile, named name (then
+   * "name (2)"...). Packages taken move to done/ in the drop folder.
+   */
+  Result<ImportIntoSetsResult> ImportIntoNewSets(filesystem::IFileSystemFactory& files,
+                                                 const std::filesystem::path& folder, u32 title_id,
+                                                 std::string_view name);
+
+  /** Imports into the active set, replacing saves of the same name (backed up as before). */
+  Result<ImportIntoSetsResult> ImportIntoActive(filesystem::IFileSystemFactory& files,
+                                                const std::filesystem::path& folder, u32 title_id);
+
+  /** Reads the sets again from disk. */
+  void Reload();
+
+ private:
+  SaveSetStore(std::filesystem::path root, platform::InstanceLock lock);
+
+  std::filesystem::path SavesDir() const;
+  std::filesystem::path SetDir(std::string_view id) const;
+  Result<void> Repair();
+  std::string NewId() const;
+  Result<void> WriteSet(const std::filesystem::path& dir, const SetInfo& info,
+                        const std::string& extra) const;
+  Result<void> WriteStore(std::string_view active) const;
+
+  std::filesystem::path root_;
+  platform::InstanceLock lock_;
+  std::vector<SetInfo> sets_;
+  std::string active_;
+};
+
+}  // namespace rex::saves

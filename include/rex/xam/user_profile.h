@@ -90,6 +90,12 @@ struct X_USER_PROFILE_SETTING {
 };
 REX_STATIC_ASSERT_SIZE(X_USER_PROFILE_SETTING, 40);
 
+/**
+ * The XUID of the one signed-in profile: saved games live under <user root>/<this XUID>/. A title
+ * rejects any XUID with bits 54 or 55 set (mask 0x00C0000000000000).
+ */
+inline constexpr u64 kSignedInXuid = 0xB13EBABEBABEBABE;
+
 class UserProfile {
  public:
   /** Byte stream that tracks the guest address of its buffer. */

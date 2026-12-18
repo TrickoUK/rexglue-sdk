@@ -1376,9 +1376,12 @@ REX_TEST_CASE_METHOD(StepFixture, "a waiting save is not imported unless the pla
   // Seen before, so the menu counts down instead of waiting for the player.
   std::ofstream(app.Folder() / "user" / "settings.toml");
   const auto lines = LaunchAndCaptureLog(app);
-  // Offered in the menu, and the countdown leaves it where it is.
+  // Counted in the menu (the Save set row notes it; the import itself is on the Game management
+  // page, SAVE-MANAGEMENT-PLAN.md), and the countdown leaves it where it is.
   CHECK(AnyLine(lines, "launch menu: 1 save(s) waiting to be imported"));
-  CHECK(AnyLine(lines, "Import saves No"));
+  CHECK(AnyLine(lines, "Save set Main save"));
+  CHECK_FALSE(AnyLine(lines, "Import saves"));
+  CHECK(std::filesystem::exists(app.Folder() / "user" / "saves" / "main" / "set.toml"));
   // A "Yes" picked in the menu must not end up in the player's settings file.
   const auto setting = REX_SETTINGS().Find("title.import_saves");
   REQUIRE(setting);

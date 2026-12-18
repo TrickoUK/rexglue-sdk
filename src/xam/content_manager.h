@@ -183,12 +183,6 @@ class ContentManager final : public rex::xam::IContentManager {
   std::optional<std::filesystem::path> FindInPlaceSource(
       u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) const;
   std::optional<u32> FindRunningTitleID() const;
-  // Replaces the save `data` names with the package's files, keeping the old one under
-  // `backup_dir`. Sets `backup` when there was an old save.
-  Result<void> ImportSavePackage(const std::filesystem::path& package_path,
-                                 const PackageInfo& info, kernel::XCONTENT_AGGREGATE_DATA data,
-                                 const std::filesystem::path& backup_dir,
-                                 std::filesystem::path& backup);
   bool IsContentEnabled(u32 title_id, kernel::XContentType content_type,
                         std::string_view file_name) const;
   bool IsContentEnabledLocked(u32 title_id, kernel::XContentType content_type,

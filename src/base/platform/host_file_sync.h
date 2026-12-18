@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 
+#include <rex/platform.h>
 #include <rex/result.h>
 #include <rex/types.h>
 
@@ -50,8 +51,8 @@ namespace rex::platform::detail {
  * @param text The new contents.
  * @return An IO error when a folder, the temporary file, the flush or the rename fails.
  */
-[[nodiscard]] Result<void> WriteHostFileToDisk(const std::filesystem::path& path,
-                                               std::string_view text);
+[[nodiscard]] REX_API Result<void> WriteHostFileToDisk(const std::filesystem::path& path,
+                                                       std::string_view text);
 
 /**
  * Returns the identifier of the calling process.
