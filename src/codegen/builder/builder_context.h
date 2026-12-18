@@ -61,8 +61,8 @@ inline constexpr std::string_view kSyncFromCtx = "@sync_from_ctx";
 /**
  * Flush mode state of the host floating point control register. kUnknown is the initial state and
  * the state after a function call, so the next FP or VMX instruction emits a conditional mode
- * check. kFPU preserves denormals and rounds by FPSCR RN. kVMX follows the VSCR non Java bit and,
- * with vmx_round_nearest, rounds to nearest.
+ * check. kFPU preserves denormals and rounds by FPSCR RN. kVMX follows the VSCR non Java bit and
+ * rounds to nearest (by RN instead when a title opts out with vmx_round_nearest = false).
  */
 enum class CSRState : u8 { kUnknown, kFPU, kVMX };
 
@@ -250,8 +250,8 @@ struct BuilderContext {
   /**
    * Emits the CSR mode change if needed.
    *
-   * @param enable true for VMX mode (flush follows the VSCR NJ bit, round to nearest with
-   *     vmx_round_nearest), false for FPU mode (no flush, the guest RN)
+   * @param enable true for VMX mode (flush follows the VSCR NJ bit, round to nearest unless
+   *     vmx_round_nearest = false), false for FPU mode (no flush, the guest RN)
    */
   void EmitSetFlushMode(bool enable);
 

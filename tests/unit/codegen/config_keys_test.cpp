@@ -116,6 +116,19 @@ REX_TEST_CASE("A table that uses only known keys has no warnings", "[codegen][co
   CHECK(loaded.config.load_warnings.empty());
 }
 
+REX_TEST_CASE("vmx_round_nearest is on unless the manifest opts out", "[codegen][config][keys]") {
+  const auto unset = LoadBody("");
+  REQUIRE(unset.ok);
+  CHECK(unset.config.vmx_round_nearest);
+  const auto off = LoadBody("vmx_round_nearest = false\n");
+  REQUIRE(off.ok);
+  CHECK_FALSE(off.config.vmx_round_nearest);
+  CHECK(off.config.load_warnings.empty());
+  const auto on = LoadBody("vmx_round_nearest = true\n");
+  REQUIRE(on.ok);
+  CHECK(on.config.vmx_round_nearest);
+}
+
 REX_TEST_CASE("A vector math key set to exact applies only to its instruction",
               "[codegen][config][keys]") {
   const auto defaults = LoadBody("");

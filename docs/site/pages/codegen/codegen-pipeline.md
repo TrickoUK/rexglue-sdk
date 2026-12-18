@@ -127,7 +127,7 @@ Codegen splits the functions of a binary across numbered source files of about `
 
 ## Optimizations
 
-Codegen always applies tail calls and the memory access classes below. The rest are flags in the manifest (see [Register and Codegen Flags](../reference/manifest.md#register-and-codegen-flags)). Each flag defaults to false, and `rexglue init` writes none of them.
+Codegen always applies tail calls and the memory access classes below. The rest are flags in the manifest (see [Register and Codegen Flags](../reference/manifest.md#register-and-codegen-flags)). Each flag defaults to false except `vmx_round_nearest` (true), and `rexglue init` writes none of them.
 
 | Flag | Effect | Caution |
 |---|---|---|
@@ -136,7 +136,7 @@ Codegen always applies tail calls and the memory access classes below. The rest 
 | `forward_stack_stores` | Reuses a value stored on the stack without a memory read. See [Stack Slot Forwarding](#stack-slot-forwarding). | |
 | `skip_lr` | Removes link register reads and writes. | Breaks a game that reads the link register as data. |
 | `skip_msr` | Removes machine state register reads and updates. | Breaks a game that reads the interrupt enable bit. |
-| `vmx_round_nearest` | VMX float instructions round to nearest whatever FPSCR RN holds (the AltiVec PEM rule, as Xenia does; unverified on Xenon VMX128). | The two settings differ only after a game sets RN to another mode (counted in the `fpscr:` line at exit). |
+| `vmx_round_nearest` | On by default: VMX float instructions round to nearest whatever FPSCR RN holds (the AltiVec PEM rule, as Xenia does; unverified on Xenon VMX128). Default since 2026-12-18, after an on/off A/B showed no visible difference and no measurable cost. | `vmx_round_nearest = false` opts a title out (VMX rounds by RN). The two settings differ only after a game sets RN to another mode (counted in the `fpscr:` line at exit). |
 
 `[vector_math]` defaults to fast, which differs from the console in rounding. See [Vector Math](#vector-math).
 

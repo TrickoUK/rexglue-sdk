@@ -143,7 +143,7 @@ Addresses in `longjmp_address`, `setjmp_address`, `[mmio]`, `[shim]` and `[funct
 
 ### Register and Codegen Flags
 
-Each flag is a boolean and defaults to `false`. See [Optimizations](../codegen/codegen-pipeline.md#optimizations) for what each one changes in the generated code.
+Each flag is a boolean and defaults to `false`, except `vmx_round_nearest` (default `true`). See [Optimizations](../codegen/codegen-pipeline.md#optimizations) for what each one changes in the generated code.
 
 `ctx` is the `PPCContext`, the guest register state that every recompiled function receives. A flag that keeps a register in a local uses a C++ local variable instead of the field of `ctx`.
 
@@ -158,7 +158,7 @@ Each flag is a boolean and defaults to `false`. See [Optimizations](../codegen/c
 | `non_argument_as_local` | Keeps `r0`, `r11`, `r12`, `f0` and `v32` to `v63` in locals. |
 | `non_volatile_as_local` | Keeps `r14` to `r31`, `f14` to `f31`, `v14` to `v31` and `v64` to `v127` in locals, except in the functions listed under [Restore Exits](../codegen/codegen-pipeline.md#restore-exits-and-millicode). |
 | `forward_stack_stores` | Makes a load through `r1` reuse the value of an earlier write in the same basic block to the same `r1` offset with the same width, instead of reading guest memory. |
-| `vmx_round_nearest` | Makes VMX float instructions round to nearest whatever the scalar FPSCR RN field holds, while the FPU keeps RN. The rule is documented for AltiVec (AltiVec PEM, Motorola/Freescale), Xenia does the same (fixed VMX MXCSR); unverified on Xenon VMX128. Off by default, VMX float code rounds in the mode RN set: the two differ only after a game sets RN to another mode, and the FPU/VMX mode switches cost a little more with it on. A warning at the first such write, and the line `fpscr: N guest writes changed the rounding mode to one other than round to nearest` at exit, say whether a game does. |
+| `vmx_round_nearest` | Default `true`: VMX float instructions round to nearest whatever the scalar FPSCR RN field holds, while the FPU keeps RN. The rule is documented for AltiVec (AltiVec PEM, Motorola/Freescale) and Xenia does the same (fixed VMX MXCSR); it is unverified on Xenon VMX128. On by default since 2026-12-18: an on/off A/B on a game that sets RN showed no visible or behaviour difference and no measurable cost. `vmx_round_nearest = false` opts a title out: VMX float code then rounds in the mode RN set. The two differ only after a game sets RN to another mode: a warning at the first such write, and the line `fpscr: N guest writes changed the rounding mode to one other than round to nearest` at exit, say whether a game does. |
 | `generate_exception_handlers` | Wraps functions that have SEH scopes in exception handlers. See [Exception Scopes](../codegen/generated-code.md#exception-scopes). |
 
 ### `[analysis]`

@@ -40,9 +40,9 @@ def load_gaps():
                                    the generator that leaves the case alone leaves the entry valid)
       expect <n>                   the number of cases the entries leave out: --check fails on another number
       requires <option> case <file> <key>  # reason
-                                   a gap of the default codegen only: the case stays in the file with a
-                                   `#_ REQUIRES <option>` line, so the default test set (ppc.*) leaves it out and
-                                   the set recompiled with the option (ppc_rn.* for vmx_round_nearest) runs it
+                                   a gap of the codegen without the option only: the case stays in the file with a
+                                   `#_ REQUIRES <option>` line, so the sets recompiled with the option run it (ppc.*,
+                                   the default, for vmx_round_nearest) and the others leave it out (ppc_off.*)
       expect-requires <n>          the number of cases the requires entries mark
     """
     mnemonics, cases, expect = {}, {}, None

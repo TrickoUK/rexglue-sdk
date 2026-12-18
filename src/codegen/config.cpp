@@ -143,7 +143,7 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
             "non_volatile_as_local");
   MergeBool(cfg.forward_stack_stores, root["forward_stack_stores"].value_or(false),
             has_bool("forward_stack_stores"), "forward_stack_stores");
-  MergeBool(cfg.vmx_round_nearest, root["vmx_round_nearest"].value_or(false),
+  MergeBool(cfg.vmx_round_nearest, root["vmx_round_nearest"].value_or(true),
             has_bool("vmx_round_nearest"), "vmx_round_nearest");
   MergeBool(cfg.generate_exception_handlers, root["generate_exception_handlers"].value_or(false),
             has_bool("generate_exception_handlers"), "generate_exception_handlers");

@@ -17,6 +17,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,12 +45,15 @@ constexpr u32 kNop = 0x60000000;
 constexpr u32 kBeqSkipOne = 0x41820008;
 constexpr u32 kBeqSkipTwo = 0x4182000C;
 constexpr u32 kBneBackTwo = 0x4082FFF8;
-constexpr std::string_view kDisable = "DisableFlushMode();";
-constexpr std::string_view kSet = "ctx.fpscr.SetFlushMode(ctx.vscr.nj);";
+// The default codegen (vmx_round_nearest on): VMX mode rounds to nearest, FPU mode brings RN back
+constexpr std::string_view kEnterFpu = "EnterFpuMode();";
 constexpr std::string_view kEnterVmx = "ctx.fpscr.EnterVmxMode(ctx.vscr.nj);";
+// The opt-out (vmx_round_nearest = false): the mode switches only set the flush mode
+constexpr std::string_view kSet = "ctx.fpscr.SetFlushMode(ctx.vscr.nj);";
 
 std::string EmitFunction(std::string_view name, std::initializer_list<u32> words,
-                         bool vmx_round_nearest = false, rex::log::LogCaptureSink* sink = nullptr,
+                         std::optional<bool> vmx_round_nearest = std::nullopt,
+                         rex::log::LogCaptureSink* sink = nullptr,
                          u64* sink_start = nullptr) {
   const rex::test::TempFolder folder(std::string("rexglue_flush_mode_") + std::string(name) + "_");
   const fs::path& root = folder.path;
@@ -60,7 +64,9 @@ std::string EmitFunction(std::string_view name, std::initializer_list<u32> words
   RecompilerConfig config;
   config.project_name = "testproj";
   config.out_directory_path = "generated";
-  config.vmx_round_nearest = vmx_round_nearest;
+  if (vmx_round_nearest) {
+    config.vmx_round_nearest = *vmx_round_nearest;  // otherwise the config default, what games get
+  }
   CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
   ctx.SetConfigDir(root);
   ctx.GetAnalysisState().format = "xex";
@@ -107,37 +113,38 @@ size_t Count(const std::string& text, std::string_view needle) {
 REX_TEST_CASE("a run of vector float operations sets the host flush mode once from VSCR NJ",
               "[codegen][flush]") {
   const std::string code = EmitFunction("run", {kVaddfp, kVsubfp, kBlr});
-  CHECK(Count(code, kSet) == 1);
+  CHECK(Count(code, kEnterVmx) == 1);
   CHECK(Count(code, "EnableFlushMode") == 0);
 }
 
 REX_TEST_CASE("a vector float operation after a scalar one sets the host flush mode from VSCR NJ",
               "[codegen][flush]") {
   const std::string code = EmitFunction("scalar_then_vector", {kFadd, kVaddfp, kBlr});
-  const size_t disable = code.find("DisableFlushMode");
-  const size_t set = code.find(kSet);
-  CHECK(disable != std::string::npos);
-  CHECK(set != std::string::npos);
-  CHECK(disable < set);
-  CHECK(Count(code, kSet) == 1);
+  const size_t fpu = code.find("EnterFpuMode");
+  const size_t vmx = code.find(kEnterVmx);
+  CHECK(fpu != std::string::npos);
+  CHECK(vmx != std::string::npos);
+  CHECK(fpu < vmx);
+  CHECK(Count(code, kEnterVmx) == 1);
 }
 
 REX_TEST_CASE("a scalar operation after a vector float one turns the host flush mode off",
               "[codegen][flush]") {
   const std::string code = EmitFunction("vector_then_scalar", {kVaddfp, kFadd, kBlr});
-  const size_t set = code.find(kSet);
-  const size_t disable = code.find("DisableFlushModeUnconditional");
-  CHECK(set != std::string::npos);
-  CHECK(disable != std::string::npos);
-  CHECK(set < disable);
+  const size_t vmx = code.find(kEnterVmx);
+  const size_t fpu = code.find("EnterFpuModeUnconditional");
+  CHECK(vmx != std::string::npos);
+  CHECK(fpu != std::string::npos);
+  CHECK(vmx < fpu);
 }
 
 REX_TEST_CASE("mtvscr between vector float operations applies the new NJ bit to the host",
               "[codegen][flush]") {
   const std::string code = EmitFunction("mtvscr_vector", {kVaddfp, kMtvscr, kVsubfp, kBlr});
-  CHECK(Count(code, kSet) == 2);
+  CHECK(Count(code, kEnterVmx) == 2);
+  CHECK(Count(code, "SetFlushMode") == 0);
   const size_t store = code.find("ctx.vscr.Write(");
-  const size_t second = code.find(kSet, code.find(kSet) + 1);
+  const size_t second = code.find(kEnterVmx, code.find(kEnterVmx) + 1);
   CHECK(store != std::string::npos);
   CHECK(store < second);
 }
@@ -145,7 +152,7 @@ REX_TEST_CASE("mtvscr between vector float operations applies the new NJ bit to 
 REX_TEST_CASE("mtvscr between scalar operations leaves the host flush mode alone",
               "[codegen][flush]") {
   const std::string code = EmitFunction("mtvscr_scalar", {kFadd, kMtvscr, kFadd, kBlr});
-  CHECK(Count(code, kSet) == 0);
+  CHECK(Count(code, kEnterVmx) == 0);
   CHECK(Count(code, "EnableFlushMode") == 0);
 }
 
@@ -153,33 +160,26 @@ REX_TEST_CASE("a label reached only from vector paths keeps the host flush mode"
               "[codegen][flush]") {
   const std::string code =
       EmitFunction("join_vector", {kVaddfp, kBeqSkipOne, kVsubfp, kVaddfp, kBlr});
-  CHECK(Count(code, kSet) == 1);
+  CHECK(Count(code, kEnterVmx) == 1);
 }
 
 REX_TEST_CASE("a label reached from a scalar path and a vector path checks the host flush mode",
               "[codegen][flush]") {
   const std::string code =
       EmitFunction("join_mixed", {kFadd, kBeqSkipTwo, kVaddfp, kNop, kVsubfp, kBlr});
-  CHECK(Count(code, kSet) == 2);
+  CHECK(Count(code, kEnterVmx) == 2);
 }
 
 REX_TEST_CASE("a label reached by a back edge in another mode is not assumed to match",
               "[codegen][flush]") {
   const std::string code = EmitFunction("join_loop", {kFadd, kFadd, kVaddfp, kBneBackTwo, kBlr});
-  CHECK(Count(code, kDisable) == 2);
+  CHECK(Count(code, kEnterFpu) == 2);
 }
 
-REX_TEST_CASE("by default the mode switches leave the rounding mode to FPSCR RN",
+REX_TEST_CASE("by default VMX code rounds to nearest and the FPU gets FPSCR RN back",
               "[codegen][flush]") {
+  // No vmx_round_nearest given: the config default, what every title gets unless it opts out
   const std::string code = EmitFunction("default_rounding", {kFadd, kVaddfp, kFadd, kBlr});
-  CHECK(Count(code, "EnterVmxMode") == 0);
-  CHECK(Count(code, "EnterFpuMode") == 0);
-}
-
-REX_TEST_CASE("vmx_round_nearest switches to VMX rounding and back to the FPU",
-              "[codegen][flush]") {
-  const std::string code = EmitFunction("round_nearest", {kFadd, kVaddfp, kFadd, kBlr},
-                                        /*vmx_round_nearest=*/true);
   const size_t first_fpu = code.find("ctx.fpscr.EnterFpuMode();");
   const size_t vmx = code.find(kEnterVmx);
   const size_t back = code.find("ctx.fpscr.EnterFpuModeUnconditional();");
@@ -191,12 +191,28 @@ REX_TEST_CASE("vmx_round_nearest switches to VMX rounding and back to the FPU",
   CHECK(Count(code, "FlushMode") == 0);
 }
 
-REX_TEST_CASE("vmx_round_nearest: mtvscr in VMX code applies NJ through EnterVmxMode",
+REX_TEST_CASE("vmx_round_nearest = false leaves the rounding mode to FPSCR RN",
               "[codegen][flush]") {
-  const std::string code = EmitFunction("round_nearest_mtvscr", {kVaddfp, kMtvscr, kVsubfp, kBlr},
-                                        /*vmx_round_nearest=*/true);
-  CHECK(Count(code, kEnterVmx) == 2);
-  CHECK(Count(code, "SetFlushMode") == 0);
+  const std::string code = EmitFunction("opt_out_rounding", {kFadd, kVaddfp, kFadd, kBlr},
+                                        /*vmx_round_nearest=*/false);
+  const size_t first_fpu = code.find("ctx.fpscr.DisableFlushMode();");
+  const size_t vmx = code.find(kSet);
+  const size_t back = code.find("ctx.fpscr.DisableFlushModeUnconditional();");
+  CHECK(first_fpu != std::string::npos);
+  CHECK(vmx != std::string::npos);
+  CHECK(back != std::string::npos);
+  CHECK(first_fpu < vmx);
+  CHECK(vmx < back);
+  CHECK(Count(code, "EnterVmxMode") == 0);
+  CHECK(Count(code, "EnterFpuMode") == 0);
+}
+
+REX_TEST_CASE("vmx_round_nearest = false: mtvscr in VMX code applies NJ through SetFlushMode",
+              "[codegen][flush]") {
+  const std::string code = EmitFunction("opt_out_mtvscr", {kVaddfp, kMtvscr, kVsubfp, kBlr},
+                                        /*vmx_round_nearest=*/false);
+  CHECK(Count(code, kSet) == 2);
+  CHECK(Count(code, "EnterVmxMode") == 0);
 }
 
 namespace {
@@ -209,7 +225,7 @@ constexpr u32 kMtfsb1Ni = 0xFFA0004C;        // mtfsb1 29: NI
 size_t NotModelledWarnings(std::initializer_list<u32> words) {
   rex::log::LogCaptureSink sink;
   u64 start = 0;
-  EmitFunction("fpscr_warn", words, false, &sink, &start);
+  EmitFunction("fpscr_warn", words, std::nullopt, &sink, &start);
   std::vector<rex::log::CapturedMessage> messages;
   sink.CopySince(start, messages);
   return static_cast<size_t>(

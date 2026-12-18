@@ -2,8 +2,8 @@
 # FPSCR fields are numbered from the most significant: FM bit 0x80 selects field 0 (FX, FEX, VX, OX), FM bit 0x01
 # field 7 (XE, NI, RN); mtfsfi BF=7 and mtfsb0/mtfsb1 bits 30-31 write RN. VMX float arithmetic rounds to nearest
 # whatever RN says (AltiVec PEM rule, Xenia does the same; unverified on Xenon VMX128: needs a console run), and
-# leaves RN for the FPU instructions after it. The VMX cases need codegen vmx_round_nearest (`#_ REQUIRES`): the
-# default set (ppc.*) leaves them out, the ppc_rn.* set runs them.
+# leaves RN for the FPU instructions after it. The VMX cases need codegen vmx_round_nearest (`#_ REQUIRES`), the
+# default: the default set (ppc.*) runs them, the opt-out set (ppc_off.*, vmx_round_nearest = false) leaves them out.
 
 test_mtfsf_field7_sets_rn:
   #_ REGISTER_IN f8 0x0000000000000000

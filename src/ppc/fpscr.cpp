@@ -29,9 +29,9 @@ void NoteNonNearestRoundingWrite(u32 mode) noexcept {
     constexpr const char* kNames[] = {"round to nearest", "toward zero", "toward +infinity",
                                       "toward -infinity"};
     REXCPU_WARN(
-        "fpscr: the guest set the rounding mode to {} (first time). VMX float code then rounds "
-        "by it too unless the title is recompiled with vmx_round_nearest; the exit line counts "
-        "such writes",
+        "fpscr: the guest set the rounding mode to {} (first time). VMX float code ignores it "
+        "and rounds to nearest unless the title opts out (vmx_round_nearest = false), then it "
+        "rounds by it too; the exit line counts such writes",
         kNames[mode & kRoundMask]);
   }
 }

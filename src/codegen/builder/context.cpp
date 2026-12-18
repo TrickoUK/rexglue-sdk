@@ -435,19 +435,20 @@ void BuilderContext::EmitSetFlushMode(bool enable) {
   auto new_state = enable ? CSRState::kVMX : CSRState::kFPU;
   if (csr_state != new_state) {
     auto suffix = csr_state != CSRState::kUnknown ? "Unconditional" : "";
-    if (!GetConfig().vmx_round_nearest) {
-      // VMX float instructions round in whatever mode the scalar FPSCR RN set (the default)
+    if (GetConfig().vmx_round_nearest) {
+      // The default: VMX float arithmetic rounds to nearest whatever FPSCR RN holds (AltiVec PEM
+      // rule, Xenia does the same; unverified on Xenon)
       if (enable) {
-        Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
+        Println("\tctx.fpscr.EnterVmxMode(ctx.vscr.nj);");
       } else {
-        Println("\tctx.fpscr.DisableFlushMode{}();", suffix);
+        Println("\tctx.fpscr.EnterFpuMode{}();", suffix);
       }
     } else if (enable) {
-      // VMX float arithmetic rounds to nearest whatever FPSCR RN holds (AltiVec PEM rule,
-      // unverified on Xenon)
-      Println("\tctx.fpscr.EnterVmxMode(ctx.vscr.nj);");
+      // Opted out (vmx_round_nearest = false): VMX float instructions round in whatever mode the
+      // scalar FPSCR RN set
+      Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
     } else {
-      Println("\tctx.fpscr.EnterFpuMode{}();", suffix);
+      Println("\tctx.fpscr.DisableFlushMode{}();", suffix);
     }
 
     csr_state = new_state;

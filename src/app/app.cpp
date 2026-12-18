@@ -840,9 +840,10 @@ int App::Shutdown() {
     return state.final_code;
   }
   state.phase = AppPhase::kShutdown;
-  // What codegen vmx_round_nearest would have changed: VMX float code after such a write rounds
-  // by RN unless the title is recompiled with it
-  REXLOG_INFO("fpscr: {} guest writes changed the rounding mode to one other than round to nearest",
+  // Where codegen vmx_round_nearest matters: VMX float code after such a write ignores RN (rounds
+  // to nearest) unless the title opts out with vmx_round_nearest = false, then it rounds by RN
+  REXLOG_INFO("fpscr: {} guest writes changed the rounding mode to one other than round to nearest "
+              "(VMX ignores it unless the title opts out of vmx_round_nearest)",
               ppc::GetNonNearestRoundingWrites());
   ShutdownDeadline deadline(shutdown_deadline_ms.Get(),
                             [&state](std::string_view reason) { state.ExitNow(reason); });

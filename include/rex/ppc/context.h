@@ -241,10 +241,10 @@ constexpr u32 kRoundMask = 0x03;
 
 /**
  * Notes a guest write of FPSCR RN (mtfsf, mtfsfi, mtfsb0, mtfsb1) that changes it to a mode other
- * than round to nearest. After one, VMX float code rounds in that mode unless the title is
- * recompiled with vmx_round_nearest, so it tells whether a title needs it: the first one logs a
- * warning, and App::Shutdown logs the count. Called only on such a change, never on the round to
- * nearest path.
+ * than round to nearest. VMX float code ignores it and rounds to nearest, unless the title opts out
+ * with codegen vmx_round_nearest = false, then it rounds in that mode too; so the count tells
+ * whether the setting matters for a title: the first one logs a warning, and App::Shutdown logs
+ * the count. Called only on such a change, never on the round to nearest path.
  *
  * @param mode The new guest RN, one of kRoundTowardZero, kRoundUp and kRoundDown.
  */

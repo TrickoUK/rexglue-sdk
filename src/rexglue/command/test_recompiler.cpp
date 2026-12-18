@@ -379,8 +379,10 @@ void RegisterRecompileTests(CLI::App& parent, const CLIContext& ctx, DeferredAct
       ->type_name("N")
       ->check(CLI::PositiveNumber);
   sub->add_option("--vmx-round-nearest", args->vmx_round_nearest,
-                  "Recompile with vmx_round_nearest (default true: the tests expect the AltiVec "
-                  "rule, VMX rounds to nearest whatever FPSCR RN holds; unverified on Xenon)");
+                  "Recompile with vmx_round_nearest (default true, as for games: the tests "
+                  "expect the AltiVec rule, VMX rounds to nearest whatever FPSCR RN holds; "
+                  "unverified on Xenon). False builds the opt-out and leaves out the cases "
+                  "marked REQUIRES vmx_round_nearest");
   sub->callback([args, &pending]() {
     pending = [args]() -> rex::Result<void> {
       if (!RecompileTests(args->bin_dir, args->asm_dir, args->output, args->case_files,

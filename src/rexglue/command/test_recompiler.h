@@ -28,9 +28,10 @@ namespace rexglue::cli {
  * @param out_dir The folder to write the generated files into.
  * @param case_files The number of `ppc_test_cases_N.cpp` files to split the test cases into, at
  *        least 1.
- * @param vmx_round_nearest The codegen key vmx_round_nearest: VMX float instructions round to
- *        nearest whatever FPSCR RN holds (AltiVec PEM rule, unverified on Xenon), as the tests
- *        expect.
+ * @param vmx_round_nearest The codegen key vmx_round_nearest (default true, as for games): VMX
+ *        float instructions round to nearest whatever FPSCR RN holds (AltiVec PEM rule, unverified
+ *        on Xenon), as the tests expect. False builds the opt-out; cases marked `#_ REQUIRES
+ *        vmx_round_nearest` are then left out.
  * @return True when every binary was processed and every file was written.
  */
 bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::string_view out_dir,

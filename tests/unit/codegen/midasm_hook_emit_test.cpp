@@ -140,7 +140,7 @@ REX_TEST_CASE("The FP mode is set again after a hook that runs before the instru
   const auto body = GenerateWithHook("name = \"ModeHook\"", {kFAdd, kFAdd, kBlr});
   const auto call = body.find("ModeHook(");
   REQUIRE(call != std::string::npos);
-  CHECK(body.find("DisableFlushMode", call) != std::string::npos);
+  CHECK(body.find("EnterFpuMode", call) != std::string::npos);
 }
 
 REX_TEST_CASE("The FP mode is set again after a hook that runs after the instruction",
@@ -149,7 +149,7 @@ REX_TEST_CASE("The FP mode is set again after a hook that runs after the instruc
                                      {kLiR3, kFAdd, kFAdd, kBlr});
   const auto call = body.find("ModeHook(");
   REQUIRE(call != std::string::npos);
-  CHECK(body.find("DisableFlushMode", call) != std::string::npos);
+  CHECK(body.find("EnterFpuMode", call) != std::string::npos);
 }
 
 namespace {

@@ -28,11 +28,13 @@ get_property(TEST_MAPS GLOBAL PROPERTY PPC_TEST_MAPS)
 include(Catch)
 
 # One test set: the asm cases recompiled with one codegen setting, as their own executable and ctest prefix.
-#   ppc.*     the default codegen, what games ship (vmx_round_nearest off). Cases marked `#_ REQUIRES
-#             vmx_round_nearest` are left out: they are the known gaps of the default (gen/known_gaps.txt).
-#   ppc_rn.*  vmx_round_nearest on: VMX float arithmetic rounds to nearest whatever FPSCR RN holds. That rule is
-#             documented for AltiVec (AltiVec PEM, Motorola/Freescale) and Xenia does the same (fixed VMX MXCSR); it
-#             is unverified on Xenon VMX128 (needs a console run of rand_vmx_under_rn.s, as the NaN rules do).
+#   ppc.*      the default codegen, what games ship (vmx_round_nearest on since 2026-12-18): VMX float arithmetic
+#              rounds to nearest whatever FPSCR RN holds. Every case runs. That rule is documented for AltiVec
+#              (AltiVec PEM, Motorola/Freescale) and Xenia does the same (fixed VMX MXCSR); it is unverified on Xenon
+#              VMX128 (needs a console run of rand_vmx_under_rn.s, as the NaN rules do).
+#   ppc_off.*  vmx_round_nearest = false, the opt-out a title can still set: VMX float code rounds by FPSCR RN. Cases
+#              marked `#_ REQUIRES vmx_round_nearest` are left out: they are the known gaps of the opt-out
+#              (gen/known_gaps.txt `requires` entries).
 function(ppc_add_test_set target prefix gen_dir vmx_round_nearest)
   file(MAKE_DIRECTORY ${gen_dir})
   # The cases split into one file per entry so they compile in parallel
@@ -89,8 +91,8 @@ function(ppc_add_test_set target prefix gen_dir vmx_round_nearest)
   )
 endfunction()
 
-ppc_add_test_set(ppc_tests ppc ${CMAKE_BINARY_DIR}/tests/ppc/generated false)
-ppc_add_test_set(ppc_tests_rn ppc_rn ${CMAKE_BINARY_DIR}/tests/ppc/generated_rn true)
+ppc_add_test_set(ppc_tests ppc ${CMAKE_BINARY_DIR}/tests/ppc/generated true)
+ppc_add_test_set(ppc_tests_off ppc_off ${CMAKE_BINARY_DIR}/tests/ppc/generated_off false)
 
 # The generated rand_*.s files are committed; these two checks keep them honest (model facts, and generator output equal
 # to the committed files). See gen/README.md.
