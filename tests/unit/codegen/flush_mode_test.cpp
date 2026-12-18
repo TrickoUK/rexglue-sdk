@@ -12,6 +12,7 @@
 #include "temp_folder.h"
 #include "ppc_words.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -23,6 +24,8 @@
 #include "codegen/codegen_context.h"
 #include "codegen/codegen_writer.h"
 #include "codegen/module_stub.h"
+#include "rexglue/log_categories.h"
+#include <rex/logging/logger.h>
 
 namespace fs = std::filesystem;
 using namespace rex::codegen;
@@ -46,7 +49,8 @@ constexpr std::string_view kSet = "ctx.fpscr.SetFlushMode(ctx.vscr.nj);";
 constexpr std::string_view kEnterVmx = "ctx.fpscr.EnterVmxMode(ctx.vscr.nj);";
 
 std::string EmitFunction(std::string_view name, std::initializer_list<u32> words,
-                         bool vmx_round_nearest = false) {
+                         bool vmx_round_nearest = false, rex::log::LogCaptureSink* sink = nullptr,
+                         u64* sink_start = nullptr) {
   const rex::test::TempFolder folder(std::string("rexglue_flush_mode_") + std::string(name) + "_");
   const fs::path& root = folder.path;
   const std::vector<u8> data = Encode(words);
@@ -69,8 +73,22 @@ std::string EmitFunction(std::string_view name, std::initializer_list<u32> words
   node->Discover({{kBase, size}}, {}, {});
   node->Seal();
 
+  rex::Logger& logger = REX_LOGGER();
+  rex::ScopeGuard sink_guard;
+  if (sink) {
+    sink_guard = logger.AddSink(*sink);
+    // A new sink gets the logger's recent messages first: count only what comes after them
+    *sink_start = sink->GetLatestSequence();
+    REQUIRE(logger.AddCategories(rexglue::kLogCategories));
+  }
   CodegenWriter writer(ctx);
-  REQUIRE(writer.Write(false));
+  const bool written = writer.Write(false);
+  if (sink) {
+    logger.Flush();  // the logger may deliver late: every message of this run reaches this sink
+    logger.RemoveCategories(rexglue::kLogCategories);
+    sink_guard.Reset();
+  }
+  REQUIRE(written);
   std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
   std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   return code;
@@ -179,4 +197,32 @@ REX_TEST_CASE("vmx_round_nearest: mtvscr in VMX code applies NJ through EnterVmx
                                         /*vmx_round_nearest=*/true);
   CHECK(Count(code, kEnterVmx) == 2);
   CHECK(Count(code, "SetFlushMode") == 0);
+}
+
+namespace {
+
+constexpr u32 kMtfsfiNi = 0xFF80410C;      // mtfsfi 7, 4: NI, which the model drops
+constexpr u32 kMtfsfiRnRecord = 0xFF80110D;  // mtfsfi. 7, 1: RN, but CR1 is not set
+constexpr u32 kMtfsfiRn = 0xFF80110C;        // mtfsfi 7, 1: RN only, nothing dropped
+constexpr u32 kMtfsb1Ni = 0xFFA0004C;        // mtfsb1 29: NI
+
+size_t NotModelledWarnings(std::initializer_list<u32> words) {
+  rex::log::LogCaptureSink sink;
+  u64 start = 0;
+  EmitFunction("fpscr_warn", words, false, &sink, &start);
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(start, messages);
+  return static_cast<size_t>(
+      std::ranges::count_if(messages, [](const rex::log::CapturedMessage& message) {
+        return message.text.contains("not modelled");
+      }));
+}
+
+}  // namespace
+
+REX_TEST_CASE("FPSCR writes the recompiler drops get a codegen warning", "[codegen][fpscr]") {
+  CHECK(NotModelledWarnings({kMtfsfiNi, kBlr}) == 1);
+  CHECK(NotModelledWarnings({kMtfsfiRnRecord, kBlr}) == 1);
+  CHECK(NotModelledWarnings({kMtfsb1Ni, kBlr}) == 1);
+  CHECK(NotModelledWarnings({kMtfsfiRn, kBlr}) == 0);
 }

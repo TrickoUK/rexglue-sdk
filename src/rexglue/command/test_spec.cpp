@@ -147,6 +147,11 @@ rex::Result<std::vector<TestSpec>> ParseTestSpecs(
       if (spec) {
         ApplyDirective(line, "REGISTER_IN", "MEMORY_IN", spec->inputs, spec->mem_inputs);
         ApplyDirective(line, "REGISTER_OUT", "MEMORY_OUT", spec->outputs, spec->mem_outputs);
+        constexpr std::string_view kRequires = "#_ REQUIRES ";
+        if (line.starts_with(kRequires)) {
+          spec->requires_options.push_back(
+              rex::string::TrimString(line.substr(kRequires.size())));
+        }
       }
       continue;
     }

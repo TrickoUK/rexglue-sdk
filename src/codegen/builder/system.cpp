@@ -11,6 +11,9 @@
 #include "builder_context.h"
 #include "builder.h"
 
+#include <rex/logging/log_category.h>
+#include "codegen_categories.h"
+
 #include <dis-asm.h>
 #include <ppc-inst.h>
 
@@ -355,6 +358,19 @@ bool Build<PPC_INST_MTMSRD>(BuilderContext& ctx) {
 // FPSCR fields are numbered from the most significant end: field 0 is FX, FEX, VX, OX (bits 0-3,
 // the 0xF0000000 nibble), field 7 is XE, NI and RN (bits 28-31, the 0xF nibble). The model keeps RN
 // only (fpscr.StoreToHost and LoadFromHost); writes to the other fields change nothing it holds.
+// Writes that set a bit it does not keep (NI, the exception enables and status bits) and the record
+// forms (CR1 from FX, FEX, VX, OX) get a codegen warning, since the generated code drops them.
+
+namespace {
+
+void WarnFpscrRecordForm(BuilderContext& ctx) {
+  if (IsRecordForm(ctx.insn)) {
+    REXCG_WARN("{} at 0x{:08X}: CR1 is not set (FPSCR FX, FEX, VX and OX are not modelled)",
+               ctx.insn.opcode->name, ctx.base);
+  }
+}
+
+}  // namespace
 
 template <>
 bool Build<PPC_INST_MTFSF>(BuilderContext& ctx) {
@@ -365,6 +381,7 @@ bool Build<PPC_INST_MTFSF>(BuilderContext& ctx) {
     if (fm & (0x80u >> j))
       mask |= 0xF0000000u >> (4 * j);
   }
+  WarnFpscrRecordForm(ctx);
   if (mask == 0xFFFFFFFF) {
     ctx.Println("\tctx.fpscr.StoreToHost({}.u32);", ctx.F(ctx.insn.operands[1]));
   } else {
@@ -380,16 +397,26 @@ bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
   u32 bf = ctx.insn.operands[0];
   u32 imm = ctx.insn.operands[1];
   u32 w = ctx.insn.operands[2];
+  WarnFpscrRecordForm(ctx);
   // Field 7 holds RN in its low two bits; W = 1 names fields the 32-bit FPSCR does not have
-  if (bf == 7 && w == 0)
+  if (bf == 7 && w == 0) {
     ctx.Println("\tctx.fpscr.StoreToHost({});", imm & 3);
+    if (imm & 0xC) {
+      REXCG_WARN("mtfsfi at 0x{:08X} sets {}, which is not modelled (only RN is)", ctx.base,
+                 (imm & 0xC) == 0xC ? "XE and NI" : (imm & 4) ? "NI (non-IEEE mode)" : "XE");
+    }
+  } else if (imm != 0) {
+    REXCG_WARN("mtfsfi at 0x{:08X} sets bits 0x{:X} of FPSCR field {}{}, which are not modelled",
+               ctx.base, imm, bf, w ? " (W = 1)" : "");
+  }
   return true;
 }
 
 template <>
 bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
   u32 bt = ctx.insn.operands[0];
-  // Bits 30 and 31 are RN (2 and 1 in the field value)
+  WarnFpscrRecordForm(ctx);
+  // Bits 30 and 31 are RN (2 and 1 in the field value); the other bits are always 0 in the model
   if (bt == 30 || bt == 31)
     ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~{}u);", 1u << (31 - bt));
   return true;
@@ -398,8 +425,13 @@ bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx) {
   u32 bt = ctx.insn.operands[0];
-  if (bt == 30 || bt == 31)
+  WarnFpscrRecordForm(ctx);
+  if (bt == 30 || bt == 31) {
     ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | {}u);", 1u << (31 - bt));
+  } else {
+    REXCG_WARN("mtfsb1 {} at 0x{:08X} sets {}, which is not modelled (only RN is)", bt, ctx.base,
+               bt == 29 ? "NI (non-IEEE mode)" : "an FPSCR bit");
+  }
   return true;
 }
 

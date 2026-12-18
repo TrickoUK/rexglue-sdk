@@ -43,6 +43,8 @@ struct TestSpec {
   std::vector<RegValue> outputs;
   std::vector<MemValue> mem_inputs;
   std::vector<MemValue> mem_outputs;
+  /** Codegen options the case needs (`#_ REQUIRES <option>`); without them the case is left out. */
+  std::vector<std::string> requires_options;
 };
 
 /**

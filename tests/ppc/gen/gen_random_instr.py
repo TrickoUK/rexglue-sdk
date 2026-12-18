@@ -39,8 +39,14 @@ def load_gaps():
       case <file> <key>  # reason  one case, keyed by a hash of its content (not its position, so a change of
                                    the generator that leaves the case alone leaves the entry valid)
       expect <n>                   the number of cases the entries leave out: --check fails on another number
+      requires <option> case <file> <key>  # reason
+                                   a gap of the default codegen only: the case stays in the file with a
+                                   `#_ REQUIRES <option>` line, so the default test set (ppc.*) leaves it out and
+                                   the set recompiled with the option (ppc_rn.* for vmx_round_nearest) runs it
+      expect-requires <n>          the number of cases the requires entries mark
     """
     mnemonics, cases, expect = {}, {}, None
+    global GAP_REQUIRES, GAP_REQUIRES_EXPECT
     if os.path.exists(GAPS_FILE):
         for line in open(GAPS_FILE):
             line = line.strip()
@@ -54,9 +60,16 @@ def load_gaps():
                 cases[(f[1], f[2])] = why.strip()
             elif f[0] == "expect":
                 expect = int(f[1])
+            elif f[0] == "requires" and f[2] == "case":
+                GAP_REQUIRES[(f[3], f[4])] = (f[1], why.strip())
+            elif f[0] == "expect-requires":
+                GAP_REQUIRES_EXPECT = int(f[1])
+            else:
+                raise SystemExit("known_gaps.txt: cannot read the line: " + line)
     return mnemonics, cases, expect
 
 
+GAP_REQUIRES, GAP_REQUIRES_EXPECT = {}, None
 GAP_MNEMONICS, GAP_CASES, GAP_EXPECT = load_gaps()
 
 
@@ -75,6 +88,7 @@ class Case:
         self.body = []
         self.outs = []
         self.group = ""
+        self.requires = []
 
     def inp(self, reg, val):
         self.ins.append((reg, val))
@@ -83,8 +97,8 @@ class Case:
         self.outs.append((reg, val))
 
     def key(self):
-        """Content hash (inputs, code, expected results; not the name)."""
-        text = self.render().split("\n", 1)[1]
+        """Content hash (inputs, code, expected results; not the name, not the REQUIRES lines)."""
+        text = self.render(with_requires=False).split("\n", 1)[1]
         return hashlib.sha1(text.encode()).hexdigest()[:12]
 
     def mnemonic(self):
@@ -94,8 +108,10 @@ class Case:
                 return tok
         return ""
 
-    def render(self):
+    def render(self, with_requires=True):
         lines = ["test_%s:" % self.name]
+        if with_requires:
+            lines += ["  #_ REQUIRES %s" % opt for opt in self.requires]
         for reg, val in self.ins:
             lines.append(self._dir("IN", reg, val))
         lines += ["  " + b for b in self.body]
@@ -607,6 +623,13 @@ def gen_int_muldiv(rng, out):
             mk(name, a, b, "divwo", 2, ov=0, low32=True)
         else:
             mk(name, a, b, op, None, ov=1, low32=low32)
+    # record and OE together: CR0 from the low word of the result, SO copied from the new XER[SO]. A divide that
+    # overflows leaves CR0 LT, GT and EQ undefined (Book I 3.3.9), so only XER is checked there.
+    mk("mullwo_rec_overflow", 0x10000, 0x10000, "mullwo.", 1 << 32, ov=1, low32=True, rec=True)
+    mk("mullwo_rec_negative", m.M64 - 1, 3, "mullwo.", -6, ov=0, low32=True, rec=True)
+    mk("divwo_rec", 7, 0xFFFFFFFF00000002, "divwo.", 3, ov=0, low32=True, rec=True)
+    mk("divwo_rec_negative", 0xFFFFFFF9, 2, "divwo.", -3, ov=0, low32=True, rec=True)
+    mk("divwo_rec_zero", 7, 0, "divwo.", None, ov=1, low32=True)
 
 
 def gen_int_shift(rng, out):
@@ -670,7 +693,7 @@ def build_files(skipped=None, gap_files=None, problems=None):
     gap_files: filled with name -> text of the left-out cases (rand_gaps_*.s). problems: appended with a line per
     known_gaps.txt entry that matched no generated case (a stale or mistyped entry)."""
     files = {}
-    used_mn, used_case = set(), set()
+    used_mn, used_case, used_requires = set(), set(), set()
 
     def make(fname, fn, note, *extra):
         rng = random.Random("ppc-random-" + fname)
@@ -686,6 +709,9 @@ def build_files(skipped=None, gap_files=None, problems=None):
             elif (fname, c.key()) in GAP_CASES:
                 gap = GAP_CASES[(fname, c.key())]
                 used_case.add((fname, c.key()))
+            if not gap and (fname, c.key()) in GAP_REQUIRES:
+                c.requires.append(GAP_REQUIRES[(fname, c.key())][0])
+                used_requires.add((fname, c.key()))
             if gap:
                 gapped.append(c)
                 if skipped is not None:
@@ -709,6 +735,13 @@ def build_files(skipped=None, gap_files=None, problems=None):
     if problems is not None:
         for mn in sorted(set(GAP_MNEMONICS) - used_mn):
             problems.append("known_gaps.txt: mnemonic %s matches no generated case" % mn)
+        for f, k in sorted(set(GAP_REQUIRES) - used_requires):
+            problems.append("known_gaps.txt: requires case %s %s matches no generated case" % (f, k))
+        if GAP_REQUIRES_EXPECT is not None and len(used_requires) != GAP_REQUIRES_EXPECT:
+            problems.append("known_gaps.txt: expect-requires %d, but %d cases are marked"
+                            % (GAP_REQUIRES_EXPECT, len(used_requires)))
+        if GAP_REQUIRES and GAP_REQUIRES_EXPECT is None:
+            problems.append("known_gaps.txt: no `expect-requires <n>` line")
         for f, k in sorted(set(GAP_CASES) - used_case):
             problems.append("known_gaps.txt: case %s %s matches no generated case" % (f, k))
         n = len(skipped) if skipped is not None else None

@@ -2,7 +2,8 @@
 # FPSCR fields are numbered from the most significant: FM bit 0x80 selects field 0 (FX, FEX, VX, OX), FM bit 0x01
 # field 7 (XE, NI, RN); mtfsfi BF=7 and mtfsb0/mtfsb1 bits 30-31 write RN. VMX float arithmetic rounds to nearest
 # whatever RN says (AltiVec PEM rule, Xenia does the same; unverified on Xenon VMX128: needs a console run), and
-# leaves RN for the FPU instructions after it. The VMX cases need codegen vmx_round_nearest (the PPC tests set it).
+# leaves RN for the FPU instructions after it. The VMX cases need codegen vmx_round_nearest (`#_ REQUIRES`): the
+# default set (ppc.*) leaves them out, the ppc_rn.* set runs them.
 
 test_mtfsf_field7_sets_rn:
   #_ REGISTER_IN f8 0x0000000000000000
@@ -63,7 +64,24 @@ test_mtfsb1_sets_rn_bits:
   #_ REGISTER_OUT f4 0x0000000000000003
   #_ REGISTER_OUT f5 0x0000000000000002
 
+test_rn_kept_across_vmx_fpu:
+  #_ REGISTER_IN f8 0x0000000000000000
+  #_ REGISTER_IN f9 0x0000000000000002
+  #_ REGISTER_IN f4 0x3FF0000000000000
+  #_ REGISTER_IN f5 0x3CA0000000000000
+  #_ REGISTER_IN v4 [3F800000, 3F800000, 3F800000, 3F800000]
+  #_ REGISTER_IN v5 [33800000, 33800000, 33800000, 33800000]
+  mtfsf 255, f9
+  vaddfp v3, v4, v5
+  mffs f6
+  fadd f3, f4, f5
+  mtfsf 255, f8
+  blr
+  #_ REGISTER_OUT f6 0x0000000000000002
+  #_ REGISTER_OUT f3 0x3FF0000000000001
+
 test_rn_kept_across_vmx:
+  #_ REQUIRES vmx_round_nearest
   #_ REGISTER_IN f8 0x0000000000000000
   #_ REGISTER_IN f9 0x0000000000000002
   #_ REGISTER_IN f4 0x3FF0000000000000
@@ -81,6 +99,7 @@ test_rn_kept_across_vmx:
   #_ REGISTER_OUT f3 0x3FF0000000000001
 
 test_mtfsf_between_vmx_ops:
+  #_ REQUIRES vmx_round_nearest
   #_ REGISTER_IN f8 0x0000000000000000
   #_ REGISTER_IN f9 0x0000000000000002
   #_ REGISTER_IN v4 [3F800000, 3F800000, 3F800000, 3F800000]

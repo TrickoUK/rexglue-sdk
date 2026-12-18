@@ -240,13 +240,17 @@ constexpr u32 kRoundDown = 0x03; /**< Rounding mode, toward negative infinity. *
 constexpr u32 kRoundMask = 0x03;
 
 /**
- * Counts a guest write of FPSCR RN (mtfsf, mtfsfi, mtfsb0, mtfsb1) that sets a mode other than
- * round to nearest. After one, VMX float code rounds in that mode unless the title is recompiled
- * with vmx_round_nearest, so the count tells whether a title needs it. Logged at exit.
+ * Notes a guest write of FPSCR RN (mtfsf, mtfsfi, mtfsb0, mtfsb1) that changes it to a mode other
+ * than round to nearest. After one, VMX float code rounds in that mode unless the title is
+ * recompiled with vmx_round_nearest, so it tells whether a title needs it: the first one logs a
+ * warning, and App::Shutdown logs the count. Called only on such a change, never on the round to
+ * nearest path.
+ *
+ * @param mode The new guest RN, one of kRoundTowardZero, kRoundUp and kRoundDown.
  */
-REX_PPC_API void CountNonNearestRoundingWrite() noexcept;
+REX_PPC_API void NoteNonNearestRoundingWrite(u32 mode) noexcept;
 
-/** Returns the number of CountNonNearestRoundingWrite calls in this process. */
+/** Returns the number of NoteNonNearestRoundingWrite calls in this process. */
 REX_PPC_API u64 GetNonNearestRoundingWrites() noexcept;
 
 /** Floating point status and control register (FPSCR). */
@@ -359,11 +363,12 @@ struct FPSCRRegister {
    * @param value The guest rounding mode, one of the kRound constants.
    */
   void StoreToHost(u32 value) noexcept {
-    if ((value & kRoundMask) != kRoundNearest) [[unlikely]] {
-      CountNonNearestRoundingWrite();
+    const u32 rounding = static_cast<u32>(Platform::kGuestToHost[value & kRoundMask]);
+    if (rounding != 0 && rounding != (csr & kRoundMaskVal)) [[unlikely]] {
+      NoteNonNearestRoundingWrite(value & kRoundMask);
     }
     csr &= ~kRoundMaskVal;
-    csr |= Platform::kGuestToHost[value & kRoundMask];
+    csr |= rounding;
     SetCSR(csr);
   }
 

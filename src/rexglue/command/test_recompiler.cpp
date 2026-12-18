@@ -274,6 +274,7 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
 
   template_data["tests"] = nlohmann::json::array();
   size_t total_tests = 0;
+  size_t left_out = 0;
   for (const auto& [stem, addresses] : functions_by_file) {
     std::ifstream asm_file(std::format("{}/{}.s", asm_dir, stem));
     if (!asm_file.is_open()) {
@@ -287,6 +288,20 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
     }
     std::string category = CategoryFromStem(stem);
     for (const auto& spec : *specs) {
+      bool runnable = true;
+      for (const std::string& option : spec.requires_options) {
+        if (option == "vmx_round_nearest") {
+          runnable = runnable && vmx_round_nearest;
+        } else {
+          REXGLUE_ERROR("{}.s: {} requires unknown option '{}'", stem, spec.name, option);
+          succeeded = false;
+          runnable = false;
+        }
+      }
+      if (!runnable) {
+        ++left_out;
+        continue;
+      }
       nlohmann::json test_json;
       test_json["name"] = BuildHierarchicalName(stem, spec.name);
       test_json["category"] = category;
@@ -326,6 +341,10 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
   }
 
   REXGLUE_TRACE("Generated {} test cases", total_tests);
+  if (left_out != 0) {
+    REXGLUE_INFO("{} test cases left out: they need a codegen option this run does not set",
+                 left_out);
+  }
   return succeeded;
 }
 

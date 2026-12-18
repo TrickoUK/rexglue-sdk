@@ -157,16 +157,23 @@ REX_TEST_CASE("HostWord drops the VMX rounding bit and rounds to nearest only wi
   CHECK(FPSCR::HostWord(FPSCR::kFlushMask | FPSCR::kVmxRoundingBit) == FPSCR::kFlushMask);
 }
 
-REX_TEST_CASE("a guest RN write other than round to nearest is counted", "[ppc][fpscr]") {
+REX_TEST_CASE("a guest RN change to a mode other than round to nearest is counted",
+              "[ppc][fpscr]") {
   const RestoreCSR restore;
   FPSCR fpscr{};
   fpscr.InitHost();
+  fpscr.StoreToHost(rex::ppc::kRoundNearest);
   const u64 before = rex::ppc::GetNonNearestRoundingWrites();
   fpscr.StoreToHost(rex::ppc::kRoundNearest);
   CHECK(rex::ppc::GetNonNearestRoundingWrites() == before);
   fpscr.StoreToHost(rex::ppc::kRoundDown);
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 1);
+  fpscr.StoreToHost(rex::ppc::kRoundDown);  // no change: not counted again
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 1);
   fpscr.StoreToHost(rex::ppc::kRoundTowardZero | 4);  // NI above RN is not part of the mode
   CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 2);
   fpscr.StoreToHost(rex::ppc::kRoundNearest | 4);
   CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 2);
+  fpscr.StoreToHost(rex::ppc::kRoundUp);
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 3);
 }

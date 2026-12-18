@@ -35,9 +35,11 @@ Findings of the first run (2026-12-18) and what became of them:
   (unimplemented; now write RN); VMX float arithmetic (`vaddfp`, `vmaddfp`, `vcfsx` ...) followed the host rounding mode
   `mtfsf` set from the scalar FPSCR RN field, while VMX rounds to nearest by the AltiVec rule (documented for AltiVec (AltiVec PEM, Motorola/Freescale), Xenia does the same (fixed VMX MXCSR); unverified on Xenon VMX128; verify with a console run of `rand_vmx_under_rn.s`, as for the NaN rules). Fixed behind the codegen key
   `vmx_round_nearest` (off by default for games, per the rule on fixes that cost speed; the runtime logs at exit how
-  often a game set a non-nearest RN). The PPC tests are recompiled with it on (`recompile-tests --vmx-round-nearest`,
-  CMake `REXGLUE_PPC_TESTS_VMX_ROUND_NEAREST`, default ON); with it OFF the `rand_vmx_under_rn.s` cases and two in
-  `instr_fpscr_rn.s` fail. Also `mtfsf` with a partial field mask applied the
+  often a game set a non-nearest RN). The asm suite runs twice: `ppc.*` with the default codegen (what games ship) and `ppc_rn.*` recompiled
+  with the key (`recompile-tests --vmx-round-nearest=true`). The 56 `rand_vmx_under_rn.s` cases that differ are
+  `requires vmx_round_nearest case` entries in `known_gaps.txt`: they stay in the file with `#_ REQUIRES
+  vmx_round_nearest`, so the default set leaves them out and the `ppc_rn` set runs them (two hand-written cases in
+  `instr_fpscr_rn.s` carry the same line). Also `mtfsf` with a partial field mask applied the
   fields in reverse order (FM 0x01, field 7 with RN, was taken as field 0): `instr_fpscr_rn.s`.
 - The model was wrong, not the recompiler: record forms set CR0 from the low 32 bits and the carry forms set XER.CA from
   the carry out of bit 32 because titles run in 32-bit mode (MSR[SF] = 0); the model first assumed 64-bit mode. The
