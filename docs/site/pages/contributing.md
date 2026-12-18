@@ -50,6 +50,10 @@ rexglue recompile-tests --bin-dir PATH --asm-dir PATH --output PATH [--case-file
 
 The command fails when a map file has no symbols or a label that starts with `test_` has no emitted function.
 
+## Sanitizers
+
+`REXGLUE_ENABLE_SANITIZERS` builds with UndefinedBehaviorSanitizer (AddressSanitizer is off: it conflicts with the guest memory mapping at 0x100000000). For data races, configure with the `linux-amd64-tsan` preset (`REXGLUE_ENABLE_TSAN`, Debug only, SDK targets only), then run the unit tests with `ctest -R "^unit\." -j<n>`. See [CMake reference](reference/cmake.md).
+
 ## Code Style
 
 The code follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html), with the formatting in `.clang-format` and the naming checks in `.clang-tidy`. Format with clang-format before you commit.
