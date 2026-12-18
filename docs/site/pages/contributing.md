@@ -46,6 +46,8 @@ rexglue recompile-tests --bin-dir PATH --asm-dir PATH --output PATH [--case-file
 - A test directive is a comment line after a label, one of `#_REGISTER_IN`, `#_MEMORY_IN`, `#_REGISTER_OUT` and `#_MEMORY_OUT`.
 - A `.bin` file without a matching `.s` file logs a warning and produces no tests.
 
+`tests/ppc/gen/gen_random_instr.py` writes the committed `tests/ppc/asm/rand_*.s` files: the same directives with generated inputs (edge values and a seeded generator) and expected results from a reference model (`ppc_model.py`) for the FPU, VMX floats, rounding modes and integer carry and overflow. Cases where the recompiler differs from the model are listed in `tests/ppc/gen/known_gaps.txt` and left out until fixed; `tests/ppc/gen/README.md` has the groups and the findings. Re-run the generator after changing it, and re-configure CMake (the `asm/*.s` list is a glob).
+
 The command fails when a map file has no symbols or a label that starts with `test_` has no emitted function.
 
 ## Code Style

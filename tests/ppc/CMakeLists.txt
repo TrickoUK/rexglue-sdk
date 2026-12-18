@@ -86,4 +86,17 @@ catch_discover_tests(
   60
 )
 
+# The generated rand_*.s files are committed; these two checks keep them honest (model facts, and generator output equal
+# to the committed files). See gen/README.md.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if (Python3_FOUND)
+  add_test(NAME ppc.random_model_selftest COMMAND ${Python3_EXECUTABLE}
+                                                   ${CMAKE_CURRENT_SOURCE_DIR}/gen/ppc_model_test.py)
+  add_test(NAME ppc.random_tests_current
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen/gen_random_instr.py --check --out
+                   ${CMAKE_CURRENT_SOURCE_DIR}/asm
+  )
+  set_tests_properties(ppc.random_model_selftest ppc.random_tests_current PROPERTIES LABELS "ppc;generator")
+endif ()
+
 message(STATUS "Configured PPC test suite with ${NUM_TESTS} test files")
