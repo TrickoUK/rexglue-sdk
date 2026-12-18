@@ -115,7 +115,7 @@ std::string CategoryFromStem(std::string_view stem) {
 }  // namespace
 
 bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::string_view out_dir,
-                    size_t case_files) {
+                    size_t case_files, bool vmx_round_nearest) {
   if (case_files == 0) {
     REXGLUE_ERROR("The number of case files must be at least 1");
     return false;
@@ -183,6 +183,7 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
         codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
         codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact};
     config.forward_stack_stores = true;
+    config.vmx_round_nearest = vmx_round_nearest;
     auto ctx =
         codegen::CodegenContext::Create(codegen::BinaryView::FromModule(module), std::move(config));
 
@@ -335,6 +336,7 @@ struct RecompileTestsOptions {
   std::string asm_dir;
   std::string output;
   size_t case_files = 1;
+  bool vmx_round_nearest = true;
 };
 
 }  // namespace
@@ -357,9 +359,13 @@ void RegisterRecompileTests(CLI::App& parent, const CLIContext& ctx, DeferredAct
                   "Number of ppc_test_cases_N.cpp files to split the cases into")
       ->type_name("N")
       ->check(CLI::PositiveNumber);
+  sub->add_option("--vmx-round-nearest", args->vmx_round_nearest,
+                  "Recompile with vmx_round_nearest (default true: the tests expect the AltiVec "
+                  "rule, VMX rounds to nearest whatever FPSCR RN holds; unverified on Xenon)");
   sub->callback([args, &pending]() {
     pending = [args]() -> rex::Result<void> {
-      if (!RecompileTests(args->bin_dir, args->asm_dir, args->output, args->case_files)) {
+      if (!RecompileTests(args->bin_dir, args->asm_dir, args->output, args->case_files,
+                          args->vmx_round_nearest)) {
         return Err<void>(rex::ErrorCategory::kValidation, "Test recompilation failed");
       }
       return rex::Ok();

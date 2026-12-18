@@ -43,8 +43,10 @@ constexpr u32 kBeqSkipTwo = 0x4182000C;
 constexpr u32 kBneBackTwo = 0x4082FFF8;
 constexpr std::string_view kDisable = "DisableFlushMode();";
 constexpr std::string_view kSet = "ctx.fpscr.SetFlushMode(ctx.vscr.nj);";
+constexpr std::string_view kEnterVmx = "ctx.fpscr.EnterVmxMode(ctx.vscr.nj);";
 
-std::string EmitFunction(std::string_view name, std::initializer_list<u32> words) {
+std::string EmitFunction(std::string_view name, std::initializer_list<u32> words,
+                         bool vmx_round_nearest = false) {
   const rex::test::TempFolder folder(std::string("rexglue_flush_mode_") + std::string(name) + "_");
   const fs::path& root = folder.path;
   const std::vector<u8> data = Encode(words);
@@ -54,6 +56,7 @@ std::string EmitFunction(std::string_view name, std::initializer_list<u32> words
   RecompilerConfig config;
   config.project_name = "testproj";
   config.out_directory_path = "generated";
+  config.vmx_round_nearest = vmx_round_nearest;
   CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
   ctx.SetConfigDir(root);
   ctx.GetAnalysisState().format = "xex";
@@ -146,4 +149,34 @@ REX_TEST_CASE("a label reached by a back edge in another mode is not assumed to 
               "[codegen][flush]") {
   const std::string code = EmitFunction("join_loop", {kFadd, kFadd, kVaddfp, kBneBackTwo, kBlr});
   CHECK(Count(code, kDisable) == 2);
+}
+
+REX_TEST_CASE("by default the mode switches leave the rounding mode to FPSCR RN",
+              "[codegen][flush]") {
+  const std::string code = EmitFunction("default_rounding", {kFadd, kVaddfp, kFadd, kBlr});
+  CHECK(Count(code, "EnterVmxMode") == 0);
+  CHECK(Count(code, "EnterFpuMode") == 0);
+}
+
+REX_TEST_CASE("vmx_round_nearest switches to VMX rounding and back to the FPU",
+              "[codegen][flush]") {
+  const std::string code = EmitFunction("round_nearest", {kFadd, kVaddfp, kFadd, kBlr},
+                                        /*vmx_round_nearest=*/true);
+  const size_t first_fpu = code.find("ctx.fpscr.EnterFpuMode();");
+  const size_t vmx = code.find(kEnterVmx);
+  const size_t back = code.find("ctx.fpscr.EnterFpuModeUnconditional();");
+  CHECK(first_fpu != std::string::npos);
+  CHECK(vmx != std::string::npos);
+  CHECK(back != std::string::npos);
+  CHECK(first_fpu < vmx);
+  CHECK(vmx < back);
+  CHECK(Count(code, "FlushMode") == 0);
+}
+
+REX_TEST_CASE("vmx_round_nearest: mtvscr in VMX code applies NJ through EnterVmxMode",
+              "[codegen][flush]") {
+  const std::string code = EmitFunction("round_nearest_mtvscr", {kVaddfp, kMtvscr, kVsubfp, kBlr},
+                                        /*vmx_round_nearest=*/true);
+  CHECK(Count(code, kEnterVmx) == 2);
+  CHECK(Count(code, "SetFlushMode") == 0);
 }

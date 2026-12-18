@@ -222,7 +222,8 @@ bool Build<PPC_INST_MCRF>(BuilderContext& ctx) {
 
 template <>
 bool Build<PPC_INST_MFXER>(BuilderContext& ctx) {
-  ctx.Println("\t{}.u64 = ({}.so << 31) | ({}.ov << 30) | ({}.ca << 29);",
+  // XER is a 32-bit value in the low word: so << 31 as an int would sign extend into the high word
+  ctx.Println("\t{}.u64 = (static_cast<u32>({}.so) << 31) | ({}.ov << 30) | ({}.ca << 29);",
               ctx.R(ctx.insn.operands[0]), ctx.XER(), ctx.XER(), ctx.XER());
   return true;
 }
@@ -351,13 +352,18 @@ bool Build<PPC_INST_MTMSRD>(BuilderContext& ctx) {
   return true;
 }
 
+// FPSCR fields are numbered from the most significant end: field 0 is FX, FEX, VX, OX (bits 0-3,
+// the 0xF0000000 nibble), field 7 is XE, NI and RN (bits 28-31, the 0xF nibble). The model keeps RN
+// only (fpscr.StoreToHost and LoadFromHost); writes to the other fields change nothing it holds.
+
 template <>
 bool Build<PPC_INST_MTFSF>(BuilderContext& ctx) {
   u32 fm = ctx.insn.operands[0];
   u32 mask = 0;
   for (int j = 0; j < 8; j++) {
-    if (fm & (1 << (7 - j)))
-      mask |= 0xF << (4 * j);
+    // FM bit 0x80 >> j selects field j
+    if (fm & (0x80u >> j))
+      mask |= 0xF0000000u >> (4 * j);
   }
   if (mask == 0xFFFFFFFF) {
     ctx.Println("\tctx.fpscr.StoreToHost({}.u32);", ctx.F(ctx.insn.operands[1]));
@@ -366,6 +372,34 @@ bool Build<PPC_INST_MTFSF>(BuilderContext& ctx) {
         "\tctx.fpscr.StoreToHost((ctx.fpscr.LoadFromHost() & 0x{:08X}) | ({}.u32 & 0x{:08X}));",
         ~mask, ctx.F(ctx.insn.operands[1]), mask);
   }
+  return true;
+}
+
+template <>
+bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
+  u32 bf = ctx.insn.operands[0];
+  u32 imm = ctx.insn.operands[1];
+  u32 w = ctx.insn.operands[2];
+  // Field 7 holds RN in its low two bits; W = 1 names fields the 32-bit FPSCR does not have
+  if (bf == 7 && w == 0)
+    ctx.Println("\tctx.fpscr.StoreToHost({});", imm & 3);
+  return true;
+}
+
+template <>
+bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
+  u32 bt = ctx.insn.operands[0];
+  // Bits 30 and 31 are RN (2 and 1 in the field value)
+  if (bt == 30 || bt == 31)
+    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~{}u);", 1u << (31 - bt));
+  return true;
+}
+
+template <>
+bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx) {
+  u32 bt = ctx.insn.operands[0];
+  if (bt == 30 || bt == 31)
+    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | {}u);", 1u << (31 - bt));
   return true;
 }
 

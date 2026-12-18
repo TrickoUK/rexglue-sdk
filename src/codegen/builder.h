@@ -612,6 +612,12 @@ bool Build<PPC_INST_MTMSRD>(BuilderContext& ctx);
 template <>
 bool Build<PPC_INST_MTFSF>(BuilderContext& ctx);
 template <>
+bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx);
+template <>
+bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx);
+template <>
+bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx);
+template <>
 bool Build<PPC_INST_MTXER>(BuilderContext& ctx);
 
 template <>

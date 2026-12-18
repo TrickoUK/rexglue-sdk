@@ -39,6 +39,7 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/ui/ui_system.h>
+#include <rex/ppc/context.h>
 #include <rex/string/text.h>
 #include <rex/utility.h>
 
@@ -839,6 +840,10 @@ int App::Shutdown() {
     return state.final_code;
   }
   state.phase = AppPhase::kShutdown;
+  // What codegen vmx_round_nearest would have changed: VMX float code after such a write rounds
+  // by RN unless the title is recompiled with it
+  REXLOG_INFO("fpscr: {} guest writes set a rounding mode other than round to nearest",
+              ppc::GetNonNearestRoundingWrites());
   ShutdownDeadline deadline(shutdown_deadline_ms.Get(),
                             [&state](std::string_view reason) { state.ExitNow(reason); });
   // A crash report from here on names code in a library unmapped later; pinning keeps them mapped.

@@ -67,3 +67,106 @@ REX_TEST_CASE("SetFlushMode does not write the host word when the mode is alread
   fpscr.SetFlushMode(true);
   CHECK(fpscr.csr == stale);
 }
+
+namespace {
+
+using FPSCR = rex::ppc::FPSCRRegister;
+
+/** The guest RN the raw host register holds. */
+u32 HostRound() {
+  return FPSCR::Platform::kHostToGuest[(FPSCR::Platform::GetCSR() & FPSCR::kRoundMaskVal) >>
+                                       FPSCR::kRoundShift];
+}
+
+}  // namespace
+
+REX_TEST_CASE("EnterVmxMode rounds the host to nearest and EnterFpuMode brings the guest RN back",
+              "[ppc][fpscr]") {
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  fpscr.StoreToHost(rex::ppc::kRoundUp);
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  fpscr.EnterVmxMode(true);
+  CHECK(HostRound() == rex::ppc::kRoundNearest);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == FPSCR::kFlushMask);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kVmxRoundingBit) == 0);
+  CHECK(fpscr.LoadFromHost() == rex::ppc::kRoundUp);
+  fpscr.EnterFpuMode();
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == 0);
+  fpscr.EnterVmxMode(false);
+  CHECK(HostRound() == rex::ppc::kRoundNearest);
+  CHECK((FPSCR::Platform::GetCSR() & FPSCR::kFlushMask) == 0);
+  fpscr.EnterFpuModeUnconditional();
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+}
+
+REX_TEST_CASE("an RN write while the host is in VMX rounding reaches the FPU only",
+              "[ppc][fpscr]") {
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  fpscr.EnterVmxMode(true);
+  fpscr.StoreToHost(rex::ppc::kRoundDown);
+  CHECK(HostRound() == rex::ppc::kRoundNearest);
+  CHECK(fpscr.LoadFromHost() == rex::ppc::kRoundDown);
+  fpscr.EnterFpuMode();
+  CHECK(HostRound() == rex::ppc::kRoundDown);
+}
+
+REX_TEST_CASE("a control word saved in VMX rounding restores the guest RN", "[ppc][fpscr]") {
+  // The kernel saves GetCSR and restores it with SetCSR (KeSaveFloatingPointState, interrupts)
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  fpscr.StoreToHost(rex::ppc::kRoundTowardZero);
+  fpscr.EnterVmxMode(true);
+  const u32 saved = fpscr.GetCSR();
+  fpscr.EnterFpuMode();
+  fpscr.StoreToHost(rex::ppc::kRoundNearest);
+  fpscr.csr = saved;
+  fpscr.SetCSR(saved);
+  CHECK(HostRound() == rex::ppc::kRoundNearest);  // still VMX rounding
+  CHECK(fpscr.LoadFromHost() == rex::ppc::kRoundTowardZero);
+  fpscr.EnterFpuMode();
+  CHECK(HostRound() == rex::ppc::kRoundTowardZero);
+}
+
+REX_TEST_CASE("RestoreGuestBits brings back the RN of a word saved in VMX rounding",
+              "[ppc][fpscr]") {
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  fpscr.StoreToHost(rex::ppc::kRoundUp);
+  fpscr.EnterVmxMode(true);
+  const u32 saved = fpscr.csr;
+  fpscr.EnterFpuMode();
+  fpscr.StoreToHost(rex::ppc::kRoundDown);
+  fpscr.RestoreGuestBits(saved);
+  CHECK(fpscr.LoadFromHost() == rex::ppc::kRoundUp);
+  fpscr.EnterFpuMode();
+  CHECK(HostRound() == rex::ppc::kRoundUp);
+}
+
+REX_TEST_CASE("HostWord drops the VMX rounding bit and rounds to nearest only with it",
+              "[ppc][fpscr]") {
+  const u32 up = static_cast<u32>(FPSCR::Platform::kGuestToHost[rex::ppc::kRoundUp]);
+  CHECK(FPSCR::HostWord(up) == up);
+  CHECK(FPSCR::HostWord(up | FPSCR::kVmxRoundingBit) == 0);
+  CHECK(FPSCR::HostWord(FPSCR::kFlushMask | FPSCR::kVmxRoundingBit) == FPSCR::kFlushMask);
+}
+
+REX_TEST_CASE("a guest RN write other than round to nearest is counted", "[ppc][fpscr]") {
+  const RestoreCSR restore;
+  FPSCR fpscr{};
+  fpscr.InitHost();
+  const u64 before = rex::ppc::GetNonNearestRoundingWrites();
+  fpscr.StoreToHost(rex::ppc::kRoundNearest);
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before);
+  fpscr.StoreToHost(rex::ppc::kRoundDown);
+  fpscr.StoreToHost(rex::ppc::kRoundTowardZero | 4);  // NI above RN is not part of the mode
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 2);
+  fpscr.StoreToHost(rex::ppc::kRoundNearest | 4);
+  CHECK(rex::ppc::GetNonNearestRoundingWrites() == before + 2);
+}

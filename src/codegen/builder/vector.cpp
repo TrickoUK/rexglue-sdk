@@ -772,7 +772,11 @@ template <>
 bool Build<PPC_INST_MTVSCR>(BuilderContext& ctx) {
   ctx.Println("\tctx.vscr.Write({}.u32[0]);", ctx.V(ctx.insn.operands[0]));
   if (ctx.csr_state == CSRState::kVMX) {
-    ctx.Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
+    if (!ctx.GetConfig().vmx_round_nearest) {
+      ctx.Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
+    } else {
+      ctx.Println("\tctx.fpscr.EnterVmxMode(ctx.vscr.nj);");
+    }
   }
   return true;
 }

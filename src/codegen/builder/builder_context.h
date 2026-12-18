@@ -61,7 +61,8 @@ inline constexpr std::string_view kSyncFromCtx = "@sync_from_ctx";
 /**
  * Flush mode state of the host floating point control register. kUnknown is the initial state and
  * the state after a function call, so the next FP or VMX instruction emits a conditional mode
- * check. kFPU preserves denormals. kVMX follows the VSCR non Java bit.
+ * check. kFPU preserves denormals and rounds by FPSCR RN. kVMX follows the VSCR non Java bit and,
+ * with vmx_round_nearest, rounds to nearest.
  */
 enum class CSRState : u8 { kUnknown, kFPU, kVMX };
 
@@ -247,9 +248,10 @@ struct BuilderContext {
   void EmitConditionalBranch(bool negate, std::string_view cond);
 
   /**
-   * Emits the CSR flush mode change if needed.
+   * Emits the CSR mode change if needed.
    *
-   * @param enable true for VMX mode (flush follows the VSCR NJ bit), false for FPU mode
+   * @param enable true for VMX mode (flush follows the VSCR NJ bit, round to nearest with
+   *     vmx_round_nearest), false for FPU mode (no flush, the guest RN)
    */
   void EmitSetFlushMode(bool enable);
 
@@ -371,5 +373,27 @@ bool IsRecordForm(const ppc_insn& insn);
 
 /** Emits the CR0 update of a record form from the comparison of the result with 0. */
 void EmitRecordFormCompare(BuilderContext& ctx);
+
+/**
+ * Reports whether an XO form instruction has OE set (addo, subfco, mullwo, divwo ...), so it writes
+ * XER[OV] and ORs it into XER[SO].
+ */
+bool IsOverflowForm(const ppc_insn& insn);
+
+/**
+ * Emits XER[OV] = the exact value of an expression does not fit a signed 32-bit word, then ORs OV
+ * into XER[SO]. Titles run in 32-bit mode, where the add, subtract, negate and mullw OE forms judge
+ * overflow on 32 bits. Emit it before the instruction writes its destination or XER[CA], since the
+ * expression reads the source registers and the carry in.
+ *
+ * @param exact An i64 expression holding the exact result of the 32-bit operation.
+ */
+void EmitOverflow32(BuilderContext& ctx, std::string_view exact);
+
+/**
+ * Emits XER[OV] = a boolean expression, then ORs OV into XER[SO]. Emit it before the destination
+ * is written.
+ */
+void EmitOverflowIf(BuilderContext& ctx, std::string_view condition);
 
 }  // namespace rex::codegen

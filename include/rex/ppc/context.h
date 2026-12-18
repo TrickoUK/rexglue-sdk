@@ -45,6 +45,8 @@ struct FPSCRPlatform {
       (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12);
   /** The kExceptionMask bits when every exception is masked. */
   static constexpr u32 kExceptionsMasked = kExceptionMask;
+  /** A bit MXCSR reserves (bits 16 to 31 must be written as 0), free to mark VMX rounding. */
+  static constexpr u32 kVmxRoundingBit = 1u << 31;
   /** MXCSR rounding bits indexed by the PowerPC FPSCR RN field. */
   static constexpr size_t kGuestToHost[] = {SIMDE_MM_ROUND_NEAREST, SIMDE_MM_ROUND_TOWARD_ZERO,
                                             SIMDE_MM_ROUND_UP, SIMDE_MM_ROUND_DOWN};
@@ -82,6 +84,8 @@ struct FPSCRPlatform {
       (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 15);
   /** The kExceptionMask bits when every exception is masked. */
   static constexpr u32 kExceptionsMasked = 0;
+  /** A bit FPCR reserves (bits 27 to 31 are RES0), free to mark VMX rounding in csr. */
+  static constexpr u32 kVmxRoundingBit = 1u << 31;
 
   /** Reads FPCR. */
   static inline u32 GetCSR() noexcept {
@@ -235,6 +239,16 @@ constexpr u32 kRoundUp = 0x02;   /**< Rounding mode, toward positive infinity. *
 constexpr u32 kRoundDown = 0x03; /**< Rounding mode, toward negative infinity. */
 constexpr u32 kRoundMask = 0x03;
 
+/**
+ * Counts a guest write of FPSCR RN (mtfsf, mtfsfi, mtfsb0, mtfsb1) that sets a mode other than
+ * round to nearest. After one, VMX float code rounds in that mode unless the title is recompiled
+ * with vmx_round_nearest, so the count tells whether a title needs it. Logged at exit.
+ */
+REX_PPC_API void CountNonNearestRoundingWrite() noexcept;
+
+/** Returns the number of CountNonNearestRoundingWrite calls in this process. */
+REX_PPC_API u64 GetNonNearestRoundingWrites() noexcept;
+
 /** Floating point status and control register (FPSCR). */
 struct FPSCRRegister {
   /**
@@ -272,20 +286,54 @@ struct FPSCRRegister {
       }(),
       "A new register must hold the word InitHostExceptions makes from 0");
 
+  /**
+   * Bit of csr set while the host is set up for VMX float instructions (EnterVmxMode). VMX float
+   * arithmetic rounds to nearest, whatever FPSCR RN holds (AltiVec PEM rule, unverified on Xenon),
+   * so the host rounds to nearest while the rounding field of csr keeps the guest RN for mffs and
+   * for the FPU instructions after it. The host register never sees this bit (HostWord).
+   */
+  static constexpr u32 kVmxRoundingBit = Platform::kVmxRoundingBit;
+
+  static_assert((kVmxRoundingBit & (kRoundMaskVal | kFlushMask | Platform::kExceptionMask)) == 0,
+                "the VMX rounding bit must be one the host register does not use");
+  static_assert(Platform::kGuestToHost[kRoundNearest] == 0,
+                "HostWord clears the rounding field for round to nearest");
+
   /** Bits the guest owns, the rest is host policy set by InitHost. */
-  static constexpr u32 kGuestMask = static_cast<u32>(kRoundMaskVal) | static_cast<u32>(kFlushMask);
+  static constexpr u32 kGuestMask =
+      static_cast<u32>(kRoundMaskVal) | static_cast<u32>(kFlushMask) | kVmxRoundingBit;
 
   /**
-   * Returns the host floating point control register. It is the MXCSR on x86 and the FPCR on ARM.
-   */
-  u32 GetCSR() noexcept { return Platform::GetCSR(); }
-
-  /**
-   * Writes the host floating point control register.
+   * Returns the word the host register holds for a csr word: the VMX rounding bit removed and, when
+   * it was set, the rounding field set to round to nearest.
    *
-   * @param value The MXCSR on x86 and the FPCR on ARM.
+   * @param word A csr word.
    */
-  void SetCSR(u32 value) noexcept { Platform::SetCSR(value); }
+  static constexpr u32 HostWord(u32 word) noexcept {
+    return (word & kVmxRoundingBit) ? word & ~(kVmxRoundingBit | static_cast<u32>(kRoundMaskVal))
+                                    : word;
+  }
+
+  /**
+   * Returns the host floating point control register (the MXCSR on x86, the FPCR on ARM) as a csr
+   * word: while csr is in VMX rounding, with the guest rounding field and the VMX rounding bit of
+   * csr in place of the host's round to nearest, so a saved word restores the guest RN.
+   */
+  u32 GetCSR() noexcept {
+    const u32 host = Platform::GetCSR();
+    if (csr & kVmxRoundingBit) {
+      return (host & ~static_cast<u32>(kRoundMaskVal)) |
+             (csr & (static_cast<u32>(kRoundMaskVal) | kVmxRoundingBit));
+    }
+    return host;
+  }
+
+  /**
+   * Writes the host floating point control register from a csr word (see HostWord).
+   *
+   * @param value A csr word, as GetCSR returns or csr holds.
+   */
+  void SetCSR(u32 value) noexcept { Platform::SetCSR(HostWord(value)); }
 
   /** Restores the guest owned bits of csr from a saved word. */
   void RestoreGuestBits(u32 saved) noexcept {
@@ -304,11 +352,16 @@ struct FPSCRRegister {
   }
 
   /**
-   * Sets the host rounding mode from a guest rounding mode and writes csr to the host.
+   * Sets the host rounding mode from a guest rounding mode and writes csr to the host. In VMX
+   * rounding (EnterVmxMode) the host keeps rounding to nearest and the FPU gets the new mode at
+   * EnterFpuMode.
    *
    * @param value The guest rounding mode, one of the kRound constants.
    */
   void StoreToHost(u32 value) noexcept {
+    if ((value & kRoundMask) != kRoundNearest) [[unlikely]] {
+      CountNonNearestRoundingWrite();
+    }
     csr &= ~kRoundMaskVal;
     csr |= Platform::kGuestToHost[value & kRoundMask];
     SetCSR(csr);
@@ -340,6 +393,46 @@ struct FPSCRRegister {
       csr &= ~kFlushMask;
       SetCSR(csr);
     }
+  }
+
+  /**
+   * Sets the host up for VMX float instructions: round to nearest whatever the guest RN is, and
+   * flush to zero when VSCR NJ is set. csr keeps the guest RN. Writes the host only when its word
+   * changes.
+   *
+   * @param nj The VSCR NJ bit.
+   */
+  void EnterVmxMode(bool nj) noexcept {
+    const u32 want = (csr & ~static_cast<u32>(kFlushMask)) |
+                     (nj ? static_cast<u32>(kFlushMask) : 0u) | kVmxRoundingBit;
+    if (want != csr) {
+      const bool write = HostWord(want) != HostWord(csr);
+      csr = want;
+      if (write) {
+        Platform::SetCSR(HostWord(want));
+      }
+    }
+  }
+
+  /**
+   * Sets the host up for FPU instructions: the guest RN and no flush to zero. Writes the host only
+   * when its word changes.
+   */
+  void EnterFpuMode() noexcept {
+    const u32 want = csr & ~(static_cast<u32>(kFlushMask) | kVmxRoundingBit);
+    if (want != csr) {
+      const bool write = HostWord(want) != HostWord(csr);
+      csr = want;
+      if (write) {
+        Platform::SetCSR(want);
+      }
+    }
+  }
+
+  /** EnterFpuMode without checking the current state: always writes the host. */
+  void EnterFpuModeUnconditional() noexcept {
+    csr &= ~(static_cast<u32>(kFlushMask) | kVmxRoundingBit);
+    Platform::SetCSR(csr);
   }
 
   /**

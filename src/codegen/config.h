@@ -197,6 +197,16 @@ struct RecompilerConfig {
    * of reading guest memory.
    */
   bool forward_stack_stores = false;
+  /**
+   * TOML key `vmx_round_nearest`, default false. When true, VMX float instructions round to
+   * nearest whatever the scalar FPSCR RN field holds, and the FPU keeps RN: documented for AltiVec
+   * (AltiVec PEM), Xenia does the same, unverified on Xenon VMX128. When false they round in the
+   * mode RN set (mtfsf, mtfsfi); the two differ only after a guest sets RN to a mode other than
+   * nearest. Off by default: the FPU/VMX
+   * mode switches cost a little more with it, and no game has been shown to need it yet; the
+   * runtime counts such RN writes and logs the count at exit (fpscr.StoreToHost).
+   */
+  bool vmx_round_nearest = false;
   bool generate_exception_handlers = false;
 
   VectorMathConfig vector_math; /**< TOML table `[vector_math]`. */

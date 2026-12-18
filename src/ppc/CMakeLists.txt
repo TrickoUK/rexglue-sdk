@@ -3,6 +3,7 @@ add_library(
   detour_check.cpp
   dispatch.cpp
   embedded_metadata.cpp
+  fpscr.cpp
   kernel_hook.cpp
   mmio.cpp
   ppc_detour_frame.cpp

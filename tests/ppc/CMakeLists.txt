@@ -2,6 +2,13 @@ set(CMAKE_FOLDER "tests/ppc")
 
 include(ppc_test_pipeline)
 
+# The tests expect VMX float arithmetic to round to nearest whatever FPSCR RN holds: documented for
+# AltiVec (AltiVec PEM, Motorola/Freescale), Xenia does the same (fixed VMX MXCSR), unverified on
+# Xenon VMX128 (needs a console run of rand_vmx_under_rn.s, as the NaN rules do). Games get it only
+# with the codegen key vmx_round_nearest. OFF recompiles the tests with the
+# default codegen: then the VMX cases under a scalar RN (rand_vmx_under_rn.s, instr_fpscr_rn.s) fail.
+option(REXGLUE_PPC_TESTS_VMX_ROUND_NEAREST "Recompile the PPC tests with vmx_round_nearest" ON)
+
 set(PPC_OBJ_DIR ${CMAKE_BINARY_DIR}/tests/ppc/obj)
 set(PPC_BIN_DIR ${CMAKE_BINARY_DIR}/tests/ppc/bin)
 set(PPC_GEN_DIR ${CMAKE_BINARY_DIR}/tests/ppc/generated)
@@ -45,6 +52,7 @@ add_custom_command(
   OUTPUT ${PPC_GEN_DIR}/ppc_test_functions.cpp ${PPC_CASE_SOURCES} ${PPC_GEN_DIR}/ppc_test_decls.h
   COMMAND $<TARGET_FILE:rexglue> recompile-tests --output=${PPC_GEN_DIR} --bin-dir=${PPC_BIN_DIR}
           --asm-dir=${CMAKE_CURRENT_SOURCE_DIR}/asm --case-files=${PPC_CASE_FILES}
+          --vmx-round-nearest=$<IF:$<BOOL:${REXGLUE_PPC_TESTS_VMX_ROUND_NEAREST}>,true,false>
   DEPENDS ${TEST_BINS} ${TEST_MAPS} ${ASM_FILES} rexglue
   COMMENT "Generating Catch2 test code with rexglue"
   VERBATIM

@@ -434,11 +434,20 @@ void BuilderContext::EmitConditionalBranch(bool negate, std::string_view cond) {
 void BuilderContext::EmitSetFlushMode(bool enable) {
   auto new_state = enable ? CSRState::kVMX : CSRState::kFPU;
   if (csr_state != new_state) {
-    if (enable) {
-      Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
+    auto suffix = csr_state != CSRState::kUnknown ? "Unconditional" : "";
+    if (!GetConfig().vmx_round_nearest) {
+      // VMX float instructions round in whatever mode the scalar FPSCR RN set (the default)
+      if (enable) {
+        Println("\tctx.fpscr.SetFlushMode(ctx.vscr.nj);");
+      } else {
+        Println("\tctx.fpscr.DisableFlushMode{}();", suffix);
+      }
+    } else if (enable) {
+      // VMX float arithmetic rounds to nearest whatever FPSCR RN holds (AltiVec PEM rule,
+      // unverified on Xenon)
+      Println("\tctx.fpscr.EnterVmxMode(ctx.vscr.nj);");
     } else {
-      auto suffix = csr_state != CSRState::kUnknown ? "Unconditional" : "";
-      Println("\tctx.fpscr.DisableFlushMode{}();", suffix);
+      Println("\tctx.fpscr.EnterFpuMode{}();", suffix);
     }
 
     csr_state = new_state;
@@ -671,6 +680,21 @@ void EmitRecordFormCompare(BuilderContext& ctx) {
     ctx.Println("\t{}.Compare<i32>({}.s32, 0, {});", ctx.CR(0), ctx.R(ctx.insn.operands[0]),
                 ctx.XER());
   }
+}
+
+bool IsOverflowForm(const ppc_insn& insn) {
+  return (insn.instruction & 0x400) != 0;  // XO form OE, instruction bit 21
+}
+
+void EmitOverflow32(BuilderContext& ctx, std::string_view exact) {
+  ctx.Println("\t{{ const i64 ov_exact = {}; {}.ov = ov_exact != static_cast<i32>(ov_exact); }}",
+              exact, ctx.XER());
+  ctx.Println("\t{}.so |= {}.ov;", ctx.XER(), ctx.XER());
+}
+
+void EmitOverflowIf(BuilderContext& ctx, std::string_view condition) {
+  ctx.Println("\t{}.ov = {};", ctx.XER(), condition);
+  ctx.Println("\t{}.so |= {}.ov;", ctx.XER(), ctx.XER());
 }
 
 }  // namespace rex::codegen
