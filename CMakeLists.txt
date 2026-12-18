@@ -309,6 +309,14 @@ if (REXGLUE_ENABLE_TSAN)
     COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libclang_rt.tsan-${CMAKE_SYSTEM_PROCESSOR}.so
     OUTPUT_VARIABLE _rex_tsan_runtime OUTPUT_STRIP_TRAILING_WHITESPACE
   )
+  # Clang only (-shared-libsan, -print-file-name): -print-file-name echoes the bare name when it finds nothing.
+  if (NOT IS_ABSOLUTE "${_rex_tsan_runtime}" OR NOT EXISTS "${_rex_tsan_runtime}")
+    message(
+      FATAL_ERROR
+        "REXGLUE_ENABLE_TSAN needs clang's shared TSan runtime (libclang_rt.tsan-${CMAKE_SYSTEM_PROCESSOR}.so, package libclang-rt-dev); "
+        "${CMAKE_CXX_COMPILER} -print-file-name gave '${_rex_tsan_runtime}'"
+    )
+  endif ()
   get_filename_component(_rex_tsan_runtime_dir "${_rex_tsan_runtime}" DIRECTORY)
   add_link_options(-fsanitize=thread -shared-libsan "-Wl,-rpath,${_rex_tsan_runtime_dir}")
 endif ()

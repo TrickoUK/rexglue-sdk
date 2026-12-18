@@ -242,7 +242,8 @@ u8 Caller::Load8(u32 address) const {
 }
 
 void Caller::Store32(u32 address, u32 value) {
-  *kernel::GetAddressSpace(runtime_).TranslateVirtual<be_u32*>(address) = value;
+  kernel::GetAddressSpace(runtime_).TranslateVirtual<be_u32*>(address)->Store(
+    value, std::memory_order_relaxed);
 }
 
 u32 Caller::AllocString(std::string_view text) {
