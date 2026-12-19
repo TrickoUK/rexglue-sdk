@@ -35,6 +35,7 @@ add_executable(
   base/bit_cast_copy_test.cpp
   gpu/null_command_processor_test.cpp
   gpu/fence_endianness_test.cpp
+  gpu/half_to_float_test.cpp
   gpu/graphics_system_test.cpp
   gpu/packet_header_test.cpp
   gpu/packet_resync_test.cpp
