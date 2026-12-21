@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -437,6 +438,89 @@ REX_TEST_CASE("launch menu state: tick boxes beside Play are reached with Right 
   CHECK(state.GetValue(4) == 1);
   state.Press(MenuKey::kStart, 0.0);
   CHECK(state.GetOutcome() == LaunchMenuState::Outcome::kPlay);
+}
+
+REX_TEST_CASE("launch menu state: random keys keep the tick box rules (model test)",
+              "[app][launch_menu]") {
+  // A model of the focus: the list (rows not beside Play), Play, and the boxes right of Play.
+  // Random keys from a fixed seed; after each, the state's focus and values match the model's.
+  std::vector<LaunchRow> rows = ThreeRows();
+  rows.insert(rows.begin(), TickBox("first", false));
+  rows.insert(rows.begin() + 2, TickBox("middle", true));
+  rows.push_back(TickBox("last", true));
+  rows.back().locked = "locked";
+  const rex::i32 play = static_cast<rex::i32>(rows.size());
+  std::vector<rex::i32> list, boxes;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    (rows[i].beside_play ? boxes : list).push_back(static_cast<rex::i32>(i));
+  }
+  for (rex::u32 seed = 1; seed <= 20; ++seed) {
+    LaunchMenuState state(rows, 0, 0.0);
+    std::vector<rex::i32> values;
+    for (const LaunchRow& row : rows) {
+      values.push_back(row.current);
+    }
+    rex::i32 focus = play;
+    rex::u32 rng = seed * 2654435761u;
+    for (int step = 0; step < 400; ++step) {
+      rng = rng * 1664525u + 1013904223u;
+      static constexpr MenuKey kKeys[] = {MenuKey::kUp, MenuKey::kDown, MenuKey::kLeft,
+                                          MenuKey::kRight, MenuKey::kAccept};
+      const MenuKey key = kKeys[(rng >> 16) % 5];
+      const auto box_at = std::find(boxes.begin(), boxes.end(), focus);
+      const bool on_box = box_at != boxes.end();
+      const auto list_at = std::find(list.begin(), list.end(), focus);
+      const size_t f = static_cast<size_t>(std::min(focus, play - 1));  // A row (unused on Play).
+      switch (key) {
+        case MenuKey::kUp:
+          if (on_box || focus == play) {
+            focus = list.empty() ? focus : list.back();
+          } else if (list_at != list.begin()) {
+            focus = *(list_at - 1);
+          }
+          break;
+        case MenuKey::kDown:
+          if (!on_box && focus != play) {
+            focus = list_at + 1 == list.end() ? play : *(list_at + 1);
+          }
+          break;
+        case MenuKey::kLeft:
+        case MenuKey::kRight: {
+          const rex::i32 d = key == MenuKey::kRight ? 1 : -1;
+          if (focus == play) {
+            focus = d > 0 && !boxes.empty() ? boxes.front() : focus;
+          } else if (on_box) {
+            const auto at = box_at - boxes.begin() + d;
+            focus = at < 0 ? play
+                   : at < static_cast<rex::i64>(boxes.size()) ? boxes[static_cast<size_t>(at)]
+                                                                : focus;
+          } else if (rows[f].locked.empty() && values[f] >= 0) {
+            const rex::i32 count = static_cast<rex::i32>(rows[f].labels.size());
+            values[f] = std::clamp(values[f] + d, 0, count - 1);
+          }
+          break;
+        }
+        case MenuKey::kAccept:
+          if (focus != play && rows[f].locked.empty() && values[f] >= 0) {
+            const rex::i32 count = static_cast<rex::i32>(rows[f].labels.size());
+            values[f] = (values[f] + 1) % count;
+          }
+          break;
+        default:
+          break;
+      }
+      state.Press(key, 0.0);
+      if (key == MenuKey::kAccept && focus == play) {
+        CHECK(state.GetOutcome() == LaunchMenuState::Outcome::kPlay);
+        break;
+      }
+      INFO("seed " << seed << " step " << step);
+      REQUIRE(state.GetFocus() == focus);
+      for (size_t i = 0; i < rows.size(); ++i) {
+        REQUIRE(state.GetValue(i) == values[i]);
+      }
+    }
+  }
 }
 
 REX_TEST_CASE("launch menu state: a locked tick box is reached but does not toggle",
