@@ -48,6 +48,7 @@
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/menu_title.h>
+#include <rex/ui/wrap_text.h>
 #include <rex/ui/ui_system.h>
 #include <rex/version.h>
 
@@ -513,8 +514,8 @@ class LaunchMenuDialog final : public ui::DialogBase {
       }
       if (waiting.partial) {
         lines.emplace_back(
-            "This game keeps progress in its profile settings too; an import brings "
-            "the saved games only.",
+            "This game also keeps progress in its profile, which is not imported: only "
+            "its saved games are.",
             kWarn);
       }
     }
@@ -522,6 +523,19 @@ class LaunchMenuDialog final : public ui::DialogBase {
     const f32 line_h = font * 1.4f;
     const auto& choices = page_->GetChoices();
     const f32 w = size.x * 0.64f;
+    // Long lines wrap inside the box (draw list text does not wrap by itself).
+    const f32 text_w = w - 48.0f * unit;
+    ImFont* face = ImGui::GetFont();
+    const auto measure = [&](std::string_view s) {
+      return face->CalcTextSizeA(font, FLT_MAX, 0.0f, s.data(), s.data() + s.size()).x;
+    };
+    std::vector<std::pair<std::string, ImU32>> wrapped;
+    for (const auto& [text, colour] : lines) {
+      for (std::string& part : ui::WrapText(text, text_w, measure)) {
+        wrapped.emplace_back(std::move(part), colour);
+      }
+    }
+    lines = std::move(wrapped);
     const f32 h = line_h * static_cast<f32>(lines.size() + choices.size()) + 40.0f * unit;
     const ImVec2 p0((size.x - w) * 0.5f, (size.y - h) * 0.5f);
     draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 250), 10.0f * unit);

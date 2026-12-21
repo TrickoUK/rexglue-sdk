@@ -536,7 +536,7 @@ void SaveSetsPage::FinishKeyboard() {
       } else {
         imported_ = imported->set_ids.front();
         Refresh(imported_);
-        OpenChoices(View::kUseImported, std::format("{} Use it for this start?", imported->message),
+        OpenChoices(View::kUseImported, std::format("{}\nUse it for this start?", imported->message),
                     {"Yes", "No"}, 0);
       }
       break;
