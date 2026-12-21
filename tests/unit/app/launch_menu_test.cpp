@@ -416,6 +416,9 @@ REX_TEST_CASE("launch menu state: tick boxes beside Play are reached with Right 
   CHECK_FALSE(state.IsChanged(4));
   state.Press(MenuKey::kAccept, 0.0);
   CHECK(state.IsOpen());  // A on a tick box does not start the game.
+  CHECK(state.GetValue(4) == 0);
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(4) == 1);
   // Down stays; Left goes back through the boxes to Play.
   state.Press(MenuKey::kDown, 0.0);
   CHECK(state.GetFocus() == 4);
