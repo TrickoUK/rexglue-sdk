@@ -113,6 +113,12 @@ struct LaunchOption {
   /** Optional: A on the row opens this page (the launch run shows it) instead of a next value. */
   std::string page = {};
   // NOLINTEND(readability-redundant-member-init)
+  /**
+   * Optional: a tick box beside the Play button instead of a row of the list, for a yes/no option
+   * (two choices: the first is ticked, the second not). Right from Play focuses it, Left goes back,
+   * A toggles it; Up and Down skip it.
+   */
+  bool beside_play = false;
 };
 
 /** The menu's view of one option, read from the settings when the menu opens. */
@@ -131,6 +137,7 @@ struct LaunchRow {
   std::string needs_option; /**< LaunchOption::needs_option. */
   std::string needs_value;
   std::string page; /**< LaunchOption::page. */
+  bool beside_play = false; /**< LaunchOption::beside_play. */
 };
 
 /** Reads a setting's text and layer for the menu; the registry, or a fake in tests. */
@@ -201,7 +208,8 @@ class REX_API LaunchMenu {
 
   /**
    * Adds a line under the title ("Version", "Add-on packs"), or replaces the line with the same
-   * label. The function runs when the menu opens; an empty result hides the line.
+   * label. The function runs when the menu opens; an empty result hides the line. The menu shows
+   * the first line shown (by order) on its own and the others side by side on one line under it.
    */
   void SetInfoLine(std::string label, std::function<std::string()> text, i32 order = 0);
 
@@ -309,7 +317,9 @@ class REX_API LaunchMenuState {
   enum class Outcome : u8 { kOpen, kPlay, kTimeout };
 
   /**
-   * @param rows The rows, in order. Play is the focus position after the last row.
+   * @param rows The rows, in order. Play is the focus position after the last row. Rows beside
+   *        Play (LaunchRow::beside_play) keep their place in the order but are reached only from
+   *        Play, with Right.
    * @param timeout_seconds The countdown, 0 for none.
    * @param now The time in seconds.
    */
@@ -340,6 +350,8 @@ class REX_API LaunchMenuState {
   bool IsOpen() const { return outcome_ == Outcome::kOpen; }
   i32 GetFocus() const { return focus_; }
   bool IsPlayFocused() const { return focus_ == static_cast<i32>(rows_.size()); }
+  /** The focus is on a tick box beside Play (LaunchRow::beside_play). */
+  bool IsBesidePlayFocused() const;
   const std::vector<LaunchRow>& GetRows() const { return rows_; }
   /** The chosen value of a row, -1 while it shows its custom value. */
   i32 GetValue(size_t row) const { return values_[row]; }
@@ -355,6 +367,8 @@ class REX_API LaunchMenuState {
 
  private:
   void Move(i32 delta);
+  /** Right and Left between Play and the tick boxes beside it (1 = right); false when not there. */
+  bool MoveBeside(i32 delta);
   void Change(i32 delta, bool wrap);
   void StopCountdown();
 

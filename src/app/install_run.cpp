@@ -34,6 +34,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
 
 namespace rex::app {
@@ -123,11 +124,9 @@ class InstallDialog final : public ui::DialogBase {
       constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
       constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
       constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
-      ImGui::SetCursorPosY(size.y * 0.18f);
-      ImGui::PushFont(nullptr, 44.0f * unit);
-      centred(title_, kText);
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 40.0f * unit));
+      // The game's name where every screen has it; the rest where it was under the old title.
+      ui::DrawMenuTitle(title_, kText);
+      ImGui::SetCursorPosY(size.y * 0.18f + 92.0f * unit);
       ImGui::PushFont(nullptr, 24.0f * unit);
       if (!error.empty()) {
         centred(error, kWarn);
