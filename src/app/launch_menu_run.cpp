@@ -241,9 +241,7 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
       .label = "Save set",
       .group = "Saves",
       .order = 800,
-      .help =
-          "Left/right: the save set for this start.  A: Game management (new, rename, copy, "
-          "delete, import from Xbox 360).",
+      .help = "Left/right: the save set for this start.  A: manage, copy and import saves.",
   };
   const std::string note =
       waiting == 0 ? std::string()
