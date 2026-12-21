@@ -27,6 +27,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/ppc/image.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
 
 namespace rex::app {
@@ -238,11 +239,9 @@ class GameFilesDialog final : public ui::DialogBase {
       constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
       constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
       constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
-      ImGui::SetCursorPosY(size.y * 0.16f);
-      ImGui::PushFont(nullptr, 44.0f * unit);
-      centred(title_, kText);
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 32.0f * unit));
+      // The game's name where every screen has it; the rest where it was under the old title.
+      ui::DrawMenuTitle(title_, kText);
+      ImGui::SetCursorPosY(size.y * 0.16f + 84.0f * unit);
       ImGui::PushFont(nullptr, 30.0f * unit);
       centred(report_.heading, kWarn);
       ImGui::PopFont();

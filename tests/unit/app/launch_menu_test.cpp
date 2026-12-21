@@ -350,6 +350,121 @@ REX_TEST_CASE("launch menu state: focus starts on Play and moves without wrappin
   CHECK(state.GetFocus() == 0);
 }
 
+namespace {
+/** A yes/no tick box beside Play (LaunchRow::beside_play), ticked (Yes) when `ticked`. */
+LaunchRow TickBox(std::string id, bool ticked) {
+  LaunchRow row;
+  row.id = std::move(id);
+  row.label = row.id;
+  row.group = "Launch";
+  row.labels = {"Yes", "No"};
+  row.notes = {"", ""};
+  row.current = ticked ? 0 : 1;
+  row.base = 0;
+  row.beside_play = true;
+  return row;
+}
+}  // namespace
+
+REX_TEST_CASE("launch menu state: tick boxes beside Play are reached with Right from Play only",
+              "[app][launch_menu]") {
+  // Rows: scale (0), tick box a (1), frame cap (2), locked cap (3), tick box b (4); Play is 5.
+  std::vector<LaunchRow> rows = ThreeRows();
+  rows.insert(rows.begin() + 1, TickBox("a", true));
+  rows.push_back(TickBox("b", false));
+  LaunchMenuState state(rows, 0, 0.0);
+  CHECK(state.IsPlayFocused());
+  CHECK_FALSE(state.IsBesidePlayFocused());
+  // Up and Down skip them: Play, locked cap, frame cap, scale.
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 3);
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 2);
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 0);
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 0);
+  state.Press(MenuKey::kDown, 0.0);
+  CHECK(state.GetFocus() == 2);
+  // Right on a list row still changes its value, not the focus.
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetFocus() == 2);
+  CHECK(state.GetValue(2) == 2);
+  state.Press(MenuKey::kLeft, 0.0);
+  state.Press(MenuKey::kDown, 0.0);
+  state.Press(MenuKey::kDown, 0.0);
+  CHECK(state.IsPlayFocused());
+  // Left on Play does nothing; Right goes to the first tick box, then the next, and stops there.
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.IsPlayFocused());
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetFocus() == 1);
+  CHECK(state.IsBesidePlayFocused());
+  CHECK(state.GetValue(1) == 0);  // Moving there changed nothing.
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetFocus() == 4);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetFocus() == 4);
+  CHECK(state.GetValue(4) == 1);
+  // A toggles the focused box, and back.
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(4) == 0);
+  CHECK(state.IsChanged(4));
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(4) == 1);
+  CHECK_FALSE(state.IsChanged(4));
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.IsOpen());  // A on a tick box does not start the game.
+  // Down stays; Left goes back through the boxes to Play.
+  state.Press(MenuKey::kDown, 0.0);
+  CHECK(state.GetFocus() == 4);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.GetFocus() == 1);
+  state.Press(MenuKey::kLeft, 0.0);
+  CHECK(state.IsPlayFocused());
+  // Up from a tick box goes on as from Play.
+  state.Press(MenuKey::kRight, 0.0);
+  state.Press(MenuKey::kUp, 0.0);
+  CHECK(state.GetFocus() == 3);
+  // B undoes the box too; Start plays from one.
+  state.Press(MenuKey::kDown, 0.0);
+  CHECK(state.IsPlayFocused());
+  state.Press(MenuKey::kRight, 0.0);
+  state.Press(MenuKey::kRight, 0.0);
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(4) == 0);
+  state.Press(MenuKey::kBack, 0.0);
+  CHECK(state.GetValue(4) == 1);
+  state.Press(MenuKey::kStart, 0.0);
+  CHECK(state.GetOutcome() == LaunchMenuState::Outcome::kPlay);
+}
+
+REX_TEST_CASE("launch menu state: a locked tick box is reached but does not toggle",
+              "[app][launch_menu]") {
+  std::vector<LaunchRow> rows = ThreeRows();
+  LaunchRow box = TickBox("a", true);
+  box.locked = "set on the command line";
+  rows.push_back(box);
+  LaunchMenuState state(rows, 0, 0.0);
+  state.Press(MenuKey::kRight, 0.0);
+  CHECK(state.GetFocus() == 3);
+  state.Press(MenuKey::kAccept, 0.0);
+  CHECK(state.GetValue(3) == 0);
+  // Without tick boxes, Right on Play stays on Play.
+  LaunchMenuState plain(ThreeRows(), 0, 0.0);
+  plain.Press(MenuKey::kRight, 0.0);
+  CHECK(plain.IsPlayFocused());
+}
+
+REX_TEST_CASE("launch menu: an option beside Play makes a row beside Play", "[app][launch_menu]") {
+  FakeSettings fake;
+  fake.values = {{"lmvideo.cap", "30"}};
+  LaunchOption option = CapOption();
+  CHECK_FALSE(rex::launch::EvaluateRow(option, fake.Lookup(), {}).beside_play);
+  option.beside_play = true;
+  CHECK(rex::launch::EvaluateRow(option, fake.Lookup(), {}).beside_play);
+}
+
 REX_TEST_CASE("launch menu state: left and right change a value and stop at the ends",
               "[app][launch_menu]") {
   LaunchMenuState state(ThreeRows(), 0, 0.0);

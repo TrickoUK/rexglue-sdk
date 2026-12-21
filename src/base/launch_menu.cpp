@@ -121,6 +121,7 @@ LaunchRow EvaluateRow(const LaunchOption& option, const SettingLookup& lookup,
   row.needs_option = option.needs_option;
   row.needs_value = option.needs_value;
   row.page = option.page;
+  row.beside_play = option.beside_play;
   std::vector<std::string> names;
   for (const LaunchChoice& choice : option.choices) {
     row.labels.push_back(choice.label);
@@ -459,9 +460,50 @@ std::optional<f64> LaunchMenuState::GetSecondsLeft(f64 now) const {
   return std::max(*deadline_ - now, 0.0);
 }
 
+bool LaunchMenuState::IsBesidePlayFocused() const {
+  return focus_ >= 0 && focus_ < static_cast<i32>(rows_.size()) &&
+         rows_[static_cast<size_t>(focus_)].beside_play;
+}
+
 void LaunchMenuState::Move(i32 delta) {
-  const i32 last = static_cast<i32>(rows_.size());
-  focus_ = std::clamp(focus_ + delta, 0, last);
+  // Up and Down walk the list and Play; the tick boxes beside Play are skipped. On one of those,
+  // Up goes on as from Play and Down stays.
+  const i32 play = static_cast<i32>(rows_.size());
+  i32 at = focus_;
+  if (IsBesidePlayFocused()) {
+    if (delta > 0) {
+      return;
+    }
+    at = play;
+  }
+  const i32 step = delta < 0 ? -1 : 1;
+  for (i32 i = at + step; i >= 0 && i <= play; i += step) {
+    if (i == play || !rows_[static_cast<size_t>(i)].beside_play) {
+      focus_ = i;
+      return;
+    }
+  }
+  focus_ = at;  // Nothing further that way.
+}
+
+bool LaunchMenuState::MoveBeside(i32 delta) {
+  const bool on_play = IsPlayFocused();
+  if (!on_play && !IsBesidePlayFocused()) {
+    return false;  // A row of the list: Left and Right change its value.
+  }
+  // Play, then the tick boxes in row order, from left to right.
+  std::vector<i32> stops{static_cast<i32>(rows_.size())};
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    if (rows_[i].beside_play) {
+      stops.push_back(static_cast<i32>(i));
+    }
+  }
+  const auto at = std::find(stops.begin(), stops.end(), focus_);
+  const i64 next = (at - stops.begin()) + (delta < 0 ? -1 : 1);
+  if (next >= 0 && next < static_cast<i64>(stops.size())) {
+    focus_ = stops[static_cast<size_t>(next)];
+  }
+  return true;
 }
 
 bool LaunchMenuState::IsEnabled(size_t row) const {
@@ -514,10 +556,14 @@ void LaunchMenuState::Press(MenuKey key, f64) {
       Move(1);
       break;
     case MenuKey::kLeft:
-      Change(-1, false);
+      if (!MoveBeside(-1)) {
+        Change(-1, false);
+      }
       break;
     case MenuKey::kRight:
-      Change(1, false);
+      if (!MoveBeside(1)) {
+        Change(1, false);
+      }
       break;
     case MenuKey::kAccept:
       if (IsPlayFocused()) {

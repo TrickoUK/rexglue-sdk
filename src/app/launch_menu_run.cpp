@@ -47,6 +47,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
 #include <rex/version.h>
 
@@ -395,10 +396,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
         }
       };
 
-      ImGui::SetCursorPosY(size.y * 0.04f);
-      ImGui::PushFont(nullptr, 36.0f * unit);
-      centred(title_, kText);
-      ImGui::PopFont();
+      ui::DrawMenuTitle(title_, kText);
       ImGui::PushFont(nullptr, 20.0f * unit);
       centred("Game management: save sets", kDim);
       ImGui::PopFont();
@@ -635,16 +633,23 @@ class LaunchMenuDialog final : public ui::DialogBase {
       const f32 value_x = size.x * 0.44f;
       const f32 right = size.x * 0.86f;
 
-      ImGui::SetCursorPosY(size.y * 0.06f);
-      ImGui::PushFont(nullptr, 44.0f * unit);
-      centred(title_, kText);
-      ImGui::PopFont();
+      ui::DrawMenuTitle(title_, kText);
+      // The first info line (the version) on its own, the rest side by side under it.
       ImGui::PushFont(nullptr, 17.0f * unit);
-      for (const auto& [label, text] : info_) {
-        centred(std::format("{}: {}", label, text), kDim);
+      std::string shared;
+      for (size_t i = 0; i < info_.size(); ++i) {
+        const std::string line = std::format("{}: {}", info_[i].first, info_[i].second);
+        if (i == 0) {
+          centred(line, kDim);
+        } else {
+          shared += shared.empty() ? line : "      " + line;
+        }
+      }
+      if (!shared.empty()) {
+        centred(shared, kDim);
       }
       ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 10.0f * unit));
+      ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
       const auto rule = [&] {
         const f32 y = ImGui::GetCursorScreenPos().y;
         draw->AddLine(ImVec2(left, y), ImVec2(right, y), ui::menu_colors::kRule, 1.5f * unit);
@@ -652,14 +657,17 @@ class LaunchMenuDialog final : public ui::DialogBase {
       };
       rule();
 
-      ImGui::PushFont(nullptr, 24.0f * unit);
+      ImGui::PushFont(nullptr, 22.0f * unit);
       const auto& rows = state_.GetRows();
       std::string group;
       for (size_t i = 0; i < rows.size(); ++i) {
         const launch::LaunchRow& row = rows[i];
+        if (row.beside_play) {
+          continue;  // A tick box beside Play, drawn there.
+        }
         if (row.group != group) {
           group = row.group;
-          ImGui::PushFont(nullptr, 19.0f * unit);
+          ImGui::PushFont(nullptr, 18.0f * unit);
           ImGui::SetCursorPosX(left);
           ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
           ImGui::TextUnformatted(group.c_str());
@@ -668,7 +676,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
         }
         const bool focused = state_.GetFocus() == static_cast<i32>(i);
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        const f32 h = ImGui::GetTextLineHeightWithSpacing() + 6.0f * unit;
+        const f32 h = ImGui::GetTextLineHeightWithSpacing() + 4.0f * unit;
         if (focused) {
           draw->AddRectFilled(ImVec2(left - 8.0f * unit, at.y - 2.0f * unit),
                               ImVec2(right + 8.0f * unit, at.y + h - 4.0f * unit),
@@ -711,7 +719,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
         }
         if (!tail.empty()) {
           ImGui::SameLine();
-          ImGui::PushFont(nullptr, 17.0f * unit);
+          ImGui::PushFont(nullptr, 16.0f * unit);
           ImGui::TextColored(ImColor(locked ? kDim : kWarn), "  %s", tail.c_str());
           ImGui::PopFont();
         }
@@ -721,7 +729,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
       ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
       rule();
 
-      // Play
+      // Play, and the tick boxes beside it (LaunchRow::beside_play) to its right.
       ImGui::PushFont(nullptr, 30.0f * unit);
       const std::string play = "Play";
       const ImVec2 text = ImGui::CalcTextSize(play.c_str());
@@ -735,13 +743,56 @@ class LaunchMenuDialog final : public ui::DialogBase {
       draw->AddText(nullptr, 30.0f * unit,
                     ImVec2(b0.x + (bw - text.x) * 0.5f, b0.y + (bh - text.y) * 0.5f), kText,
                     play.c_str());
-      ImGui::Dummy(ImVec2(0.0f, bh + 14.0f * unit));
       ImGui::PopFont();
+      {
+        const f32 font = 20.0f * unit;
+        const f32 box = 20.0f * unit;
+        f32 x = b0.x + bw + 28.0f * unit;
+        for (size_t i = 0; i < rows.size(); ++i) {
+          const launch::LaunchRow& row = rows[i];
+          if (!row.beside_play) {
+            continue;
+          }
+          const bool focused = state_.GetFocus() == static_cast<i32>(i);
+          const bool locked = !row.locked.empty() || !state_.IsEnabled(i);
+          const bool ticked = state_.GetValue(i) == 0;
+          std::string label = row.label;
+          if (state_.IsChanged(i)) {
+            label += " *";
+          }
+          const ImVec2 label_size =
+              ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.0f, label.c_str());
+          const f32 w = box + 10.0f * unit + label_size.x;
+          const f32 cy = b0.y + bh * 0.5f;
+          if (focused) {
+            draw->AddRectFilled(ImVec2(x - 10.0f * unit, b0.y),
+                                ImVec2(x + w + 10.0f * unit, b0.y + bh), IM_COL32(40, 62, 92, 255),
+                                6.0f * unit);
+          }
+          const ImVec2 q0(x, cy - box * 0.5f);
+          const ImVec2 q1(x + box, cy + box * 0.5f);
+          draw->AddRect(q0, q1, locked ? kDim : kText, 3.0f * unit, 0, 2.0f * unit);
+          if (ticked) {
+            const ImVec2 tick[3] = {ImVec2(q0.x + box * 0.22f, cy),
+                                    ImVec2(q0.x + box * 0.42f, q1.y - box * 0.24f),
+                                    ImVec2(q1.x - box * 0.2f, q0.y + box * 0.24f)};
+            draw->AddPolyline(tick, 3, locked ? kDim : kAccent, 0, 3.0f * unit);
+          }
+          draw->AddText(nullptr, font, ImVec2(x + box + 10.0f * unit, cy - label_size.y * 0.5f),
+                        locked ? kDim : (state_.IsChanged(i) ? kWarn : kText), label.c_str());
+          x += w + 32.0f * unit;
+        }
+      }
+      ImGui::Dummy(ImVec2(0.0f, bh + 14.0f * unit));
 
       ImGui::PushFont(nullptr, 18.0f * unit);
       std::string help = "Start the game with these settings.";
       if (!play_focused) {
-        help = rows[static_cast<size_t>(state_.GetFocus())].help;
+        const launch::LaunchRow& row = rows[static_cast<size_t>(state_.GetFocus())];
+        help = row.help;
+        if (row.beside_play && !row.locked.empty()) {
+          help = std::format("{} ({})", help, row.locked);
+        }
       }
       if (state_.IsConfirmingDefaults()) {
         centred("Press Y again to set every row to its default.", kWarn);
@@ -877,6 +928,7 @@ void TitleApp::RegisterLaunchMenuDefaults() {
       .help = "Show this menu at every start. When off, hold a pad button during boot to see it.",
       .choices = {{.label = "Yes", .values = {{"launch.show_at_start", "true"}}},
                   {.label = "No", .values = {{"launch.show_at_start", "false"}}}},
+      .beside_play = true,  // A tick box right of Play (Yes ticked).
   });
   menu.SetInfoLine(
       "Version",
