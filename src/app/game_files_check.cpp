@@ -27,6 +27,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/ppc/image.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_font.h>
 #include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
 
@@ -212,6 +213,7 @@ class GameFilesDialog final : public ui::DialogBase {
   bool TakeKey() { return std::exchange(key_, false); }
 
   bool Draw(ImGuiIO& io) override {
+    const ui::MenuFontScope menu_font;
     for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
       key_ = key_ || ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false);
     }

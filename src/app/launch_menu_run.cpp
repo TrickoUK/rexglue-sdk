@@ -47,6 +47,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_font.h>
 #include <rex/ui/menu_title.h>
 #include <rex/ui/wrap_text.h>
 #include <rex/ui/ui_system.h>
@@ -296,6 +297,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
     const std::vector<launch::MenuKey> keys =
         on_page ? ReadPageKeyboard(io) : ui::ReadMenuKeyboard();
     RouteMenuKeys(on_page ? page_.get() : nullptr, state_, keys, MenuNow());
+    const ui::MenuFontScope menu_font;
     if (page_ && page_->IsOpen()) {
       DrawPage(io);
     } else {

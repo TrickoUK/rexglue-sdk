@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -23,12 +24,14 @@
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
+#include <rex/ui/menu_font.h>
 #include <rex/ui/ui_event.h>
 #include <rex/platform.h>
 #include <rex/ui/ui_system.h>
 #include <rex/utility.h>
 
 #include "ui/imgui_host.h"
+#include "ui/roboto_medium.h"
 
 #include <imgui.h>
 
@@ -293,6 +296,29 @@ void ImGuiHost::NotifyDialogsChanged() {
   }
 }
 
+namespace {
+
+/** Merges Japanese glyphs, which the embedded fonts lack, into the font added last. */
+void AddJapaneseGlyphs([[maybe_unused]] ImFontAtlas& fonts) {
+#if REX_PLATFORM_WIN32
+  const char* jp_font_path = "C:\\Windows\\Fonts\\msgothic.ttc";
+  std::error_code font_ec;
+  if (std::filesystem::exists(jp_font_path, font_ec)) {
+    ImFontConfig jp_font_config;
+    jp_font_config.MergeMode = true;
+    jp_font_config.OversampleH = jp_font_config.OversampleV = 1;
+    jp_font_config.PixelSnapH = true;
+    jp_font_config.FontNo = 0;
+    fonts.AddFontFromFileTTF(jp_font_path, 12.0f, &jp_font_config,
+                             fonts.GetGlyphRangesJapanese());
+  } else {
+    REXUI_WARN("Unable to load Japanese font, JP characters will be boxes");
+  }
+#endif
+}
+
+}  // namespace
+
 void ImGuiHost::Initialize() {
   ImGuiContext* caller_context = ImGui::GetCurrentContext();
   context_ = ImGui::CreateContext();
@@ -331,22 +357,15 @@ void ImGuiHost::Initialize() {
   };
   io.Fonts->AddFontFromMemoryCompressedBase85TTF(kProggyTinyCompressedDataBase85, 10.0f,
                                                  &font_config, kFontGlyphRanges);
+  AddJapaneseGlyphs(*io.Fonts);
 
-#if REX_PLATFORM_WIN32
-  const char* jp_font_path = "C:\\Windows\\Fonts\\msgothic.ttc";
-  std::error_code font_ec;
-  if (std::filesystem::exists(jp_font_path, font_ec)) {
-    ImFontConfig jp_font_config;
-    jp_font_config.MergeMode = true;
-    jp_font_config.OversampleH = jp_font_config.OversampleV = 1;
-    jp_font_config.PixelSnapH = true;
-    jp_font_config.FontNo = 0;
-    io.Fonts->AddFontFromFileTTF(jp_font_path, 12.0f, &jp_font_config,
-                                 io.Fonts->GetGlyphRangesJapanese());
-  } else {
-    REXUI_WARN("Unable to load Japanese font, JP characters will be boxes");
-  }
-#endif
+  // Added second, so the overlays' text stays in the fixed-width default font.
+  ImFontConfig menu_font_config;
+  kMenuFontName.copy(menu_font_config.Name, std::size(menu_font_config.Name) - 1);
+  const std::span<const u8> roboto = GetRobotoMediumCompressed();
+  io.Fonts->AddFontFromMemoryCompressedTTF(roboto.data(), static_cast<int>(roboto.size()), 10.0f,
+                                           &menu_font_config);
+  AddJapaneseGlyphs(*io.Fonts);
 
   frame_time_tick_frequency_ = static_cast<f64>(rex::Clock::GetHostTickFrequency());
   last_frame_time_ticks_ = rex::Clock::GetHostTickCount();

@@ -31,6 +31,7 @@
 #include <rex/ui/ui_system.h>
 #include <rex/overlay_renderer.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_font.h>
 #include <rex/ui/ui_event.h>
 
 #include "base/driver_context.h"
@@ -978,6 +979,74 @@ REX_TEST_CASE("with another ImGui context current the window leaves it current",
   ImGuiContext* caller = ImGui::CreateContext();
   RunWithCallerContext(caller);
   ImGui::DestroyContext(caller);
+}
+
+namespace {
+
+/** What the fonts were while a dialog drew. */
+struct FontsSeen {
+  ImFont* overlay = nullptr;
+  ImFont* menu = nullptr;
+  ImFont* resized = nullptr;
+  ImFont* after = nullptr;
+  float overlay_size = 0.0f;
+  float menu_size = 0.0f;
+  float overlay_narrow = 0.0f;
+  float overlay_wide = 0.0f;
+  float menu_narrow = 0.0f;
+  float menu_wide = 0.0f;
+};
+
+class FontDialog final : public rex::ui::DialogBase {
+ public:
+  explicit FontDialog(FontsSeen& seen) : seen_(seen) {}
+
+  bool Draw(ImGuiIO&) override {
+    seen_.overlay = ImGui::GetFont();
+    seen_.overlay_size = ImGui::GetFontSize();
+    seen_.overlay_narrow = ImGui::CalcTextSize("iiii").x;
+    seen_.overlay_wide = ImGui::CalcTextSize("WWWW").x;
+    {
+      const rex::ui::MenuFontScope menu_font;
+      seen_.menu = ImGui::GetFont();
+      seen_.menu_size = ImGui::GetFontSize();
+      ImGui::PushFont(nullptr, 40.0f);
+      seen_.resized = ImGui::GetFont();
+      seen_.menu_narrow = ImGui::CalcTextSize("iiii").x;
+      seen_.menu_wide = ImGui::CalcTextSize("WWWW").x;
+      ImGui::PopFont();
+    }
+    seen_.after = ImGui::GetFont();
+    return true;
+  }
+
+ private:
+  FontsSeen& seen_;
+};
+
+}  // namespace
+
+REX_TEST_CASE("the menu font is proportional and the overlays keep the fixed-width default",
+              "[ui][imgui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  FontsSeen seen;
+  FontDialog dialog(seen);
+  {
+    const auto added = ui.AddDialog(dialog);
+    Frames(app, ui, renderer, 2);
+  }
+  REQUIRE(seen.menu);
+  CHECK(seen.menu != seen.overlay);
+  CHECK(seen.resized == seen.menu);
+  CHECK(seen.after == seen.overlay);
+  CHECK(seen.menu_size == seen.overlay_size);
+  CHECK(seen.overlay_narrow == seen.overlay_wide);
+  CHECK(seen.menu_narrow > 0.0f);
+  CHECK(seen.menu_wide > 2.0f * seen.menu_narrow);
+  app.Shutdown();
 }
 
 REX_TEST_CASE("Shutdown joins a worker that waits on the UI thread with a dialog open", "[ui]") {

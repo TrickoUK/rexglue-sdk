@@ -34,6 +34,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_font.h>
 #include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
 
@@ -87,6 +88,7 @@ class InstallDialog final : public ui::DialogBase {
   bool TakeBack() { return std::exchange(back_, false); }
 
   bool Draw(ImGuiIO& io) override {
+    const ui::MenuFontScope menu_font;
     accept_ = accept_ || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     back_ = back_ || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     const ImVec2 size = io.DisplaySize;

@@ -18,6 +18,7 @@
 #include <imgui.h>
 #include <rex/launch_menu.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/menu_font.h>
 
 #include "ui/prompt.h"
 
@@ -81,6 +82,32 @@ ImVec2 DrawnSize(rex::ui::PromptConfig config, ImVec2 display, bool keys) {
 }
 
 }  // namespace
+
+REX_TEST_CASE("a prompt draws in the menu font", "[ui][prompt]") {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  ImFontConfig config;
+  rex::ui::kMenuFontName.copy(config.Name, sizeof(config.Name) - 1);
+  const ImFont* menu_font = io.Fonts->AddFontDefault(&config);
+  Answers answers;
+  {
+    PromptDialog dialog({.title = "Pick", .body = "Body", .buttons = {"No", "Yes"}},
+                        answers.Done());
+    ImGui::NewFrame();
+    CHECK(ImGui::GetFont() != menu_font);
+    CHECK(menu_font->LastBaked == nullptr);
+    CHECK(dialog.Draw(io));
+    CHECK(menu_font->LastBaked != nullptr);  // Set once text is drawn or measured in it.
+    CHECK(ImGui::GetFont() != menu_font);
+    ImGui::Render();
+  }
+  ImGui::DestroyContext(context);
+}
 
 REX_TEST_CASE("a prompt completes once with the pressed button", "[ui][prompt]") {
   Answers answers;

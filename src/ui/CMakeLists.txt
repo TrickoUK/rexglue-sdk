@@ -16,6 +16,7 @@ add_library(
   overlay/settings_overlay.cpp
   prompt.cpp
   prompt_state.cpp
+  roboto_medium.cpp
   style.cpp
   ui_event.cpp
   ui_module.cpp

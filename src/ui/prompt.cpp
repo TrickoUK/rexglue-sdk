@@ -10,6 +10,7 @@
 #include <imgui_internal.h>
 
 #include <rex/string/text.h>
+#include <rex/ui/menu_font.h>
 
 namespace rex::ui {
 
@@ -333,6 +334,7 @@ f32 PromptDialog::DrawKeys(const PromptLayout& layout, ImVec2 at) {
 }
 
 bool PromptDialog::Draw(ImGuiIO& io) {
+  const MenuFontScope menu_font;
   const bool first_draw = !opened_;
   if (first_draw) {
     ImGui::OpenPopup(label_.c_str());

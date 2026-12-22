@@ -46,6 +46,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 |---|---|---|---|---|---|
 | Xenia | [xenia-project/xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause | `LICENSE` of the SDK | SDK libraries, shaders | attribution |
 | ProggyTiny | [bluescan/proggyfonts](https://github.com/bluescan/proggyfonts) `139ec08` | MIT | `docs/licenses/ProggyFonts/LICENSE` | `rexui` | attribution |
+| Roboto Medium | [googlefonts/roboto](https://github.com/googlefonts/roboto), the copy in `thirdparty/imgui/misc/fonts` | Apache-2.0 | `docs/licenses/Roboto/LICENSE` | `rexui` | license text |
 | GNU binutils | GNU binutils 2.24 with the VMX128 patch of [Xenia](https://github.com/xenia-project/xenia/tree/master/third_party/binutils), the `powerpc-none-elf` tools in `tools/binutils`, with the Cygwin 1.7.25 DLLs on Windows | GPL-3.0 | `tools/binutils/LICENSE` | build only, the PowerPC tests, not installed | GPL source |
 
 ## Files From Outside the Repository
