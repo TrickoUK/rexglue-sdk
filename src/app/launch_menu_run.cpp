@@ -576,7 +576,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
     lines = std::move(wrapped);
     const f32 h = line_h * static_cast<f32>(lines.size() + choices.size()) + 40.0f * unit;
     const ImVec2 p0((size.x - w) * 0.5f, (size.y - h) * 0.5f);
-    draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 250), 10.0f * unit);
+    draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 255), 10.0f * unit);
     draw->AddRect(p0, ImVec2(p0.x + w, p0.y + h), ui::menu_colors::kRule, 10.0f * unit, 0,
                   1.5f * unit);
     f32 y = p0.y + 16.0f * unit;
@@ -586,13 +586,17 @@ class LaunchMenuDialog final : public ui::DialogBase {
     }
     for (size_t i = 0; i < choices.size(); ++i) {
       const bool focused = static_cast<i32>(i) == page_->GetChoiceFocus();
+      const bool locked = page_->IsChoiceLocked(static_cast<i32>(i));
       if (focused) {
         draw->AddRectFilled(ImVec2(p0.x + 16.0f * unit, y - 2.0f * unit),
                             ImVec2(p0.x + w - 16.0f * unit, y + line_h - 4.0f * unit),
-                            ui::menu_colors::kButtonFocused, 6.0f * unit);
+                            // Grey text cannot be read on the bright bar: a locked row gets the
+                            // main menu's darker one.
+                            locked ? IM_COL32(40, 62, 92, 255) : ui::menu_colors::kButtonFocused,
+                            6.0f * unit);
       }
-      draw->AddText(nullptr, font, ImVec2(p0.x + 40.0f * unit, y),
-                    page_->IsChoiceLocked(static_cast<i32>(i)) ? kDim : kText, choices[i].c_str());
+      draw->AddText(nullptr, font, ImVec2(p0.x + 40.0f * unit, y), locked ? kDim : kText,
+                    choices[i].c_str());
       y += line_h;
     }
   }
