@@ -353,7 +353,8 @@ void SaveSetsPage::PressList(MenuKey key) {
           Say(std::move(why), true);
           break;
         }
-        OpenKeyboard(Pending::kNew, "Name the new save set", model_.UniqueName("New save"));
+        offered_name_ = model_.UniqueName("New save");
+        OpenKeyboard(Pending::kNew, "Name the new save set", offered_name_);
       } else if (IsImportFocused()) {
         import_ = model_.Waiting();
         if (!import_.unavailable.empty()) {
@@ -537,15 +538,16 @@ void SaveSetsPage::FinishKeyboard() {
     return;
   }
   if (pending_ == Pending::kNew || pending_ == Pending::kImportNew) {
-    // Nothing is made until the player name is in too. It is offered as the set's name when that
-    // fits, else as the active set's player name; an import as the console's saves ran so far.
+    // Nothing is made until the player name is in too. It is offered as the set's name when the
+    // player typed one that fits, else as the active set's player name; an import as the console's
+    // saves ran so far.
     set_name_ = keyboard_->GetText();
     if (pending_ == Pending::kImportNew) {
       OpenPlayerKeyboard(Pending::kImportPlayer, std::string(saves::kDefaultPlayerName));
       return;
     }
     std::string player(saves::kDefaultPlayerName);
-    if (saves::CheckPlayerName(name).empty()) {
+    if (name != offered_name_ && saves::CheckPlayerName(name).empty()) {
       player = name;
     } else {
       for (const saves::SetInfo& set : sets_) {

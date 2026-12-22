@@ -266,6 +266,12 @@ class SaveSetStore : NonCopyable {
   std::filesystem::path SetDir(std::string_view id) const;
   /** IsPlayed over the set's files as they are now. */
   bool ReadPlayed(const SetInfo& info) const;
+  /**
+   * Writes used on the active set, about to be parked, when it counts as played: some of what says
+   * so holds only while it is active. Before the journal, so a crash leaves either set.toml with
+   * the set still active. A write that fails is logged and the switch goes on.
+   */
+  void KeepLock();
   Result<void> Repair();
   std::string NewId() const;
   Result<void> WriteSet(const std::filesystem::path& dir, const SetInfo& info,

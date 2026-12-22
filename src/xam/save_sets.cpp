@@ -449,8 +449,10 @@ bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
   if (info.metadata_damaged || info.used || !info.last_played.empty() || info.id == kMainSetId) {
     return true;
   }
+  // An import or a copy holds files before it is ever played. The active one has been made so for
+  // a start, so it counts even when the mark did not get written.
   if (info.source == "console-import") {
-    return false;  // It holds files from the start.
+    return info.active && has_files();
   }
   if (info.source == "new") {
     return has_files();
@@ -458,7 +460,7 @@ bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
   if (info.source == "copy") {
     // Duplicate writes a player name, and used for a played source. A copy without the name was
     // made before that, and may hold the saves of a played set.
-    return info.player_name.empty() && has_files();
+    return (info.active || info.player_name.empty()) && has_files();
   }
   return true;  // The saves that were there before save sets, recovered ones, anything else.
 }
@@ -1586,6 +1588,11 @@ Result<void> SaveSetStore::SetPlayerName(std::string_view id, std::string_view n
     return Err(ErrorCategory::kConfig, std::string(kPlayerNameDamaged));
   }
   const std::string trimmed = TrimName(name);
+  if (set->played) {
+    // Changed with the title setting on: the lock must not go with the missing keys that gave it
+    // (a copy made before copies carried the name).
+    table->insert_or_assign("used", true);
+  }
   table->insert_or_assign("player_name", trimmed);
   REX_TRY_VOID(WriteText(file, TomlText(*table)));
   REXSYS_INFO("save sets: player name of '{}' ({}) set to '{}'", set->name, wanted, trimmed);
@@ -1615,6 +1622,28 @@ Result<void> SaveSetStore::Delete(std::string_view id, std::string_view picked) 
   return Ok();
 }
 
+void SaveSetStore::KeepLock() {
+  const SetInfo* set = Find(active_);
+  if (!set || set->metadata_damaged || set->used || !set->last_played.empty() ||
+      !ReadPlayed(*set)) {
+    return;
+  }
+  const std::filesystem::path file = SetDir(active_) / kSetFile;
+  std::optional<toml::table> table = ReadToml(file, nullptr);
+  if (!table) {
+    return;
+  }
+  table->insert_or_assign("used", true);
+  if (auto written = WriteText(file, TomlText(*table)); !written) {
+    REXSYS_WARN(
+        "save sets: '{}' cannot be marked as played, {}; once parked its player name may be "
+        "changed",
+        set->name, written.error().GetDescription());
+    return;
+  }
+  FlushFolders({SetDir(active_)});
+}
+
 Result<void> SaveSetStore::Switch(std::string_view id) {
   if (id == active_) {
     return Ok();
@@ -1633,6 +1662,7 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
                            active_, rex::string::PathToUTF8(SetDir(active_) / kDataDir),
                            left.front(), rex::string::PathToUTF8(root_)));
   }
+  KeepLock();
   Journal journal;
   journal.from = active_;
   journal.to = std::string(id);
@@ -1676,8 +1706,10 @@ std::string ReadActivePlayerName(const std::filesystem::path& user_root) {
   if (!IsSetId(active)) {
     return fallback;
   }
+  // A set with no name is damaged for the menu, but its player name still reads, and is the one
+  // its saves were played under. A file that is missing or not TOML gives none.
   const std::optional<SetInfo> info = ReadSet(saves / active, active, true);
-  return info && !info->metadata_damaged ? PlayerNameOf(*info) : fallback;
+  return info ? PlayerNameOf(*info) : fallback;
 }
 
 bool IsInUse(const Error& error) {

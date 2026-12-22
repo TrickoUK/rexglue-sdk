@@ -2418,6 +2418,10 @@ REX_TEST_CASE_METHOD(StepFixture, "player name: User with no save sets or unread
     }
     (void)LaunchAndCaptureLog(app);
     CHECK(app.GetTitleRuntime().GetPlayerName() == "User");
+    if (!broken) {
+      // Reading the name, without the menu, makes no saves folder.
+      CHECK_FALSE(std::filesystem::exists(app.Folder() / "user" / "saves"));
+    }
     CHECK(app.Shutdown() == 0);
   }
 }

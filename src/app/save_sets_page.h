@@ -232,6 +232,7 @@ class SaveSetsPage {
   std::string choice_note_;
   Pending pending_ = Pending::kNone;
   std::string set_name_; /**< The first step's text, while the player name is typed. */
+  std::string offered_name_; /**< The name the keyboard offered for a new set. */
   std::optional<NameKeyboard> keyboard_;
   SaveSetsImport import_;
   std::string imported_; /**< The first set the last import made. */

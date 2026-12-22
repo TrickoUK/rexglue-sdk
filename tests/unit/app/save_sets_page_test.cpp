@@ -485,6 +485,28 @@ REX_TEST_CASE("save sets page: a new set's player name is offered from its name,
   CHECK(model.calls.empty());
 }
 
+REX_TEST_CASE("save sets page: an offered set name is not offered as the player name",
+              "[app][savesets]") {
+  FakeModel model;
+  model.sets[0].player_name = "Active Tag";
+  SaveSetsPage page(model, "main");
+  while (!page.IsNewFocused()) {
+    page.Press(MenuKey::kDown);
+  }
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetKeyboard()->GetText() == "New save");  // itself a valid player name
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetKeyboard()->GetText() == "Active Tag");
+  // Still so after going back; a name typed over it is offered.
+  PressAll(page, {MenuKey::kBack, MenuKey::kStart});
+  CHECK(page.GetKeyboard()->GetText() == "Active Tag");
+  page.Press(MenuKey::kBack);
+  ClearKeyboard(page);
+  page.Type("New save 7");
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetKeyboard()->GetText() == "New save 7");
+}
+
 REX_TEST_CASE("save sets page: B on the player name goes back to the set's name, text kept",
               "[app][savesets]") {
   FakeModel model;
@@ -530,6 +552,7 @@ REX_TEST_CASE("save sets page: a player name is checked by its own rules, not th
 REX_TEST_CASE("save sets page: the keys of one frame carry over from one step to the other",
               "[app][savesets]") {
   FakeModel model;
+  model.sets[0].player_name = "Active Tag";
   rex::launch::LaunchMenuState state({}, 10, 0.0);
   SaveSetsPage page(model, "main");
   // Down to New, open it, take both offered names.
@@ -538,7 +561,7 @@ REX_TEST_CASE("save sets page: the keys of one frame carry over from one step to
   rex::app::RouteMenuKeys(&page, state, keys, 1.0);
   CHECK(page.GetView() == View::kList);
   CHECK(model.calls == std::vector<std::string>{"create New save"});
-  CHECK(model.players == std::vector<std::string>{"New save"});
+  CHECK(model.players == std::vector<std::string>{"Active Tag"});  // the set name was not changed
   // Forward, back and forward again in one frame.
   while (!page.IsNewFocused()) {
     page.Press(MenuKey::kDown);

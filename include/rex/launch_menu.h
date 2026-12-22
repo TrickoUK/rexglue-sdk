@@ -79,7 +79,9 @@ class REX_API SaveSettings final : public SettingOwner {
               kNoSave, kLockedInGame);
   REX_SETTING(bool, player_name_editable, false,
               "A title tested with a changed player name sets this: the name of a save set already "
-              "played can then be changed (PLAYER-NAME-PLAN.md)",
+              "played can then be changed (PLAYER-NAME-PLAN.md). The title sets it in its config "
+              "(config file or OnConfigure), before the launch menu opens: OnLaunchSettings is "
+              "too late",
               kNoSave, kLockedInGame);
 };
 
