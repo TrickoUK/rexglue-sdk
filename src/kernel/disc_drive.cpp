@@ -81,7 +81,9 @@ Result<XEXOptExecutionInfo> ReadExecutionInfo(filesystem::IFileSystem& files,
 
 /** The write overlay folder of another disc, beside the one of the executable's disc. */
 std::filesystem::path DiscWriteOverlay(const std::filesystem::path& overlay, u32 disc_number) {
-  std::filesystem::path folder = overlay.lexically_normal();
+  // Made absolute first, so that "." or "x/.." name their folder.
+  std::error_code ec;
+  std::filesystem::path folder = std::filesystem::absolute(overlay, ec).lexically_normal();
   // A trailing separator would put the new folder inside the other disc's.
   if (!folder.has_filename()) {
     folder = folder.parent_path();
@@ -147,9 +149,10 @@ Result<void> TitleState::InsertDisc(u32 disc_number, const std::function<bool()>
     return Ok();
   }
 
-  // The game mount of Load, noted before the first swap takes it out.
-  const std::optional<std::string> game_path = file_system_->FindLink("game:");
+  // The game mount of Load, noted before the first swap takes it out. Its path is what later swaps
+  // go by: the title can remove the game: link.
   if (!launch_game_mount_) {
+    const std::optional<std::string> game_path = file_system_->FindLink("game:");
     for (const filesystem::MountEntry& mount : file_system_->GetMounts()) {
       if (game_path && string::utf8_equal_case(mount.path, *game_path)) {
         launch_game_mount_ = mount;
@@ -201,9 +204,9 @@ Result<void> TitleState::InsertDisc(u32 disc_number, const std::function<bool()>
     // Built from the settings of the title, not from the launch mount, whose flags the launch
     // source has changed (a package or image drops the writable flag).
     filesystem::MountEntry other;
-    other.path = *game_path;
+    other.path = launch_game_mount_->path;
     for (const filesystem::MountEntry& mount : disc->GetMounts()) {
-      if (string::utf8_equal_case(mount.path, *game_path)) {
+      if (string::utf8_equal_case(mount.path, launch_game_mount_->path)) {
         other.type = mount.type;
         other.source = mount.source;
       }

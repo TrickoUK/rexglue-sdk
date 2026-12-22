@@ -735,10 +735,8 @@ void Provider::ReleaseDetached() {
 void Provider::lock_shared() {
   std::unique_lock lock(lock_mutex_);
   const std::thread::id self = std::this_thread::get_id();
-  const u64 releases = release_count_;
-  lock_changed_.wait(lock, [&] {
-    return locks_released_ || release_count_ != releases || lock_depth_ == 0 || lock_owner_ == self;
-  });
+  lock_changed_.wait(lock,
+                     [&] { return locks_released_ || lock_depth_ == 0 || lock_owner_ == self; });
   ++operations_;
 }
 

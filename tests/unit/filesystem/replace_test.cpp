@@ -143,6 +143,69 @@ REX_TEST_CASE_METHOD(TwoSources, "Replace changes nothing when commit refuses",
   CHECK(calls == 2);
 }
 
+REX_TEST_CASE_METHOD(TwoSources, "An overlay change and a Replace wait for the Replace that runs",
+                     "[filesystem][replace]") {
+  std::atomic<int> finished = 0;
+  std::atomic<int> failures = 0;
+  std::thread overlay;
+  std::thread other;
+  int finished_in_commit = 0;
+  const auto replaced = Files().Replace(Entry(second_), {}, [&] {
+    // The threads are joined after Replace returns: they need the table it holds.
+    overlay = std::thread([&] {
+      failures += Files().AddVFSOverlay("\\Device\\Disc", {overlay_.path, {}}) ? 0 : 1;
+      ++finished;
+    });
+    other = std::thread([&] {
+      failures += Files().Replace(Entry(second_), {}, {}) ? 0 : 1;
+      ++finished;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    finished_in_commit = finished;
+    return true;
+  });
+  overlay.join();
+  other.join();
+  REQUIRE(replaced);
+  CHECK(finished_in_commit == 0);
+  CHECK(failures == 0);
+  CHECK(Read() == "second");
+  CHECK(Files().Stat("\\Device\\Disc\\mod.txt"));
+  CHECK(Files().GetMounts().size() == 1);
+}
+
+REX_TEST_CASE("A waiter of a released lock does not enter a lock taken since",
+              "[filesystem][replace]") {
+  TempFolder folder;
+  auto made = rex::filesystem::Provider::Create(
+      {"\\Device\\Disc", ProviderType::kHostDirectory, folder.path, {}, {}, {}, {}, {}}, {});
+  REQUIRE(made);
+  const std::shared_ptr<rex::filesystem::Provider> provider = std::move(*made);
+  int entered_while_locked = 0;
+  // Repeated, because the waiter has to wake after the lock is taken again.
+  for (int i = 0; i < 100; ++i) {
+    REQUIRE(provider->LockExclusive());
+    std::atomic<bool> locked = false;
+    bool inside = false;
+    std::thread waiter([&] {
+      provider->lock_shared();
+      inside = locked;
+      provider->unlock_shared();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    provider->ReleaseLocks();
+    provider->RestoreLocks();
+    REQUIRE(provider->LockExclusive());
+    locked = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    locked = false;
+    REQUIRE(provider->UnlockExclusive());
+    waiter.join();
+    entered_while_locked += inside ? 1 : 0;
+  }
+  CHECK(entered_while_locked == 0);
+}
+
 REX_TEST_CASE_METHOD(TwoSources, "Walks and relative opens keep the source they started on",
                      "[filesystem][replace]") {
   WriteHost(first_.path / "dir" / "a.txt", "a of first");

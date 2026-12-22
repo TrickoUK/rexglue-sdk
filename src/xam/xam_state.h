@@ -246,7 +246,7 @@ class XAMState : public rex::NonCopyable {
   mutable std::mutex disc_swap_mutex_;
   bool disc_swap_in_progress_ = false;
   u32 disc_swap_event_ = 0;
-  u64 disc_swap_token_ = 0;  /**< Counts the swaps, so only its own request ends one. */
+  u64 disc_swap_token_ = 0; /**< Counts the swaps, so only its own request ends one. */
   ScopeGuard pad_watch_;
 };
 

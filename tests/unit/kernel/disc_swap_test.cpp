@@ -408,3 +408,38 @@ REX_TEST_CASE_METHOD(MultiDisc, "an unload waits for a swap and refuses it", "[k
   REQUIRE(title->Load());
   CHECK(Data() == "disc one");
 }
+
+REX_TEST_CASE_METHOD(MultiDisc, "a swap after the title removed the game: link",
+                     "[kernel][disc]") {
+  Load();
+  Insert(2);
+  REQUIRE(Files().Unlink("game:"));
+  Insert(1);
+  CHECK(Read(*Open("d:\\data.txt")) == "disc one");
+  Insert(2);
+  CHECK(Read(*Open("d:\\data.txt")) == "disc two");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a write overlay named by a relative step stays apart",
+                     "[kernel][disc]") {
+  WriteImage(folder.path / "disc1.iso", 1, "disc one");
+  WriteImage(folder.path / "disc2.iso", 2, "disc two");
+  REQUIRE(Paths().game_root.Set(folder.path / "disc1.iso"));
+  REQUIRE(Paths().disc2_root.Set(folder.path / "disc2.iso"));
+  std::filesystem::create_directories(folder.path / "writes" / "x");
+  /** Puts the working folder back. */
+  struct WorkingFolder {
+    std::filesystem::path before = std::filesystem::current_path();
+    ~WorkingFolder() { std::filesystem::current_path(before); }
+  } const working;
+  std::filesystem::current_path(folder.path / "writes");
+  const std::string overlay = GENERATE(".", "x/..");
+  REQUIRE(Paths().game_vfs_write_overlay.Set(overlay));
+  Load();
+  Insert(2);
+  Open("game:\\two.txt", {.disposition = fs::Disposition::kCreate,
+                          .access = fs::Access::kReadAccess | fs::Access::kWriteAccess});
+  CHECK(std::filesystem::exists(folder.path / "writes_disc2" / "two.txt"));
+  Insert(1);
+  CHECK_FALSE(Files().Stat("game:\\two.txt"));
+}
