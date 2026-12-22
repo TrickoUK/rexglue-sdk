@@ -479,3 +479,52 @@ REX_TEST_CASE("A shifted halfword jump table is read two bytes per entry", "[cod
   REQUIRE(result.jump_tables.size() == 1);
   CHECK(result.jump_tables[0].targets == std::vector<u32>{At(11), At(13)});
 }
+
+REX_TEST_CASE("A table with no bounds check that holds the function itself is not a jump table",
+              "[codegen]") {
+  const std::vector<u32> words{LisR11(At(6)), AddiR11(At(6)), kSlwiR10R3By2, kLwzxR10R11R10,
+                               kMtctrR10,     kBctr,          kBase,         kBase,
+                               At(10),        At(12),         kLiR3One,      kBlr,
+                               kLiR3Two,      kBlr};
+  ScannerFixture fixture(words);
+  const BlockDiscoveryResult result = fixture.Discover({kBase, At(10), At(12)});
+  CHECK(result.jump_tables.empty());
+  CHECK(result.labels.empty());
+}
+
+REX_TEST_CASE("A masked table of functions that holds the function itself is not a jump table",
+              "[codegen]") {
+  ScannerFixture fixture({kClrlwiR3R3By30, LisR11(At(7)), AddiR11(At(7)), kSlwiR10R3By2,
+                          kLwzxR10R11R10, kMtctrR10, kBctr, kBase, kBase, At(11), At(13), kLiR3One,
+                          kBlr, kLiR3Two, kBlr});
+  const BlockDiscoveryResult result = fixture.Discover({kBase, At(11), At(13)});
+  CHECK(result.jump_tables.empty());
+}
+
+REX_TEST_CASE("A masked jump table may hold the function entry", "[codegen]") {
+  // The loop top is the function's entry, so a case that continues the loop has it as its label.
+  for (const bool entry_first : {true, false}) {
+    ScannerFixture fixture({kClrlwiR3R3By30, LisR11(At(7)), AddiR11(At(7)), kSlwiR10R3By2,
+                            kLwzxR10R11R10, kMtctrR10, kBctr, entry_first ? kBase : At(11),
+                            entry_first ? At(11) : kBase, At(13), At(11), kLiR3One, kBlr, kLiR3Two,
+                            kBlr});
+    const BlockDiscoveryResult result = fixture.Discover({kBase});
+    REQUIRE(result.jump_tables.size() == 1);
+    CHECK(result.jump_tables[0].targets.size() == 4);
+  }
+}
+
+REX_TEST_CASE("A jump table with no bound keeps the function entry among its cases", "[codegen]") {
+  // The code is before the table, so no target ends the read.
+  ScannerFixture fixture({LisR11(At(10)), AddiR11(At(10)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10,
+                          kBctr, kLiR3One, kBlr, kLiR3Two, kBlr, At(6), At(8), kBase, At(6)});
+  const BlockDiscoveryResult result = fixture.Discover({kBase});
+  REQUIRE(result.jump_tables.size() == 1);
+  CHECK(result.jump_tables[0].targets == std::vector<u32>{At(6), At(8), kBase, At(6)});
+}
+
+REX_TEST_CASE("A bounded jump table may hold the function entry", "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3 | 1, kBgtCR6 | 48, LisR11(At(8)), AddiR11(At(8)),
+                           kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(0), At(11), At(2),
+                           kLiR3One, kBlr, kLiR3One, kBlr}) == 2);
+}
