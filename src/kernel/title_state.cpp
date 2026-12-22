@@ -1288,7 +1288,15 @@ Result<void> TitleState::CreateXAM() {
     return attached;
   }
   xam_->SetTitleLanguage(user_language_);
+  xam_->SetPlayerName(player_name_);
   return {};
+}
+
+void TitleState::SetPlayerName(std::string_view name) {
+  player_name_ = name;
+  if (xam_) {
+    xam_->SetPlayerName(player_name_);
+  }
 }
 
 void TitleState::ReleaseXAMApps() {

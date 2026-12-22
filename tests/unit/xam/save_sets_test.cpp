@@ -686,3 +686,398 @@ REX_TEST_CASE("An import into the active set backs up the save it replaces", "[x
   CHECK(HasFileWith(user.path / "backups" / kTid, "progress a"));
   CHECK(store->GetSets().size() == 1);
 }
+
+// ---- player names (PLAYER-NAME-PLAN.md) ----
+
+namespace {
+
+// A set's details as they are on disk, or with a player name edited in by hand.
+fs::path SetToml(const fs::path& root, std::string_view id) {
+  return root / "saves" / std::string(id) / "set.toml";
+}
+
+bool Played(const SaveSetStore& store, std::string_view id) {
+  const rex::saves::SetInfo* set = store.Find(id);
+  REQUIRE(set);
+  return set->played;
+}
+
+std::string PlayerOf(const SaveSetStore& store, std::string_view id) {
+  const rex::saves::SetInfo* set = store.Find(id);
+  REQUIRE(set);
+  return rex::saves::PlayerNameOf(*set);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A player name is 1 to 15 letters, digits and spaces", "[xam][savesets]") {
+  using rex::saves::CheckPlayerName;
+  CHECK(CheckPlayerName("a").empty());
+  CHECK(CheckPlayerName("Ab 9 Zz").empty());
+  CHECK(CheckPlayerName(std::string(15, 'x')).empty());
+  CHECK(CheckPlayerName("  " + std::string(15, 'x') + "  ").empty());  // trimmed first
+  CHECK_FALSE(CheckPlayerName(std::string(16, 'x')).empty());
+  CHECK_FALSE(CheckPlayerName("").empty());
+  CHECK_FALSE(CheckPlayerName("   ").empty());
+  CHECK_FALSE(CheckPlayerName("a_b").empty());
+  CHECK_FALSE(CheckPlayerName("a-b").empty());
+  CHECK_FALSE(CheckPlayerName("a\tb").empty());
+  CHECK_FALSE(CheckPlayerName("Zo\xC3\xAB").empty());
+}
+
+REX_TEST_CASE("A new set takes a player name, which two sets may share", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  auto one = store->Create("One", "  Max Power ");
+  auto two = store->Create("Two", "Max Power");
+  auto plain = store->Create("Plain");
+  REQUIRE(one);
+  REQUIRE(two);
+  REQUIRE(plain);
+  CHECK(PlayerOf(*store, *one) == "Max Power");
+  CHECK(PlayerOf(*store, *two) == "Max Power");
+  CHECK(PlayerOf(*store, *plain) == "User");
+  CHECK_FALSE(store->Create("Three", "no_symbols"));
+  CHECK(store->Find("Three") == nullptr);
+  CHECK(Get(SetToml(user.path, *one)).contains("player_name"));
+  REQUIRE(store->SetPlayerName(*one, "Other 2"));
+  CHECK(PlayerOf(*store, *one) == "Other 2");
+  CHECK_FALSE(store->SetPlayerName(*one, std::string(16, 'x')));
+  CHECK(PlayerOf(*store, *one) == "Other 2");
+}
+
+REX_TEST_CASE("A set without a player name, or with a bad one, is User", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  for (const std::string_view line :
+       {"", "player_name = \"no_symbols\"\n", "player_name = 7\n",
+        "player_name = \"sixteen letters x\"\n", "player_name = \"\"\n"}) {
+    CAPTURE(line);
+    Put(SetToml(user.path, "main"), std::format("format = 1\nname = \"Main save\"\n{}", line));
+    store->Reload();
+    CHECK(store->Find("main")->player_name.empty());
+    CHECK(PlayerOf(*store, "main") == "User");
+    CHECK_FALSE(store->Find("main")->metadata_damaged);
+    CHECK(rex::saves::ReadActivePlayerName(user.path) == "User");
+  }
+}
+
+REX_TEST_CASE("The player name locks once a set has been played", "[xam][savesets]") {
+  Factory factory;
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "a");
+  const fs::path drop = user.path / "import";
+  WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
+  auto store = OpenStore(user.path);
+
+  // The saves that were there before save sets.
+  CHECK(Played(*store, "main"));
+  auto refused = store->SetPlayerName("main", "Max");
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().message == rex::saves::kPlayerNameLocked);
+  CHECK_FALSE(Get(SetToml(user.path, "main")).contains("player_name"));
+
+  // A blank and an imported set can be renamed until they are played.
+  auto blank = store->Create("Blank");
+  auto imported = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Imported", "Old Tag");
+  REQUIRE(blank);
+  REQUIRE(imported);
+  const std::string console = imported->set_ids.at(0);
+  CHECK(PlayerOf(*store, console) == "Old Tag");
+  for (const std::string& id : {*blank, console}) {
+    CAPTURE(id);
+    CHECK_FALSE(Played(*store, id));
+    REQUIRE(store->SetPlayerName(id, "Max"));
+  }
+
+  // Copies of them too, until they are played.
+  auto blank_copy = store->Duplicate(*blank, "Blank copy");
+  auto console_copy = store->Duplicate(console, "Imported copy");
+  REQUIRE(blank_copy);
+  REQUIRE(console_copy);
+  for (const std::string& id : {*blank_copy, *console_copy}) {
+    CAPTURE(id);
+    CHECK_FALSE(Played(*store, id));
+    CHECK(PlayerOf(*store, id) == "Max");
+    CHECK_FALSE(Get(SetToml(user.path, id)).contains("used"));
+    REQUIRE(store->SetPlayerName(id, "Max 2"));
+  }
+
+  for (const std::string& id : {*blank, console}) {
+    CAPTURE(id);
+    store->MarkPlayed(id);
+    CHECK(Played(*store, id));
+    CHECK_FALSE(store->SetPlayerName(id, "New"));
+    CHECK(PlayerOf(*store, id) == "Max");
+    // A title tested with a changed name lifts the lock.
+    CHECK(rex::saves::PlayerNameRefusal(*store->Find(id), true).empty());
+    REQUIRE(store->SetPlayerName(id, "Tested", true));
+    CHECK(PlayerOf(*store, id) == "Tested");
+    CHECK(Played(*store, id));
+  }
+  // The copy of a played set carries the name and the lock, on disk.
+  auto played_copy = store->Duplicate(*blank, "Played copy");
+  REQUIRE(played_copy);
+  CHECK(Played(*store, *played_copy));
+  CHECK(PlayerOf(*store, *played_copy) == "Tested");
+  CHECK(Get(SetToml(user.path, *played_copy)).contains("used = true"));
+  CHECK_FALSE(store->SetPlayerName(*played_copy, "New"));
+}
+
+REX_TEST_CASE("A copy of a set locked by a rule is locked", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  MakeUserFolder(user.path, "a");
+  auto store = OpenStore(user.path);
+
+  // Main save, which has no key saying so.
+  auto of_main = store->Duplicate("main", "Of main");
+  // A blank set that already holds files.
+  auto blank = store->Create("Blank");
+  REQUIRE(blank);
+  CHECK_FALSE(Played(*store, *blank));
+  Put(user.path / "saves" / *blank / "data" / kXuid / "x.bin", "written");
+  // The store looks at the files again before it changes a name.
+  CHECK_FALSE(store->SetPlayerName(*blank, "Max"));
+  CHECK(Played(*store, *blank));
+  auto of_blank = store->Duplicate(*blank, "Of blank");
+  // A recovered set.
+  Put(user.path / "saves" / "20240101-101010" / "data" / kXuid / "x.bin", "orphan");
+  store->Reload();
+  CHECK(Played(*store, "20240101-101010"));
+  auto of_recovered = store->Duplicate("20240101-101010", "Of recovered");
+  for (const auto* copy : {&of_main, &of_blank, &of_recovered}) {
+    REQUIRE(*copy);
+    CHECK(Played(*store, **copy));
+    CHECK(Get(SetToml(user.path, **copy)).contains("used = true"));
+  }
+}
+
+REX_TEST_CASE("In doubt a set counts as played", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  const auto with = [&](std::string_view keys, bool files) {
+    CAPTURE(keys, files);
+    const fs::path dir = user.path / "saves" / "20250101-000000";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "data" / "empty folder");
+    Put(dir / "set.toml", std::format("format = 1\nname = \"A\"\n{}", keys));
+    if (files) {
+      Put(dir / "data" / kXuid / "x.bin", "x");
+    }
+    store->Reload();
+    return Played(*store, "20250101-000000");
+  };
+  CHECK_FALSE(with("source = \"new\"\n", false));  // empty folders are no files
+  CHECK(with("source = \"new\"\n", true));
+  CHECK_FALSE(with("source = \"console-import\"\n", true));
+  CHECK(with("source = \"new\"\nused = false\n", false));
+  CHECK(with("source = \"new\"\nlast_played = 5\n", false));
+  CHECK(with("source = \"new\"\nlast_played = \"\"\n", false));
+  CHECK(with("source = \"console-import\"\nlast_played = \"2026-01-01 00:00:00\"\n", true));
+  CHECK(with("", false));  // no source
+  CHECK(with("source = \"existing\"\n", false));
+  CHECK(with("source = \"recovered\"\n", false));
+  CHECK(with("source = \"something\"\n", false));
+  // A copy made before copies carried the name may hold a played set's saves.
+  CHECK(with("source = \"copy\"\n", true));
+  CHECK_FALSE(with("source = \"copy\"\n", false));
+  CHECK_FALSE(with("source = \"copy\"\nplayer_name = \"User\"\n", true));
+}
+
+REX_TEST_CASE("The player name stays through every write of a set", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  auto made = store->Create("Kept", "Max");
+  REQUIRE(made);
+  const std::string id = *made;
+  REQUIRE(store->Rename(id, "Renamed"));
+  CHECK(PlayerOf(*store, id) == "Max");
+  store->MarkPlayed(id);
+  CHECK(PlayerOf(*store, id) == "Max");
+  auto copy = store->Duplicate(id, "Copy");
+  REQUIRE(copy);
+  CHECK(PlayerOf(*store, *copy) == "Max");
+  REQUIRE(store->Switch(id));
+  REQUIRE(store->Switch("main"));
+  store.reset();
+  // Repair, as a lost store makes it.
+  fs::remove(user.path / "saves" / "store.toml");
+  store = OpenStore(user.path);
+  CHECK(PlayerOf(*store, id) == "Max");
+
+  // Damaged details (no name): the action is refused, whatever the title setting, and the
+  // rename that mends them keeps the keys.
+  Put(SetToml(user.path, id), "format = 1\nplayer_name = \"Max\"\nused = true\n");
+  store->Reload();
+  REQUIRE(store->Find(id)->metadata_damaged);
+  for (const bool editable : {false, true}) {
+    auto refused = store->SetPlayerName(id, "New", editable);
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().message == rex::saves::kPlayerNameDamaged);
+  }
+  CHECK(Get(SetToml(user.path, id)) == "format = 1\nplayer_name = \"Max\"\nused = true\n");
+  REQUIRE(store->Rename(id, "Mended"));
+  CHECK(PlayerOf(*store, id) == "Max");
+  CHECK(Played(*store, id));
+  CHECK(Get(SetToml(user.path, id)).contains("used = true"));
+}
+
+REX_TEST_CASE("The active set's player name is read with or without the store",
+              "[xam][savesets]") {
+  using rex::saves::ReadActivePlayerName;
+  rex::test::TempFolder user;
+  CHECK(ReadActivePlayerName({}) == "User");
+  CHECK(ReadActivePlayerName(user.path / "nowhere") == "User");
+  CHECK(ReadActivePlayerName(user.path) == "User");  // no saves folder
+  CHECK_FALSE(fs::exists(user.path / "saves"));      // reading writes nothing
+
+  std::string id;
+  {
+    auto store = OpenStore(user.path);
+    auto made = store->Create("Other", "Max");
+    REQUIRE(made);
+    id = *made;
+    CHECK(ReadActivePlayerName(user.path) == "User");  // Main save is active
+    REQUIRE(store->Switch(id));
+    CHECK(ReadActivePlayerName(user.path) == "Max");  // while the store is held
+  }
+  CHECK(ReadActivePlayerName(user.path) == "Max");
+
+  const fs::path saves = user.path / "saves";
+  Put(saves / "switch.toml", "step = 3");
+  CHECK(ReadActivePlayerName(user.path) == "User");
+  fs::remove(saves / "switch.toml");
+  const std::string details = Get(saves / id / "set.toml");
+  // No name: damaged for the menu, which still shows this player name.
+  Put(saves / id / "set.toml", "player_name = \"Max\"\n");
+  CHECK(ReadActivePlayerName(user.path) == "Max");
+  Put(saves / id / "set.toml", "name = [unterminated");
+  CHECK(ReadActivePlayerName(user.path) == "User");
+  fs::remove(saves / id / "set.toml");
+  CHECK(ReadActivePlayerName(user.path) == "User");
+  Put(saves / id / "set.toml", details);
+  CHECK(ReadActivePlayerName(user.path) == "Max");
+  for (const std::string_view text : {"active = \"../x\"\n", "active = 3\n", "not toml [", ""}) {
+    Put(saves / "store.toml", text);
+    CHECK(ReadActivePlayerName(user.path) == "User");
+  }
+}
+
+REX_TEST_CASE("An older copy changed by a tested title stays locked", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  const std::string id = "20250101-000000";
+  // As an older build left a copy: no player name, no mark. Keys this code does not know stay.
+  Put(SetToml(user.path, id),
+      "format = 1\nname = \"Old copy\"\nsource = \"copy\"\nsource_set = \"main\"\n"
+      "packages = [\"SLOT1\"]\n");
+  Put(user.path / "saves" / id / "data" / kXuid / "x.bin", "x");
+  store->Reload();
+  REQUIRE(Played(*store, id));
+  CHECK_FALSE(store->SetPlayerName(id, "Max"));
+  REQUIRE(store->SetPlayerName(id, "Max", true));
+  CHECK(Played(*store, id));
+  CHECK_FALSE(store->SetPlayerName(id, "Other"));
+  const std::string details = Get(SetToml(user.path, id));
+  CHECK(details.contains("used = true"));
+  CHECK(details.contains("source_set"));
+  CHECK(details.contains("packages"));
+  auto copy = store->Duplicate(id, "Copy of old");
+  REQUIRE(copy);
+  CHECK(Get(SetToml(user.path, *copy)).contains("used = true"));
+}
+
+REX_TEST_CASE("Sets an older build wrote and played are locked", "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenStore(user.path);
+  // An import and a copy it had played, and its copy of a set that this build made and never
+  // played, which carries neither the name nor anything saying where the files came from.
+  const std::pair<const char*, const char*> sets[] = {
+      {"20250101-000001",
+       "source = \"console-import\"\nlast_played = \"2026-01-01 00:00:00\"\n"},
+      {"20250101-000002", "source = \"copy\"\nlast_played = \"2026-01-01 00:00:00\"\n"},
+      {"20250101-000003", "source = \"copy\"\nsource_set = \"20250101-000009\"\n"},
+  };
+  for (const auto& [id, keys] : sets) {
+    Put(SetToml(user.path, id), std::format("format = 1\nname = \"{}\"\n{}", id, keys));
+    Put(user.path / "saves" / id / "data" / kXuid / "x.bin", "x");
+  }
+  store->Reload();
+  for (const auto& [id, keys] : sets) {
+    CAPTURE(id);
+    CHECK(Played(*store, id));
+    CHECK_FALSE(store->SetPlayerName(id, "Max"));
+  }
+}
+
+REX_TEST_CASE("The active import or copy counts as played, and stays so when parked",
+              "[xam][savesets]") {
+  Factory factory;
+  rex::test::TempFolder user;
+  const fs::path drop = user.path / "import";
+  WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
+  auto store = OpenStore(user.path);
+  auto imported = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Imported");
+  REQUIRE(imported);
+  const std::string console = imported->set_ids.at(0);
+  auto copy = store->Duplicate(console, "Copy");
+  REQUIRE(copy);
+  CHECK_FALSE(Played(*store, console));
+  CHECK_FALSE(Played(*store, *copy));
+  // Made live with no mark written, as when that write failed.
+  for (const std::string& id : {console, *copy}) {
+    CAPTURE(id);
+    REQUIRE(store->Switch(id));
+    CHECK(Played(*store, id));
+    CHECK_FALSE(store->SetPlayerName(id, "Max"));
+    CHECK_FALSE(Get(SetToml(user.path, id)).contains("used"));
+    REQUIRE(store->Switch("main"));
+    CHECK(Get(SetToml(user.path, id)).contains("used = true"));
+    CHECK(Played(*store, id));
+    CHECK_FALSE(store->SetPlayerName(id, "Max"));
+  }
+}
+
+REX_TEST_CASE("A played mark that cannot be written does not stop a switch", "[xam][savesets]") {
+  Factory factory;
+  rex::test::TempFolder user;
+  const fs::path drop = user.path / "import";
+  WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
+  auto store = OpenStore(user.path);
+  auto imported = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Imported");
+  REQUIRE(imported);
+  const std::string id = imported->set_ids.at(0);
+  REQUIRE(store->Switch(id));
+  const std::string before = Get(SetToml(user.path, id));
+  // The set's folder takes no new file, so set.toml cannot be replaced; data/, where the live
+  // files are parked, still can be written.
+  const fs::path dir = user.path / "saves" / id;
+  fs::create_directories(dir / "data");
+  fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+  if (std::ofstream(dir / "probe").is_open()) {
+    fs::permissions(dir, fs::perms::owner_all);
+    SKIP("permissions are not enforced for this user");
+  }
+  const bool switched = store->Switch("main").has_value();
+  fs::permissions(dir, fs::perms::owner_all);
+  CHECK(switched);
+  CHECK(store->GetActiveId() == "main");
+  CHECK_FALSE(fs::exists(user.path / "saves" / "switch.toml"));
+  CHECK(fs::is_directory(dir / "data" / kXuid / kTid / "00000001" / "SLOT1"));
+  CHECK(Get(SetToml(user.path, id)) == before);
+}
+
+REX_TEST_CASE("Every set an import makes gets the player name", "[xam][savesets]") {
+  Factory factory;
+  rex::test::TempFolder user;
+  const fs::path drop = user.path / "import";
+  WriteSavePackage(drop / "one" / "SLOT1", kTitle, 0xE000000011112222);
+  WriteSavePackage(drop / "two" / "SLOT1", kTitle, 0xE000000033334444);
+  auto store = OpenStore(user.path);
+  auto imported = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Imported", "Old Tag");
+  REQUIRE(imported);
+  REQUIRE(imported->set_ids.size() == 2);
+  for (const std::string& id : imported->set_ids) {
+    CHECK(PlayerOf(*store, id) == "Old Tag");
+  }
+}

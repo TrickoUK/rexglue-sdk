@@ -39,6 +39,15 @@ inline constexpr std::string_view kMainSetName = "Main save";
 inline constexpr size_t kMaxSets = 20;
 inline constexpr size_t kMaxNameLength = 32; /**< In characters (code points). */
 inline constexpr size_t kDeletedSetsKept = 5;
+/** The player name (gamertag) a title sees when a set names none (PLAYER-NAME-PLAN.md). */
+inline constexpr std::string_view kDefaultPlayerName = "User";
+/** What XUserGetName's 16 byte buffer holds with its terminator. */
+inline constexpr size_t kMaxPlayerNameLength = 15;
+/** Why the player name of a set already played cannot be changed. */
+inline constexpr std::string_view kPlayerNameLocked =
+    "Locked: this save has been played. This game has not been tested with a changed name.";
+/** Why the player name of a set with unreadable details cannot be changed. */
+inline constexpr std::string_view kPlayerNameDamaged = "Rename this save set first";
 
 /**
  * True for an entry name at the user root that belongs to a save set: a profile folder (16 hex
@@ -56,6 +65,14 @@ std::string TrimName(std::string_view name);
 /** Counts the characters (UTF-8 code points) of a text. */
 size_t CountCharacters(std::string_view text);
 
+/**
+ * Checks a player name: 1 to kMaxPlayerNameLength ASCII letters, digits and spaces after trimming
+ * (game fonts may lack symbols). Sets may share one.
+ *
+ * @return Empty when it may be used, else why not.
+ */
+std::string CheckPlayerName(std::string_view name);
+
 /** One save set, as the menu lists it. */
 struct SetInfo {
   std::string id;
@@ -64,10 +81,30 @@ struct SetInfo {
   std::string source_note; /**< "copy of Main save", "Xbox 360 import". */
   std::string created;     /**< "2026-12-18 15:30:12", local time; may be empty. */
   std::string last_played; /**< Empty when never played. */
+  std::string player_name; /**< set.toml player_name; empty when missing or invalid. */
+  bool used = false;       /**< set.toml used: a copy of a set already played. */
+  bool played = false;     /**< Has been played, or may have been: the player name is locked. */
   bool active = false;
   bool metadata_damaged = false; /**< set.toml unreadable or missing. */
   bool data_missing = false;     /**< A parked set without data/: listed as empty. */
 };
+
+/** The player name a title sees on this set. */
+std::string PlayerNameOf(const SetInfo& info);
+
+/**
+ * Why the player name of a set cannot be changed, empty when it can.
+ *
+ * @param editable_when_played The title was tested with a changed name
+ * (saves.player_name_editable): lifts the lock of a played set, never of a damaged one.
+ */
+std::string PlayerNameRefusal(const SetInfo& info, bool editable_when_played);
+
+/**
+ * The player name of the active set of a user folder, for the title about to start. Reads only,
+ * with or without the store; kDefaultPlayerName on any problem.
+ */
+std::string ReadActivePlayerName(const std::filesystem::path& user_root);
 
 /** Test hooks: a stop after a number of steps of an operation, as a crash would leave it. */
 namespace testing {
@@ -191,9 +228,13 @@ class SaveSetStore : NonCopyable {
   /** Bytes of a set's files (the live paths of the active one). */
   u64 GetSize(std::string_view id) const;
 
-  Result<std::string> Create(std::string_view name);
+  Result<std::string> Create(std::string_view name,
+                             std::string_view player_name = kDefaultPlayerName);
   Result<std::string> Duplicate(std::string_view id, std::string_view name);
   Result<void> Rename(std::string_view id, std::string_view name);
+  /** Changes a set's player name; refused as PlayerNameRefusal says, on the set read again. */
+  Result<void> SetPlayerName(std::string_view id, std::string_view name,
+                             bool editable_when_played = false);
   /** Moves a set to backups/deleted-sets/; refused for the active set and for `picked`. */
   Result<void> Delete(std::string_view id, std::string_view picked = {});
   /** Finishes a switch cut off in this process (the lock is held), then reads the sets again. */
@@ -205,11 +246,11 @@ class SaveSetStore : NonCopyable {
 
   /**
    * Imports this title's waiting saves into new sets, one per console profile, named name (then
-   * "name (2)"...). Packages taken move to done/ in the drop folder.
+   * "name (2)"...), each with player_name. Packages taken move to done/ in the drop folder.
    */
-  Result<ImportIntoSetsResult> ImportIntoNewSets(filesystem::IFileSystemFactory& files,
-                                                 const std::filesystem::path& folder, u32 title_id,
-                                                 std::string_view name);
+  Result<ImportIntoSetsResult> ImportIntoNewSets(
+      filesystem::IFileSystemFactory& files, const std::filesystem::path& folder, u32 title_id,
+      std::string_view name, std::string_view player_name = kDefaultPlayerName);
 
   /** Imports into the active set, replacing saves of the same name (backed up as before). */
   Result<ImportIntoSetsResult> ImportIntoActive(filesystem::IFileSystemFactory& files,
@@ -223,6 +264,14 @@ class SaveSetStore : NonCopyable {
 
   std::filesystem::path SavesDir() const;
   std::filesystem::path SetDir(std::string_view id) const;
+  /** IsPlayed over the set's files as they are now. */
+  bool ReadPlayed(const SetInfo& info) const;
+  /**
+   * Writes used on the active set, about to be parked, when it counts as played: some of what says
+   * so holds only while it is active. Before the journal, so a crash leaves either set.toml with
+   * the set still active. A write that fails is logged and the switch goes on.
+   */
+  void KeepLock();
   Result<void> Repair();
   std::string NewId() const;
   Result<void> WriteSet(const std::filesystem::path& dir, const SetInfo& info,

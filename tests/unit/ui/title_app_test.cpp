@@ -2354,3 +2354,74 @@ REX_TEST_CASE_METHOD(StepFixture,
   CHECK(LiveMarker(user) == "main");
   CHECK(app.Shutdown() == 0);
 }
+
+// PLAYER-NAME-PLAN.md: the active set's player name is set at every launch, menu or not.
+
+REX_TEST_CASE_METHOD(StepFixture, "player name: a start without the menu uses the active set's",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--saves.active=Named"}));
+  const std::filesystem::path user = app.Folder() / "user";
+  MakeTwoSets(user);
+  {
+    auto store = rex::saves::SaveSetStore::Open(user);
+    REQUIRE(store);
+    REQUIRE((*store)->Create("Named", "Max Power"));
+  }
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(app.GetTitleRuntime().GetPlayerName() == "Max Power");
+  CHECK(AnyLine(lines, "player name 'Max Power'"));
+  // Kept over a restart in the same process.
+  app.Restart();
+  CHECK(app.GetTitleRuntime().IsRunning());
+  CHECK(app.GetTitleRuntime().GetPlayerName() == "Max Power");
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "player name: the active set is marked played without the menu",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  std::string named;
+  {
+    auto store = rex::saves::SaveSetStore::Open(user);
+    REQUIRE(store);
+    auto made = (*store)->Create("Named", "Max");
+    REQUIRE(made);
+    named = *made;
+    REQUIRE((*store)->Switch(named));  // active, never played
+    REQUIRE((*store)->Find(named)->last_played.empty());
+  }
+  std::string seen;
+  app.on_launch_settings = [&] {
+    std::ifstream file(user / "saves" / named / "set.toml");
+    seen.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  };
+  (void)LaunchAndCaptureLog(app);
+  CHECK(seen.contains("last_played"));  // before the title loads
+  CHECK(app.GetTitleRuntime().GetPlayerName() == "Max");
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "player name: User with no save sets or unreadable ones",
+                     "[ui][title_app][savesets]") {
+  for (const bool broken : {false, true}) {
+    CAPTURE(broken);
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    REQUIRE(app.Start({}));
+    // Must not keep what was there: the launch sets it.
+    app.GetTitleRuntime().SetPlayerName("Stale");
+    if (broken) {
+      // A store that cannot be opened: store.toml is a folder.
+      std::filesystem::create_directories(app.Folder() / "user" / "saves" / "store.toml");
+    }
+    (void)LaunchAndCaptureLog(app);
+    CHECK(app.GetTitleRuntime().GetPlayerName() == "User");
+    if (!broken) {
+      // Reading the name, without the menu, makes no saves folder.
+      CHECK_FALSE(std::filesystem::exists(app.Folder() / "user" / "saves"));
+    }
+    CHECK(app.Shutdown() == 0);
+  }
+}

@@ -112,6 +112,9 @@ void ContentPackage::LoadPackageLicenseMask(const std::filesystem::path& header_
 namespace {
 
 constexpr std::string_view kGameUserContentDirName = "profile";
+// Fixed, not the player name: a name chosen for a save set must not hide the settings already
+// there.
+constexpr std::string_view kGameUserContentProfileName = "User";
 
 }  // namespace
 
@@ -499,9 +502,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
 
 std::filesystem::path ContentManager::ResolveGameUserContentPath() {
   auto title_id = std::format("{:08X}", this->GetTitleID());
-  auto user_name = rex::string::to_path(user_profile_.GetName());
-
-  return root_path_ / title_id / kGameUserContentDirName / user_name;
+  return root_path_ / title_id / kGameUserContentDirName / kGameUserContentProfileName;
 }
 
 std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_view root_name) {

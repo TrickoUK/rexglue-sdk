@@ -290,6 +290,10 @@ class TitleState : public ITitleExit,
    */
   rex::kernel::XLanguage GetUserLanguage() const { return user_language_; }
 
+  /** Kept for XAM, which gets it now or as it attaches. */
+  void SetPlayerName(std::string_view name);
+  const std::string& GetPlayerName() const { return player_name_; }
+
   const ppc::PPCCodegenFlags& GetCodegenFlags() const { return codegen_flags_; }
 
   /**
@@ -560,6 +564,7 @@ class TitleState : public ITitleExit,
   rex::ui::IUISystem* ui_ = nullptr;
   ui::IUIControl* ui_control_ = nullptr;
   rex::kernel::XLanguage user_language_ = rex::kernel::XLanguage::kEnglish;
+  std::string player_name_ = "User";
   bool tool_mode_ = false;
   VideoMode video_mode_;
   ppc::PPCCodegenFlags codegen_flags_{};

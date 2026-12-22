@@ -125,6 +125,11 @@ class StoreModel final : public ISaveSetsModel {
   }
   std::string UniqueName(std::string_view base) override { return store_.UniqueName(base); }
   std::string CheckCanAdd() override { return store_.CheckCanAdd(); }
+  std::string CheckPlayerNameChange(std::string_view id) override {
+    const saves::SetInfo* set = store_.Find(id);
+    return set ? saves::PlayerNameRefusal(*set, PlayerNameEditable())
+               : std::string("that save set is gone");
+  }
   std::string Details(std::string_view id) override {
     const saves::SetInfo* set = store_.Find(id);
     if (!set) {
@@ -142,12 +147,17 @@ class StoreModel final : public ISaveSetsModel {
     }
     return text;
   }
-  Result<std::string> Create(std::string_view name) override { return store_.Create(name); }
+  Result<std::string> Create(std::string_view name, std::string_view player_name) override {
+    return store_.Create(name, player_name);
+  }
   Result<std::string> Duplicate(std::string_view id, std::string_view name) override {
     return store_.Duplicate(id, name);
   }
   Result<void> Rename(std::string_view id, std::string_view name) override {
     return store_.Rename(id, name);
+  }
+  Result<void> SetPlayerName(std::string_view id, std::string_view name) override {
+    return store_.SetPlayerName(id, name, PlayerNameEditable());
   }
   Result<void> Delete(std::string_view id, std::string_view picked) override {
     return store_.Delete(id, picked);
@@ -191,11 +201,12 @@ class StoreModel final : public ISaveSetsModel {
     const std::string when = ShortTime(std::string_view(text, length));  // "18 Dec 2026 15:30"
     return std::format("Xbox save {}", when.substr(0, when.rfind(' ')));
   }
-  Result<saves::ImportIntoSetsResult> ImportNew(std::string_view name) override {
+  Result<saves::ImportIntoSetsResult> ImportNew(std::string_view name,
+                                                std::string_view player_name) override {
     if (!files_ || !title_id_) {
       return Err<saves::ImportIntoSetsResult>(ErrorCategory::kConfig, "No import is possible.");
     }
-    auto result = store_.ImportIntoNewSets(*files_, folder_, *title_id_, name);
+    auto result = store_.ImportIntoNewSets(*files_, folder_, *title_id_, name, player_name);
     waiting_count_.reset();
     return result;
   }
@@ -220,6 +231,10 @@ class StoreModel final : public ISaveSetsModel {
   }
 
  private:
+  static bool PlayerNameEditable() {
+    return launch::GetSaveSettings().player_name_editable.Get();
+  }
+
   saves::SaveSetStore& store_;
   filesystem::IFileSystemFactory* files_;
   std::filesystem::path folder_;
@@ -410,9 +425,10 @@ class LaunchMenuDialog final : public ui::DialogBase {
       std::string legend;
       if (view == SaveSetsPage::View::kKeyboard) {
         DrawKeyboard(*page_->GetKeyboard(), unit, left, right);
-        legend =
+        legend = std::format(
             "A: type   X: backspace   Y: space   LT: shift   RT: symbols   LB/RB: cursor   "
-            "Start: done   B: cancel";
+            "Start: done   B: {}",
+            page_->IsSecondStep() ? "back" : "cancel");
       } else {
         // The list, scrolled to keep the focus in view.
         ImGui::PushFont(nullptr, 22.0f * unit);
@@ -520,6 +536,9 @@ class LaunchMenuDialog final : public ui::DialogBase {
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     std::vector<std::pair<std::string, ImU32>> lines;
     lines.emplace_back(page_->GetPrompt(), kText);
+    if (!page_->GetChoiceNote().empty()) {
+      lines.emplace_back(page_->GetChoiceNote(), kDim);
+    }
     if (view == SaveSetsPage::View::kImport) {
       const SaveSetsImport& waiting = page_->GetImport();
       for (const std::string& line : waiting.lines) {
@@ -557,7 +576,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
     lines = std::move(wrapped);
     const f32 h = line_h * static_cast<f32>(lines.size() + choices.size()) + 40.0f * unit;
     const ImVec2 p0((size.x - w) * 0.5f, (size.y - h) * 0.5f);
-    draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 250), 10.0f * unit);
+    draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 255), 10.0f * unit);
     draw->AddRect(p0, ImVec2(p0.x + w, p0.y + h), ui::menu_colors::kRule, 10.0f * unit, 0,
                   1.5f * unit);
     f32 y = p0.y + 16.0f * unit;
@@ -567,12 +586,17 @@ class LaunchMenuDialog final : public ui::DialogBase {
     }
     for (size_t i = 0; i < choices.size(); ++i) {
       const bool focused = static_cast<i32>(i) == page_->GetChoiceFocus();
+      const bool locked = page_->IsChoiceLocked(static_cast<i32>(i));
       if (focused) {
         draw->AddRectFilled(ImVec2(p0.x + 16.0f * unit, y - 2.0f * unit),
                             ImVec2(p0.x + w - 16.0f * unit, y + line_h - 4.0f * unit),
-                            ui::menu_colors::kButtonFocused, 6.0f * unit);
+                            // Grey text cannot be read on the bright bar: a locked row gets the
+                            // main menu's darker one.
+                            locked ? IM_COL32(40, 62, 92, 255) : ui::menu_colors::kButtonFocused,
+                            6.0f * unit);
       }
-      draw->AddText(nullptr, font, ImVec2(p0.x + 40.0f * unit, y), kText, choices[i].c_str());
+      draw->AddText(nullptr, font, ImVec2(p0.x + 40.0f * unit, y), locked ? kDim : kText,
+                    choices[i].c_str());
       y += line_h;
     }
   }
@@ -585,6 +609,12 @@ class LaunchMenuDialog final : public ui::DialogBase {
     ImGui::PushFont(nullptr, 24.0f * unit);
     ImGui::SetCursorPosX(left);
     ImGui::TextUnformatted(keyboard.GetTitle().c_str());
+    if (!keyboard.GetHint().empty()) {
+      ImGui::PushFont(nullptr, 18.0f * unit);
+      ImGui::SetCursorPosX(left);
+      ImGui::TextColored(ImColor(kDim), "%s", keyboard.GetHint().c_str());
+      ImGui::PopFont();
+    }
     std::string shown = keyboard.GetText();
     size_t at = 0;
     for (size_t chars = 0; at < shown.size() && chars < keyboard.GetCursor(); ++chars) {
@@ -1309,7 +1339,12 @@ std::string TitleApp::ApplySaveSetChoice() {
   }
   const std::string wanted = launch::GetSaveSettings().active.Get();
   if (wanted.empty() && !run.menu) {
-    return {};  // Not asked for, and no menu: the saves are not touched.
+    // Not asked for, and no menu: no switch. The set about to be played is still marked, which
+    // locks its player name.
+    if (run.store) {
+      run.store->MarkPlayed(run.store->GetActiveId());
+    }
+    return {};
   }
   const auto stop = [&run, &wanted](const std::string& why) {
     REXLOG_ERROR("save sets: the set for this start ('{}') is not active, {}",

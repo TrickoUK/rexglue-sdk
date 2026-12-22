@@ -270,6 +270,9 @@ class UserProfile {
 
   std::string GetName() const { return name_; }
 
+  /** Sets the gamertag the title reads; before the title's code runs. */
+  void SetName(std::string_view name) { name_ = name; }
+
   /**
    * @return Always 1.
    */

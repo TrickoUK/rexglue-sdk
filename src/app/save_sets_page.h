@@ -56,6 +56,9 @@ class NameKeyboard {
   void MoveCursor(i32 delta);
   void Done();
   void Cancel();
+  /** A line shown under the title. */
+  void SetHint(std::string hint) { hint_ = std::move(hint); }
+  const std::string& GetHint() const { return hint_; }
   /** Done was refused (an empty or taken name): open again, saying why. */
   void Refuse(std::string why);
 
@@ -85,6 +88,7 @@ class NameKeyboard {
   void Move(launch::MenuKey direction);
 
   std::string title_;
+  std::string hint_;
   std::string text_;
   size_t cursor_ = 0; /**< In bytes, on a character boundary. */
   size_t max_length_;
@@ -113,16 +117,20 @@ class ISaveSetsModel {
   virtual std::string CheckName(std::string_view name, std::string_view except_id) = 0;
   virtual std::string UniqueName(std::string_view base) = 0;
   virtual std::string CheckCanAdd() = 0;
+  /** Why the set's player name cannot be changed, empty when it can. */
+  virtual std::string CheckPlayerNameChange(std::string_view id) = 0;
   /** "Size 1.2 MB. Created 18 Dec 2026 15:30." */
   virtual std::string Details(std::string_view id) = 0;
-  virtual Result<std::string> Create(std::string_view name) = 0;
+  virtual Result<std::string> Create(std::string_view name, std::string_view player_name) = 0;
   virtual Result<std::string> Duplicate(std::string_view id, std::string_view name) = 0;
   virtual Result<void> Rename(std::string_view id, std::string_view name) = 0;
+  virtual Result<void> SetPlayerName(std::string_view id, std::string_view name) = 0;
   virtual Result<void> Delete(std::string_view id, std::string_view picked) = 0;
   virtual SaveSetsImport Waiting() = 0;
   /** "Xbox save 18 Dec 2026", the import's date. */
   virtual std::string DefaultImportName() = 0;
-  virtual Result<saves::ImportIntoSetsResult> ImportNew(std::string_view name) = 0;
+  virtual Result<saves::ImportIntoSetsResult> ImportNew(std::string_view name,
+                                                        std::string_view player_name) = 0;
   virtual Result<saves::ImportIntoSetsResult> ImportActive() = 0;
 };
 
@@ -135,7 +143,7 @@ class SaveSetsPage {
  public:
   enum class View : u8 {
     kList,
-    kActions,       /**< Use for this start, Rename, Duplicate, Delete, Cancel. */
+    kActions,       /**< Use for this start, Rename, Player name, Duplicate, Delete, Cancel. */
     kConfirmDelete, /**< Keep (focused), Delete. */
     kKeyboard,
     kImport,      /**< Into a new save set, Into the active set, Cancel. */
@@ -160,7 +168,7 @@ class SaveSetsPage {
   i32 GetItemCount() const { return static_cast<i32>(sets_.size()) + 2; }
   bool IsNewFocused() const { return focus_ == static_cast<i32>(sets_.size()); }
   bool IsImportFocused() const { return focus_ == static_cast<i32>(sets_.size()) + 1; }
-  /** The focused set's details, empty on New and Import. */
+  /** The focused set's details with its player name, empty on New and Import. */
   std::string GetDetails();
   const std::string& GetStatus() const { return status_; }
   bool IsStatusError() const { return status_error_; }
@@ -168,18 +176,39 @@ class SaveSetsPage {
   /** The choices of the action list, confirmation, import and use views. */
   const std::vector<std::string>& GetChoices() const { return choices_; }
   i32 GetChoiceFocus() const { return choice_; }
+  /** A choice shown greyed out: choosing it does nothing. */
+  bool IsChoiceLocked(i32 choice) const { return choice == locked_choice_; }
+  /** Why the greyed choice is, empty without one. */
+  const std::string& GetChoiceNote() const { return choice_note_; }
+  /** The keyboard asks for the player name after a set's name: B goes back to that. */
+  bool IsSecondStep() const {
+    return pending_ == Pending::kNewPlayer || pending_ == Pending::kImportPlayer;
+  }
   /** The question or title above the choices. */
   const std::string& GetPrompt() const { return prompt_; }
   const SaveSetsImport& GetImport() const { return import_; }
   NameKeyboard* GetKeyboard() { return keyboard_ ? &*keyboard_ : nullptr; }
 
  private:
-  enum class Pending : u8 { kNone, kNew, kRename, kDuplicate, kImportNew };
+  /** What the keyboard is typing; k*Player is the second step of a new set. */
+  enum class Pending : u8 {
+    kNone,
+    kNew,
+    kNewPlayer,
+    kRename,
+    kPlayerName,
+    kDuplicate,
+    kImportNew,
+    kImportPlayer,
+  };
 
   void Refresh(std::string_view focus_id = {});
   void Say(std::string text, bool error);
   void OpenChoices(View view, std::string prompt, std::vector<std::string> choices, i32 focus);
-  void OpenKeyboard(Pending pending, std::string title, std::string text);
+  void OpenKeyboard(Pending pending, std::string title, std::string text,
+                    size_t max_length = saves::kMaxNameLength);
+  void OpenPlayerKeyboard(Pending pending, std::string text);
+  void FinishPlayerName();
   void PressList(launch::MenuKey key);
   void PressChoices(launch::MenuKey key);
   void PressKeyboard(launch::MenuKey key);
@@ -199,7 +228,11 @@ class SaveSetsPage {
   i32 choice_ = 0;
   std::string prompt_;
   std::string target_; /**< The set the action list or keyboard acts on. */
+  i32 locked_choice_ = -1;
+  std::string choice_note_;
   Pending pending_ = Pending::kNone;
+  std::string set_name_; /**< The first step's text, while the player name is typed. */
+  std::string offered_name_; /**< The name the keyboard offered for a new set. */
   std::optional<NameKeyboard> keyboard_;
   SaveSetsImport import_;
   std::string imported_; /**< The first set the last import made. */
