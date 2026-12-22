@@ -385,12 +385,14 @@ class LaunchMenuDialog final : public ui::DialogBase {
         ImGui::TextUnformatted(text.c_str());
         ImGui::PopStyleColor();
       };
-      const auto highlight = [&](bool focused, f32 x0, f32 x1) {
+      // `extra` makes the bar cover what follows the first line.
+      const auto highlight = [&](bool focused, f32 x0, f32 x1, f32 extra = 0.0f) {
         if (focused) {
           const ImVec2 at = ImGui::GetCursorScreenPos();
           draw->AddRectFilled(
               ImVec2(x0 - 8.0f * unit, at.y - 2.0f * unit),
-              ImVec2(x1 + 8.0f * unit, at.y + ImGui::GetTextLineHeightWithSpacing() + 2.0f * unit),
+              ImVec2(x1 + 8.0f * unit,
+                     at.y + ImGui::GetTextLineHeightWithSpacing() + extra + 2.0f * unit),
               IM_COL32(40, 62, 92, 255), 6.0f * unit);
         }
       };
@@ -413,18 +415,20 @@ class LaunchMenuDialog final : public ui::DialogBase {
         // The list, scrolled to keep the focus in view.
         ImGui::PushFont(nullptr, 22.0f * unit);
         const auto& sets = page_->GetSets();
-        const i32 shown = 9;
+        // Two lines a set: a name and a "copy of <name>" note can each be 32 characters or more,
+        // so one line has no room for both beside the play time.
+        const i32 shown = 6;
         const i32 count = static_cast<i32>(sets.size());
         const i32 first = std::clamp(page_->GetFocus() - shown / 2, 0, std::max(count - shown, 0));
-        const f32 col_state = size.x * 0.44f;
-        const f32 col_played = size.x * 0.58f;
-        const f32 col_source = size.x * 0.75f;
         if (first > 0) {
           centred(std::format("{} more above", first), kDim);
         }
         for (i32 i = first; i < std::min(count, first + shown); ++i) {
           const saves::SetInfo& set = sets[static_cast<size_t>(i)];
-          highlight(page_->GetFocus() == i, left, right);
+          ImGui::PushFont(nullptr, 17.0f * unit);
+          const f32 second_line = ImGui::GetTextLineHeightWithSpacing();
+          ImGui::PopFont();
+          highlight(page_->GetFocus() == i, left, right, second_line);
           ImGui::SetCursorPosX(left + 16.0f * unit);
           ImGui::PushStyleColor(ImGuiCol_Text, kText);
           ImGui::TextUnformatted(set.name.c_str());
@@ -436,12 +440,21 @@ class LaunchMenuDialog final : public ui::DialogBase {
           if (set.id == page_->GetPicked() && !set.active) {
             mark = "FOR THIS START *";
           }
-          text_at(col_state, mark, kAccent);
-          text_at(col_played,
-                  set.last_played.empty() ? std::string("never played")
-                                          : std::format("played {}", ShortTime(set.last_played)),
-                  kDim);
-          text_at(col_source, set.source_note, kDim);
+          if (!mark.empty()) {
+            text_at(right - 16.0f * unit - ImGui::CalcTextSize(mark.c_str()).x, mark, kAccent);
+          }
+          std::string about = set.last_played.empty()
+                                  ? std::string("never played")
+                                  : std::format("played {}", ShortTime(set.last_played));
+          if (!set.source_note.empty()) {
+            about += std::format("     {}", set.source_note);
+          }
+          ImGui::PushFont(nullptr, 17.0f * unit);
+          ImGui::SetCursorPosX(left + 32.0f * unit);
+          ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+          ImGui::TextUnformatted(about.c_str());
+          ImGui::PopStyleColor();
+          ImGui::PopFont();
         }
         if (first + shown < count) {
           centred(std::format("{} more below", count - first - shown), kDim);
@@ -457,7 +470,7 @@ class LaunchMenuDialog final : public ui::DialogBase {
         ImGui::SetCursorPosX(left + 16.0f * unit);
         ImGui::TextUnformatted("Import from Xbox 360");
         if (const size_t waiting = waiting_ ? waiting_() : 0; waiting > 0) {
-          text_at(col_played, std::format("{} save{} waiting", waiting, waiting == 1 ? "" : "s"),
+          text_at(size.x * 0.58f, std::format("{} save{} waiting", waiting, waiting == 1 ? "" : "s"),
                   kWarn);
         }
         ImGui::PopFont();
@@ -467,13 +480,17 @@ class LaunchMenuDialog final : public ui::DialogBase {
         if (std::string details = page_->GetDetails(); !details.empty()) {
           ImGui::SetCursorPosX(left);
           ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-          ImGui::TextUnformatted(details.c_str());
+          ImGui::PushTextWrapPos(right);
+          ImGui::TextWrapped("%s", details.c_str());
+          ImGui::PopTextWrapPos();
           ImGui::PopStyleColor();
         }
         if (!page_->GetStatus().empty()) {
           ImGui::SetCursorPosX(left);
           ImGui::PushStyleColor(ImGuiCol_Text, page_->IsStatusError() ? kWarn : kAccent);
+          ImGui::PushTextWrapPos(right);
           ImGui::TextWrapped("%s", page_->GetStatus().c_str());
+          ImGui::PopTextWrapPos();
           ImGui::PopStyleColor();
         }
         ImGui::PopFont();
