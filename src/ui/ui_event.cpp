@@ -13,6 +13,13 @@
 
 namespace rex::ui {
 
+namespace {
+
+/** How often host events are taken in when the driver cannot be woken, SDL's own polling rate. */
+constexpr std::chrono::milliseconds kEventInterval{1};
+
+}  // namespace
+
 void UISystem::State::Dispatcher::OnUIEvent(const ui::UIEvent& event) {
   state.OnEvent(const_cast<ui::UIEvent&>(event));
 }
@@ -233,6 +240,21 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
   }
 }
 
+void UISystem::State::WaitForPostOrEvent(u32 timeout_ms) {
+  using std::chrono::steady_clock;
+  const steady_clock::time_point deadline =
+      steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!driver->GatherEvents()) {
+    std::unique_lock lock(post_mutex);
+    const steady_clock::time_point next = std::min(deadline, steady_clock::now() + kEventInterval);
+    // A post is queued under post_mutex, which the predicate is read under: none is missed.
+    if (post_wake.wait_until(lock, next, [&] { return !posts.empty() || quit.load(); }) ||
+        next == deadline) {
+      return;
+    }
+  }
+}
+
 bool UISystem::RunFrame(u32 timeout_ms) {
   State& s = *state_;
   s.ExecutePosts();
@@ -248,6 +270,10 @@ bool UISystem::RunFrame(u32 timeout_ms) {
       if (!s.posts.empty()) {
         wait = 0;
       }
+    }
+    if (!s.driver->CanWake()) {
+      s.WaitForPostOrEvent(wait);
+      wait = 0;
     }
     alive = s.driver->WaitEvents(s.dispatcher, wait);
   } else {
@@ -297,7 +323,11 @@ void UISystem::SetTitleStopping(bool stopping) {
 }
 
 void UISystem::EndFrameLoop() {
-  state_->quit = true;
+  {
+    // Under the lock the loop reads it under, so a wait about to start does not miss it.
+    std::lock_guard lock(state_->post_mutex);
+    state_->quit = true;
+  }
   state_->WakeLoop();
 }
 

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "object_app.h"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -70,6 +71,9 @@ struct FakeUIData {
   int set_fullscreen_calls = 0;
   int set_size_calls = 0;
   int wake_calls = 0;
+  bool can_wake = true;
+  int gather_calls = 0;
+  u32 longest_wait = 0;
   std::vector<platform::HostLocale> locales;
   std::vector<ui::Monitor> displays;
   std::vector<std::string> boxes;
@@ -155,6 +159,7 @@ class FakeUIDriver : public rex::ui::IUIDriver {
     std::deque<std::function<void(rex::ui::IUIEventListener&)>> batch;
     {
       std::unique_lock lock(g_ui.mutex);
+      g_ui.longest_wait = std::max(g_ui.longest_wait, timeout_ms);
       if (g_ui.script.empty() && !g_ui.woken && timeout_ms > 0) {
         g_ui.cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
                          [] { return !g_ui.script.empty() || g_ui.woken; });
@@ -174,6 +179,12 @@ class FakeUIDriver : public rex::ui::IUIDriver {
       ++g_ui.wake_calls;
     }
     g_ui.cv.notify_all();
+  }
+  bool CanWake() const override { return g_ui.can_wake; }
+  bool GatherEvents() override {
+    std::lock_guard lock(g_ui.mutex);
+    ++g_ui.gather_calls;
+    return !g_ui.script.empty();
   }
   Result<u32> ShowMessageBox(MessageType, std::string_view title, std::string_view,
                              std::span<const std::string>) override {
@@ -266,6 +277,8 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
   /** Not the pads of this machine, which would answer a prompt. "fake_a" for a FakeInput. */
   std::string input_drivers = "none";
   bool without_input = false;
+  /** When not empty the real SDL driver runs on this video driver, not the fake one. */
+  std::string sdl_video_driver;
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
   std::function<void()> on_release;
@@ -300,7 +313,13 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "kernel.user_language", "0"));
     REX_TRY_VOID(root.SetText(SettingLayer::kTitle, folder_.path.string()));
     if (display_) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "fake"));
+      const bool sdl = !sdl_video_driver.empty();
+      REX_TRY_VOID(
+          GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, sdl ? "sdl3" : "fake"));
+      if (sdl) {
+        REX_TRY_VOID(
+            settings.SetText(SettingLayer::kTitle, "ui.sdl.video_driver", sdl_video_driver));
+      }
     }
     if (!without_input) {
       test_input::g_fake = {};

@@ -57,6 +57,8 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
   [[nodiscard]] Result<NativeWindow> GetNativeWindow() const override;
   bool WaitEvents(IUIEventListener& listener, u32 timeout_ms) override;
   void WakeUp() override;
+  bool CanWake() const override;
+  bool GatherEvents() override;
   [[nodiscard]] Result<u32> ShowMessageBox(MessageType type, std::string_view title,
                                            std::string_view body,
                                            std::span<const std::string> buttons) override;

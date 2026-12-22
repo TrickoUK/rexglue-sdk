@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <optional>
@@ -152,6 +153,8 @@ struct SDL3UIDriver::State {
   SDL_Window* window = nullptr;
   SDL_WindowID window_id = 0;
   u32 wakeup_event = 0;
+  /** False when SDL only polls for the wakeup event, set by Initialize. */
+  bool can_wake = true;
   bool event_watch = false;
   bool fullscreen = false;
   bool exclusive = false;
@@ -495,6 +498,15 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
     return Err(ErrorCategory::kPlatform,
                std::format("SDL_RegisterEvents failed: {}", SDL_GetError()));
   }
+  // The offscreen driver has no wakeup event: SDL_WaitEventTimeout looks at its queue once per
+  // millisecond, so a caller waiting on the UI thread, such as a pad read, sleeps that long.
+  // REXUI_SDL_OFFSCREEN_WAKE=0 waits in SDL as before.
+  const char* off = std::getenv("REXUI_SDL_OFFSCREEN_WAKE");
+  s.can_wake =
+      !in_use || std::strcmp(in_use, "offscreen") != 0 || (off != nullptr && off[0] == '0');
+  if (!s.can_wake) {
+    REXUI_INFO("posted work wakes the UI thread without SDL's event wait");
+  }
   return Ok();
 }
 
@@ -819,6 +831,15 @@ void SDL3UIDriver::WakeUp() {
   SDL_Event event{};
   event.type = s.wakeup_event;
   SDL_PushEvent(&event);
+}
+
+bool SDL3UIDriver::CanWake() const {
+  return state_->can_wake;
+}
+
+bool SDL3UIDriver::GatherEvents() {
+  SDL_PumpEvents();
+  return SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
 Result<u32> SDL3UIDriver::ShowMessageBox(MessageType type, std::string_view title,

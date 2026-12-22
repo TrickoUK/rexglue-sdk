@@ -114,7 +114,7 @@ void UISystem::ApplyWindowSize() {
 
 void UISystem::State::WakeLoop() {
   post_wake.notify_all();
-  if (driver && window_open.load()) {
+  if (driver && window_open.load() && driver->CanWake()) {
     driver->WakeUp();
   }
 }

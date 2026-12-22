@@ -10,8 +10,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cstddef>
 #include <memory>
 #include <new>
@@ -20,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
 #include <imgui.h>
 
 #include <rex/hid/input_system.h>
@@ -36,6 +39,7 @@
 #include <rex/ui/ui_event.h>
 
 #include "base/driver_context.h"
+#include "ui/ui_control.h"
 #include "ui_harness.h"
 
 using rex::test_ui::g_ui;
@@ -1322,4 +1326,237 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
 #endif
   CHECK(ui.RunSynchronous([&] { ran = true; }));
   CHECK(ran);
+}
+
+namespace {
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+/** An app on the SDL driver's offscreen video driver, whose loop SDL cannot wake. */
+struct OffscreenLoop {
+  OffscreenLoop() {
+    app.sdl_video_driver = "offscreen";
+    app.configure = [this](rex::ui::IUISystem& system) {
+      ui = &system;
+      REQUIRE(
+          system.GetSettings().cursor_timeout.SetText(rex::SettingLayer::kTitle, "0").has_value());
+    };
+    REQUIRE(app.Start().has_value());
+    control = app.GetUIControl();
+    REQUIRE(control != nullptr);
+    for (int frame = 0; frame < 3; ++frame) {
+      REQUIRE(control->RunFrame(0));
+    }
+  }
+
+  UIApp app;
+  rex::ui::IUISystem* ui = nullptr;
+  rex::ui::IUIControl* control = nullptr;
+};
+
+/** The value that the given part of them is below, 0.5 for the median. */
+Clock::duration Quantile(std::vector<Clock::duration> values, double part) {
+  std::ranges::sort(values);
+  return values[static_cast<size_t>(part * static_cast<double>(values.size() - 1))];
+}
+
+long long Microseconds(Clock::duration value) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(value).count();
+}
+
+}  // namespace
+
+REX_TEST_CASE("a driver that cannot be woken is never waited on", "[ui][system]") {
+  UIApp app;
+  rex::ui::IUISystem* ui = nullptr;
+  app.configure = [&](rex::ui::IUISystem& system) { ui = &system; };
+  g_ui.can_wake = false;
+  REQUIRE(app.Start().has_value());
+  rex::ui::IUIControl* control = app.GetUIControl();
+  REQUIRE(control->RunFrame(0));
+  g_ui.longest_wait = 0;
+  g_ui.wake_calls = 0;
+
+  std::atomic<bool> posted{false};
+  std::jthread poster([&] {
+    std::this_thread::sleep_for(20ms);
+    ui->PostTask([&] { posted = true; });
+  });
+  while (!posted) {
+    REQUIRE(control->RunFrame(60000));
+  }
+  poster.join();
+  CHECK(g_ui.gather_calls > 0);
+
+  std::atomic<bool> delivered{false};
+  std::jthread host([&] {
+    std::this_thread::sleep_for(20ms);
+    rex::test_ui::Deliver([&](rex::ui::IUIEventListener&) { delivered = true; });
+  });
+  while (!delivered) {
+    REQUIRE(control->RunFrame(60000));
+  }
+  host.join();
+
+  // A post made by the UI thread while it delivers an event runs in the same frame.
+  bool from_event = false;
+  rex::test_ui::Deliver(
+      [&](rex::ui::IUIEventListener&) { ui->PostTask([&] { from_event = true; }); });
+  REQUIRE(control->RunFrame(60000));
+  CHECK(from_event);
+
+  std::jthread ender([&] {
+    std::this_thread::sleep_for(20ms);
+    control->EndFrameLoop();
+  });
+  while (control->RunFrame(60000)) {}
+  CHECK(g_ui.longest_wait == 0);
+  CHECK(g_ui.wake_calls == 0);
+}
+
+// REXUI_SDL_OFFSCREEN_WAKE=0 fails this one: SDL then sleeps up to 1 ms before it sees a post.
+REX_TEST_CASE("offscreen, a post to a waiting UI loop runs promptly", "[ui][system][sdl3]") {
+  OffscreenLoop loop;
+  if (!loop.ui->HasWindow()) {
+    SKIP("no display is available");
+  }
+  constexpr int kPosts = 201;
+  std::vector<Clock::duration> round_trips;
+  std::atomic<bool> done{false};
+  std::jthread caller([&] {
+    for (int i = 0; i < kPosts; ++i) {
+      // Long enough for the loop to be waiting again.
+      std::this_thread::sleep_for(200us);
+      const Clock::time_point start = Clock::now();
+      (void)loop.ui->RunSynchronous([] {});
+      round_trips.push_back(Clock::now() - start);
+    }
+    loop.ui->PostTask([&] { done = true; });
+  });
+  while (!done) {
+    REQUIRE(loop.control->RunFrame(60000));
+  }
+  caller.join();
+  // The lower quartile: a loaded machine delays many wake ups, but not three of every four.
+  const Clock::duration quartile = Quantile(round_trips, 0.25);
+  WARN("round trip of a post, microseconds, lower quartile "
+       << Microseconds(quartile) << ", median " << Microseconds(Quantile(round_trips, 0.5)));
+  CHECK(quartile < 400us);
+}
+
+REX_TEST_CASE("offscreen, posts from the UI thread and nested loops run", "[ui][system][sdl3]") {
+  OffscreenLoop loop;
+  if (!loop.ui->HasWindow()) {
+    SKIP("no display is available");
+  }
+  bool nested = false;
+  bool inline_ran = false;
+  loop.ui->PostTask([&] {
+    loop.ui->PostTask([&] { nested = true; });
+    (void)loop.ui->RunSynchronous([&] { inline_ran = true; });
+  });
+  REQUIRE(loop.control->RunFrame(0));
+  CHECK(nested);
+  CHECK(inline_ran);
+
+  // A loop inside the loop, as a wait on the UI thread runs, takes another thread's post.
+  std::atomic<bool> served{false};
+  std::jthread poster([&] {
+    std::this_thread::sleep_for(20ms);
+    loop.ui->PostTask([&] { served = true; });
+  });
+  const Clock::time_point start = Clock::now();
+  while (!served && Clock::now() - start < 5s) {
+    REQUIRE(loop.control->ServePosts(10s));
+  }
+  CHECK(served);
+  CHECK(Clock::now() - start < 5s);
+}
+
+REX_TEST_CASE("offscreen, an SDL event ends the wait of the UI loop", "[ui][system][sdl3]") {
+  OffscreenLoop loop;
+  if (!loop.ui->HasWindow()) {
+    SKIP("no display is available");
+  }
+  const Uint32 type = SDL_RegisterEvents(1);
+  REQUIRE(type != 0);
+  std::vector<Clock::duration> latencies;
+  for (int i = 0; i < 21; ++i) {
+    Clock::time_point pushed;
+    std::jthread host([&] {
+      std::this_thread::sleep_for(5ms);
+      SDL_Event event{};
+      event.type = type;
+      pushed = Clock::now();
+      SDL_PushEvent(&event);
+    });
+    REQUIRE(loop.control->RunFrame(2000));
+    const Clock::time_point seen = Clock::now();
+    host.join();
+    latencies.push_back(seen - pushed);
+  }
+  const Clock::duration median = Quantile(latencies, 0.5);
+  WARN("median time to see an SDL event, microseconds: " << Microseconds(median));
+  CHECK(median < 100ms);
+}
+
+REX_TEST_CASE("offscreen, the idle UI loop waits out its time", "[ui][system][sdl3]") {
+  OffscreenLoop loop;
+  if (!loop.ui->HasWindow()) {
+    SKIP("no display is available");
+  }
+#if !REX_PLATFORM_WIN32
+  const auto cpu_time = [] {
+    timespec now{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return std::chrono::seconds(now.tv_sec) + std::chrono::nanoseconds(now.tv_nsec);
+  };
+  const auto cpu_before = cpu_time();
+#endif
+  int frames = 0;
+  const Clock::time_point start = Clock::now();
+  while (Clock::now() - start < 1s) {
+    REQUIRE(loop.control->RunFrame(1000));
+    ++frames;
+  }
+  CHECK(frames < 5);
+#if !REX_PLATFORM_WIN32
+  const auto cpu = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_time() - cpu_before);
+  WARN("CPU time of 1 s idle, milliseconds: " << cpu.count());
+  CHECK(cpu < 250ms);
+#endif
+}
+
+REX_TEST_CASE("offscreen, many threads posting to the UI loop all get run", "[ui][system][sdl3]") {
+  OffscreenLoop loop;
+  if (!loop.ui->HasWindow()) {
+    SKIP("no display is available");
+  }
+  constexpr int kThreads = 8;
+  constexpr int kCalls = 500;
+  std::atomic<int> ran{0};
+  std::atomic<int> finished{0};
+  std::vector<std::jthread> posters;
+  for (int t = 0; t < kThreads; ++t) {
+    posters.emplace_back([&, t] {
+      for (int i = 0; i < kCalls; ++i) {
+        if (i % 2 == 0) {
+          (void)loop.ui->RunSynchronous([&] { ++ran; });
+        } else {
+          loop.ui->PostTask([&] { ++ran; });
+        }
+        if ((i + t) % 16 == 0) {
+          std::this_thread::sleep_for(50us);
+        }
+      }
+      loop.ui->PostTask([&] { ++finished; });
+    });
+  }
+  const Clock::time_point start = Clock::now();
+  while (finished < kThreads && Clock::now() - start < 60s) {
+    REQUIRE(loop.control->RunFrame(1000));
+  }
+  CHECK(finished == kThreads);
+  CHECK(ran == kThreads * kCalls);
 }

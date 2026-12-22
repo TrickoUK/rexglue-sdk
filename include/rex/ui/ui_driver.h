@@ -123,6 +123,21 @@ class IUIDriver : public IDriver {
   virtual void WakeUp() = 0;
 
   /**
+   * Reports whether WakeUp ends a wait promptly. When the host offers no way to end one, so that
+   * WaitEvents can only look for the wake at intervals, UISystem never waits in WaitEvents: it
+   * waits for posted work itself and calls GatherEvents in between. Any thread, the same from
+   * Initialize on.
+   */
+  virtual bool CanWake() const { return true; }
+
+  /**
+   * Takes in the host's events without delivering any. Called only when CanWake is false.
+   *
+   * @return True when an event waits for WaitEvents to deliver it.
+   */
+  virtual bool GatherEvents() { return false; }
+
+  /**
    * Shows a native message box and waits.
    *
    * @param type Information, warning or error.

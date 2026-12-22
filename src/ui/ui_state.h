@@ -180,6 +180,7 @@ struct UISystem::State {
   bool IsUIThread() const { return std::this_thread::get_id() == ui_thread; }
   void ExecutePosts();
   void WakeLoop();
+  void WaitForPostOrEvent(u32 timeout_ms);
 
   void OpenWindow();
   void CloseWindow();

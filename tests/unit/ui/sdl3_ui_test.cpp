@@ -77,6 +77,23 @@ REX_TEST_CASE_METHOD(Fixture, "the video driver setting is ui.sdl.video_driver w
   driver->Shutdown();
 }
 
+// REXUI_SDL_OFFSCREEN_WAKE=0 fails this one, as it is meant to.
+REX_TEST_CASE_METHOD(Fixture, "the offscreen video driver cannot be woken", "[ui][sdl3]") {
+  auto driver = Create();
+  REQUIRE(driver);
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
+              .has_value());
+  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
+  REQUIRE(driver->Initialize(context).has_value());
+  if (!driver->HasDisplay()) {
+    driver->Shutdown();
+    SKIP("no display is available");
+  }
+  CHECK_FALSE(driver->CanWake());
+  driver->Shutdown();
+}
+
 REX_TEST_CASE("a video scope pins the running video driver", "[ui][sdl3]") {
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy,offscreen");
   {
