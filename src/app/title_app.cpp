@@ -16,6 +16,7 @@
 #include <tuple>
 
 #include <rex/launch_menu.h>
+#include <rex/path_settings.h>
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
@@ -30,6 +31,7 @@
 #include "app/lifecycle.h"
 #include "base/module_loader.h"
 #include "ui/ui_control.h"
+#include "xam/save_sets.h"
 
 #if REX_PLATFORM_WIN32
 #include <objbase.h>
@@ -293,6 +295,10 @@ Result<void> TitleApp::LaunchTitle() {
         }
       });
     });
+    // The gamertag of the save set being played, on every launch: with or without the menu, and
+    // whether or not the store is held (PLAYER-NAME-PLAN.md).
+    title.SetPlayerName(saves::ReadActivePlayerName(REX_PATHS().user_root.Get()));
+    REXLOG_INFO("title: player name '{}'", title.GetPlayerName());
     ImportWaitingSaves(title);
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {

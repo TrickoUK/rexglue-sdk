@@ -28,6 +28,7 @@ class XAMTitleLifecycle final : public IXAMTitleLifecycle, public IXAMTitleServi
   void AttachSystems(rex::ui::IUISystem* ui, rex::hid::IInputSystem* input,
                      const VideoMode& video_mode) override;
   void SetTitleLanguage(rex::kernel::XLanguage language) override;
+  void SetPlayerName(std::string_view name) override;
   void DetachSystems() override;
   void ShutdownSockets() override;
   void StopTitleAudio() override;

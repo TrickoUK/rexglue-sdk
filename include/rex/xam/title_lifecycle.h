@@ -13,6 +13,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <string_view>
 
 #include <rex/kernel/types/content.h>
 #include <rex/memory/mapped_ptr.h>
@@ -59,7 +60,7 @@ struct XAMKernelInterfaces {
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 4)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 5)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**
@@ -81,6 +82,9 @@ REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 4)
                              const VideoMode& video_mode) = 0;
 
   virtual void SetTitleLanguage(rex::kernel::XLanguage language) = 0;
+
+  /** Sets the gamertag of the signed in profile, between AttachTitle and DetachTitle. */
+  virtual void SetPlayerName(std::string_view name) = 0;
 
   /** Disconnects the systems AttachSystems connected. */
   virtual void DetachSystems() = 0;

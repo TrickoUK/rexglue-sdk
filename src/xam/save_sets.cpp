@@ -421,6 +421,48 @@ Result<void> MoveForSwitch(const std::filesystem::path& root, const std::filesys
   return MoveEntry(from, to);
 }
 
+// True when there is a file anywhere under a folder, and when that cannot be told.
+bool HasFiles(const std::filesystem::path& folder) {
+  std::error_code ec;
+  const std::filesystem::file_status status = std::filesystem::symlink_status(folder, ec);
+  if (status.type() == std::filesystem::file_type::not_found) {
+    return false;
+  }
+  if (ec || status.type() != std::filesystem::file_type::directory) {
+    return true;
+  }
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(folder, ec); !ec && it != end;
+       it.increment(ec)) {
+    std::error_code entry_ec;
+    if (it->symlink_status(entry_ec).type() != std::filesystem::file_type::directory) {
+      return true;
+    }
+  }
+  return static_cast<bool>(ec);
+}
+
+// The one decision of "has this set been played", which locks its player name: a game may keep the
+// name inside its saves. In doubt, yes. has_files is asked only where the files decide.
+template <typename HasFilesFn>
+bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
+  if (info.metadata_damaged || info.used || !info.last_played.empty() || info.id == kMainSetId) {
+    return true;
+  }
+  if (info.source == "console-import") {
+    return false;  // It holds files from the start.
+  }
+  if (info.source == "new") {
+    return has_files();
+  }
+  if (info.source == "copy") {
+    // Duplicate writes a player name, and used for a played source. A copy without the name was
+    // made before that, and may hold the saves of a played set.
+    return info.player_name.empty() && has_files();
+  }
+  return true;  // The saves that were there before save sets, recovered ones, anything else.
+}
+
 Result<void> WriteStoreFile(const std::filesystem::path& root, std::string_view active) {
   toml::table table;
   table.insert("format", kFormat);
@@ -757,6 +799,37 @@ size_t CountCharacters(std::string_view text) {
       std::ranges::count_if(text, [](char c) { return (static_cast<u8>(c) & 0xC0) != 0x80; }));
 }
 
+std::string CheckPlayerName(std::string_view name) {
+  const std::string trimmed = TrimName(name);
+  if (trimmed.empty()) {
+    return "Enter a name.";
+  }
+  if (!std::ranges::all_of(trimmed, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == ' ';
+      })) {
+    return "Use letters, digits and spaces only.";
+  }
+  if (trimmed.size() > kMaxPlayerNameLength) {
+    return std::format("A player name has at most {} characters.", kMaxPlayerNameLength);
+  }
+  return {};
+}
+
+std::string PlayerNameOf(const SetInfo& info) {
+  return info.player_name.empty() ? std::string(kDefaultPlayerName) : info.player_name;
+}
+
+std::string PlayerNameRefusal(const SetInfo& info, bool editable_when_played) {
+  if (info.metadata_damaged) {
+    return std::string(kPlayerNameDamaged);
+  }
+  if (info.played && !editable_when_played) {
+    return std::string(kPlayerNameLocked);
+  }
+  return {};
+}
+
 xam::PackageInfo BuildPackageInfo(const filesystem::XContentPackageHeader& header) {
   const filesystem::XContentMetadata& metadata = header.metadata;
   xam::PackageInfo info;
@@ -1090,6 +1163,12 @@ Result<void> SaveSetStore::WriteSet(const std::filesystem::path& dir, const SetI
   if (!info.last_played.empty()) {
     table.insert("last_played", info.last_played);
   }
+  if (!info.player_name.empty()) {
+    table.insert("player_name", info.player_name);
+  }
+  if (info.used) {
+    table.insert("used", true);
+  }
   std::string text = TomlText(table);
   text += extra;
   return WriteText(dir / kSetFile, text);
@@ -1129,6 +1208,15 @@ std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::stri
   if (Exists(file)) {
     std::string why;
     if (const std::optional<toml::table> table = ReadToml(file, &why)) {
+      // Read before the name: a set with no name is rewritten from this by Rename.
+      const std::string player = TrimName((*table)["player_name"].value_or<std::string>(""));
+      if (CheckPlayerName(player).empty()) {
+        info.player_name = player;
+      }
+      // Either key says played, whatever a hand put in it.
+      info.used = table->contains("used") ||
+                  (table->contains("last_played") &&
+                   (*table)["last_played"].value_or<std::string>("").empty());
       const std::string name = TrimName((*table)["name"].value_or<std::string>(""));
       if (!name.empty()) {
         info.name = name;
@@ -1179,6 +1267,7 @@ void SaveSetStore::Reload() {
       continue;
     }
     if (std::optional<SetInfo> info = ReadSet(SetDir(name), name, name == active_)) {
+      info->played = ReadPlayed(*info);
       sets_.push_back(std::move(*info));
     }
   }
@@ -1186,6 +1275,17 @@ void SaveSetStore::Reload() {
     const std::string& ka = a.last_played.empty() ? a.created : a.last_played;
     const std::string& kb = b.last_played.empty() ? b.created : b.last_played;
     return ka > kb;
+  });
+}
+
+bool SaveSetStore::ReadPlayed(const SetInfo& info) const {
+  return IsPlayed(info, [this, &info] {
+    if (info.id != active_) {
+      return HasFiles(SetDir(info.id) / kDataDir);
+    }
+    return std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
+      return HasFiles(root_ / name);
+    });
   });
 }
 
@@ -1353,11 +1453,14 @@ u64 SaveSetStore::GetSize(std::string_view id) const {
   return TreeSize(SetDir(id) / kDataDir);
 }
 
-Result<std::string> SaveSetStore::Create(std::string_view name) {
+Result<std::string> SaveSetStore::Create(std::string_view name, std::string_view player_name) {
   if (std::string why = CheckCanAdd(); !why.empty()) {
     return Err<std::string>(ErrorCategory::kConfig, std::move(why));
   }
   if (std::string why = CheckName(name); !why.empty()) {
+    return Err<std::string>(ErrorCategory::kConfig, std::move(why));
+  }
+  if (std::string why = CheckPlayerName(player_name); !why.empty()) {
     return Err<std::string>(ErrorCategory::kConfig, std::move(why));
   }
   std::string id = NewId();
@@ -1365,6 +1468,7 @@ Result<std::string> SaveSetStore::Create(std::string_view name) {
   std::error_code ec;
   std::filesystem::create_directories(tmp / kDataDir, ec);
   SetInfo info = NewSetInfo(id, TrimName(name), "new", {});
+  info.player_name = TrimName(player_name);
   if (auto written = WriteSet(tmp, info, {}); !written || ec) {
     std::filesystem::remove_all(tmp, ec);
     return Err<std::string>(ErrorCategory::kIO, "the new save set cannot be written");
@@ -1418,6 +1522,8 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
   }
   SetInfo info =
       NewSetInfo(new_id, TrimName(name), "copy", std::format("copy of {}", source->name));
+  info.player_name = PlayerNameOf(*source);
+  info.used = ReadPlayed(*source);  // the lock goes with the saves, whatever it came from
   const std::string extra = std::format("source_set = \"{}\"\n", source->id);
   REX_TRY_VOID(WriteSet(tmp, info, extra));
   FlushTree(tmp);
@@ -1456,6 +1562,33 @@ Result<void> SaveSetStore::Rename(std::string_view id, std::string_view name) {
     REX_TRY_VOID(WriteSet(SetDir(id), info, {}));
   }
   REXSYS_INFO("save sets: renamed '{}' ({}) to '{}'", old_name, id, trimmed);
+  Reload();
+  return Ok();
+}
+
+Result<void> SaveSetStore::SetPlayerName(std::string_view id, std::string_view name,
+                                         bool editable_when_played) {
+  const std::string wanted(id);  // id may refer into sets_, which Reload replaces
+  Reload();                      // the lock is decided on the files as they are now
+  const SetInfo* set = Find(wanted);
+  if (!set || set->id != wanted) {
+    return Err(ErrorCategory::kConfig, "that save set is gone");
+  }
+  if (std::string why = PlayerNameRefusal(*set, editable_when_played); !why.empty()) {
+    return Err(ErrorCategory::kConfig, std::move(why));
+  }
+  if (std::string why = CheckPlayerName(name); !why.empty()) {
+    return Err(ErrorCategory::kConfig, std::move(why));
+  }
+  const std::filesystem::path file = SetDir(wanted) / kSetFile;
+  std::optional<toml::table> table = ReadToml(file, nullptr);
+  if (!table) {
+    return Err(ErrorCategory::kConfig, std::string(kPlayerNameDamaged));
+  }
+  const std::string trimmed = TrimName(name);
+  table->insert_or_assign("player_name", trimmed);
+  REX_TRY_VOID(WriteText(file, TomlText(*table)));
+  REXSYS_INFO("save sets: player name of '{}' ({}) set to '{}'", set->name, wanted, trimmed);
   Reload();
   return Ok();
 }
@@ -1528,6 +1661,25 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   return Ok();
 }
 
+std::string ReadActivePlayerName(const std::filesystem::path& user_root) {
+  const std::string fallback(kDefaultPlayerName);
+  // With a switch cut off, which set's saves are live is not known.
+  if (user_root.empty() || SaveSetStore::HasPendingSwitch(user_root)) {
+    return fallback;
+  }
+  const std::filesystem::path saves = SavesDirOf(user_root);
+  const std::optional<toml::table> store = ReadToml(saves / kStoreFile, nullptr);
+  if (!store) {
+    return fallback;
+  }
+  const std::string active = (*store)["active"].value_or<std::string>("");
+  if (!IsSetId(active)) {
+    return fallback;
+  }
+  const std::optional<SetInfo> info = ReadSet(saves / active, active, true);
+  return info && !info->metadata_damaged ? PlayerNameOf(*info) : fallback;
+}
+
 bool IsInUse(const Error& error) {
   return platform::InstanceLock::IsHeldElsewhere(error);
 }
@@ -1583,7 +1735,8 @@ void SaveSetStore::MarkPlayed(std::string_view id) {
 
 Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSystemFactory& files,
                                                              const std::filesystem::path& folder,
-                                                             u32 title_id, std::string_view name) {
+                                                             u32 title_id, std::string_view name,
+                                                             std::string_view player_name) {
   const WaitingImports waiting = ListWaitingImports(files, folder, title_id);
   if (waiting.packages.empty()) {
     return Err<ImportIntoSetsResult>(ErrorCategory::kConfig,
@@ -1602,6 +1755,9 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
                     kMaxSets, profiles.size()));
   }
   if (std::string why = CheckName(name); !why.empty()) {
+    return Err<ImportIntoSetsResult>(ErrorCategory::kConfig, std::move(why));
+  }
+  if (std::string why = CheckPlayerName(player_name); !why.empty()) {
     return Err<ImportIntoSetsResult>(ErrorCategory::kConfig, std::move(why));
   }
   ImportIntoSetsResult result;
@@ -1638,6 +1794,7 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
       continue;
     }
     SetInfo info = NewSetInfo(id, set_name, "console-import", "Xbox 360 import");
+    info.player_name = TrimName(player_name);
     toml::table extra;
     extra.insert("packages", std::move(packages));
     extra.insert("profile_id", std::format("{:016X}", profile));

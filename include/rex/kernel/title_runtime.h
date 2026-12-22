@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/module.h>
@@ -233,6 +234,14 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
   /** Returns the language the kernel reports. English before Load. */
   rex::kernel::XLanguage GetUserLanguage() const;
+
+  /**
+   * Sets the gamertag the title reads, between Load and Launch. It is kept over Unload and Load.
+   */
+  void SetPlayerName(std::string_view name);
+
+  /** Returns the gamertag SetPlayerName gave, "User" before. */
+  const std::string& GetPlayerName() const;
 
   /**
    * Parks or resumes the audio worker and the XMA decoder.

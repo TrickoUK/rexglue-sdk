@@ -108,6 +108,14 @@ rex::kernel::XLanguage TitleRuntime::GetUserLanguage() const {
   return state_->GetUserLanguage();
 }
 
+void TitleRuntime::SetPlayerName(std::string_view name) {
+  state_->SetPlayerName(name);
+}
+
+const std::string& TitleRuntime::GetPlayerName() const {
+  return state_->GetPlayerName();
+}
+
 void TitleRuntime::SetAudioPaused(bool paused) {
   state_->SetAudioPaused(paused);
 }

@@ -77,6 +77,10 @@ class REX_API SaveSettings final : public SettingOwner {
               "The save set to use at this start, by id or name; empty keeps the active one. It "
               "becomes the active set before the title loads",
               kNoSave, kLockedInGame);
+  REX_SETTING(bool, player_name_editable, false,
+              "A title tested with a changed player name sets this: the name of a save set already "
+              "played can then be changed (PLAYER-NAME-PLAN.md)",
+              kNoSave, kLockedInGame);
 };
 
 /** Returns the saves.* settings, registered on the first call. */

@@ -71,12 +71,21 @@ class FakeModel final : public rex::app::ISaveSetsModel {
     return name;
   }
   std::string CheckCanAdd() override { return sets.size() >= limit ? "limit" : ""; }
+  std::string CheckPlayerNameChange(std::string_view id) override {
+    for (const auto& set : sets) {
+      if (set.id == id) {
+        return rex::saves::PlayerNameRefusal(set, editable);
+      }
+    }
+    return "gone";
+  }
   std::string Details(std::string_view id) override {
     ++details_asked;
     return std::format("details {}", id);
   }
-  rex::Result<std::string> Create(std::string_view name) override {
+  rex::Result<std::string> Create(std::string_view name, std::string_view player) override {
     calls.push_back(std::format("create {}", name));
+    players.emplace_back(player);
     Add(std::format("n{}", sets.size()), std::string(name), false);
     return sets.back().id;
   }
@@ -94,6 +103,15 @@ class FakeModel final : public rex::app::ISaveSetsModel {
     }
     return rex::Ok();
   }
+  rex::Result<void> SetPlayerName(std::string_view id, std::string_view player) override {
+    calls.push_back(std::format("player {} {}", id, player));
+    for (auto& set : sets) {
+      if (set.id == id) {
+        set.player_name = std::string(player);
+      }
+    }
+    return rex::Ok();
+  }
   rex::Result<void> Delete(std::string_view id, std::string_view picked) override {
     calls.push_back(std::format("delete {} picked {}", id, picked));
     std::erase_if(sets, [&](const auto& set) { return set.id == id; });
@@ -101,8 +119,10 @@ class FakeModel final : public rex::app::ISaveSetsModel {
   }
   rex::app::SaveSetsImport Waiting() override { return waiting; }
   std::string DefaultImportName() override { return "Xbox save 18 Dec 2026"; }
-  rex::Result<rex::saves::ImportIntoSetsResult> ImportNew(std::string_view name) override {
+  rex::Result<rex::saves::ImportIntoSetsResult> ImportNew(std::string_view name,
+                                                          std::string_view player) override {
     calls.push_back(std::format("import new {}", name));
+    players.emplace_back(player);
     Add("imp", std::string(name), false);
     rex::saves::ImportIntoSetsResult result;
     result.set_ids = {"imp"};
@@ -120,6 +140,8 @@ class FakeModel final : public rex::app::ISaveSetsModel {
 
   std::vector<rex::saves::SetInfo> sets;
   std::vector<std::string> calls;
+  std::vector<std::string> players; /**< The player name of each set made. */
+  bool editable = false;            /**< The title's saves.player_name_editable. */
   size_t limit = 20;
   rex::app::SaveSetsImport waiting;
 };
@@ -256,8 +278,11 @@ REX_TEST_CASE("save sets page: New makes a set from a typed name; a taken name i
   CHECK(page.GetKeyboard()->GetError() == "taken");
   page.Press(MenuKey::kX);
   page.Press(MenuKey::kStart);
+  REQUIRE(page.GetView() == View::kKeyboard);  // then the player name
+  page.Press(MenuKey::kStart);
   CHECK(page.GetView() == View::kList);
   CHECK(model.calls == std::vector<std::string>{"create main sav"});
+  CHECK(model.players == std::vector<std::string>{"main sav"});
   CHECK(page.GetSets()[static_cast<size_t>(page.GetFocus())].name == "main sav");
   CHECK(page.IsOpen());
 }
@@ -283,7 +308,7 @@ REX_TEST_CASE("save sets page: the action list renames, duplicates and picks a s
   page.Press(MenuKey::kDown);  // Test level save
   page.Press(MenuKey::kAccept);
   REQUIRE(page.GetView() == View::kActions);
-  CHECK(page.GetChoices().size() == 5);
+  CHECK(page.GetChoices().size() == 6);
   PressAll(page, {MenuKey::kDown, MenuKey::kAccept});  // Rename
   REQUIRE(page.GetView() == View::kKeyboard);
   CHECK(page.GetKeyboard()->GetText() == "Test level save");
@@ -291,7 +316,8 @@ REX_TEST_CASE("save sets page: the action list renames, duplicates and picks a s
   page.Press(MenuKey::kStart);
   CHECK(model.calls.back() == "rename b Test level save 2");
 
-  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                  MenuKey::kAccept});
   REQUIRE(page.GetView() == View::kKeyboard);
   CHECK(page.GetKeyboard()->GetText() == "Test level save 2 copy");
   page.Press(MenuKey::kAccept);  // Done is focused
@@ -312,27 +338,29 @@ REX_TEST_CASE("save sets page: delete asks first with Keep focused, and refuses 
   // The set picked for this start, which the page opens on.
   REQUIRE(page.GetFocus() == 1);
   page.Press(MenuKey::kAccept);
-  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                  MenuKey::kAccept});
   CHECK(page.GetView() == View::kList);
   CHECK(page.IsStatusError());
   // The active set.
   PressAll(page, {MenuKey::kUp, MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
-                  MenuKey::kAccept});
+                  MenuKey::kDown, MenuKey::kAccept});
   CHECK(page.GetView() == View::kList);
   CHECK(model.calls.empty());
 
   model.Add("c", "Spare", false);
   SaveSetsPage other(model, "main");
   PressAll(other, {MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
-  PressAll(other, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(other, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                   MenuKey::kAccept});
   REQUIRE(other.GetView() == View::kConfirmDelete);
   CHECK(other.GetChoiceFocus() == 0);
   CHECK(other.GetChoices()[0] == "Keep");
   other.Press(MenuKey::kAccept);  // Keep
   CHECK(other.GetView() == View::kList);
   CHECK(model.calls.empty());
-  PressAll(other,
-           {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(other, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                   MenuKey::kDown, MenuKey::kAccept});
   REQUIRE(other.GetView() == View::kConfirmDelete);
   PressAll(other, {MenuKey::kRight, MenuKey::kAccept});
   CHECK(model.calls == std::vector<std::string>{"delete c picked main"});
@@ -346,8 +374,8 @@ REX_TEST_CASE("save sets page: New and Duplicate say so at the limit", "[app][sa
   PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
   CHECK(page.GetView() == View::kList);
   CHECK(page.GetStatus() == "limit");
-  PressAll(page,
-           {MenuKey::kUp, MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(page, {MenuKey::kUp, MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kDown,
+                  MenuKey::kAccept});
   CHECK(page.GetView() == View::kList);
   CHECK(page.GetStatus() == "limit");
   CHECK(model.calls.empty());
@@ -370,6 +398,10 @@ REX_TEST_CASE("save sets page: import into a new named set, then use it for this
   page.Press(MenuKey::kAccept);
   REQUIRE(page.GetView() == View::kKeyboard);
   CHECK(page.GetKeyboard()->GetText() == "Xbox save 18 Dec 2026");
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK(page.GetKeyboard()->GetText() == "User");
+  CHECK(model.calls.empty());  // nothing is imported until both are in
   page.Press(MenuKey::kAccept);
   REQUIRE(page.GetView() == View::kUseImported);
   CHECK(model.calls == std::vector<std::string>{"import new Xbox save 18 Dec 2026"});
@@ -400,6 +432,197 @@ REX_TEST_CASE("save sets page: no import when the title ID cannot be read", "[ap
   PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
   CHECK(page.GetView() == View::kList);
   CHECK(page.GetStatus() == "no title ID");
+}
+
+// ---- player names (PLAYER-NAME-PLAN.md) ----
+
+namespace {
+
+// Opens the keyboard for a new set and types a name over the one offered.
+void TypeNewSetName(SaveSetsPage& page, std::string_view name) {
+  while (!page.IsNewFocused()) {
+    page.Press(MenuKey::kDown);
+  }
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  while (page.GetKeyboard()->GetLength() > 0) {
+    page.Press(MenuKey::kX);
+  }
+  page.Type(name);
+}
+
+void ClearKeyboard(SaveSetsPage& page) {
+  REQUIRE(page.GetView() == View::kKeyboard);
+  while (page.GetKeyboard()->GetLength() > 0) {
+    page.Press(MenuKey::kX);
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("save sets page: a new set's player name is offered from its name, or the active set",
+              "[app][savesets]") {
+  FakeModel model;
+  model.sets[0].player_name = "Active Tag";
+  SaveSetsPage page(model, "main");
+  TypeNewSetName(page, "Max 2");
+  page.Press(MenuKey::kStart);
+  REQUIRE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetTitle() == "Player name shown in the game");
+  CHECK(page.GetKeyboard()->GetHint().empty());
+  CHECK(page.GetKeyboard()->GetMaxLength() == 15);
+  CHECK(page.GetKeyboard()->GetText() == "Max 2");
+
+  // A set name that does not fit: too long, then with a symbol.
+  for (const std::string_view name : {"A name much too long", "Max_3"}) {
+    CAPTURE(name);
+    page.Press(MenuKey::kBack);
+    ClearKeyboard(page);
+    page.Type(name);
+    page.Press(MenuKey::kStart);
+    CHECK(page.GetKeyboard()->GetText() == "Active Tag");
+  }
+  CHECK(model.calls.empty());
+}
+
+REX_TEST_CASE("save sets page: B on the player name goes back to the set's name, text kept",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  TypeNewSetName(page, "Mine");
+  page.Press(MenuKey::kStart);
+  REQUIRE(page.IsSecondStep());
+  page.Press(MenuKey::kBack);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK_FALSE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetTitle() == "Name the new save set");
+  CHECK(page.GetKeyboard()->GetText() == "Mine");  // not a fresh default
+  CHECK(page.GetKeyboard()->GetMaxLength() == rex::saves::kMaxNameLength);
+  page.Press(MenuKey::kBack);
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls.empty());
+}
+
+REX_TEST_CASE("save sets page: a player name is checked by its own rules, not the sets'",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "main");
+  TypeNewSetName(page, "Mine");
+  page.Press(MenuKey::kStart);
+  ClearKeyboard(page);
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetKeyboard()->GetError() == "Enter a name.");
+  page.Type("a_b");
+  page.Press(MenuKey::kStart);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK_FALSE(page.GetKeyboard()->GetError().empty());
+  ClearKeyboard(page);
+  page.Type("1234567890123456");  // the 16th is not taken
+  CHECK(page.GetKeyboard()->GetText() == "123456789012345");
+  ClearKeyboard(page);
+  page.Type("Main save");  // a set's name, which a player name may repeat
+  page.Press(MenuKey::kStart);
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls == std::vector<std::string>{"create Mine"});
+  CHECK(model.players == std::vector<std::string>{"Main save"});
+}
+
+REX_TEST_CASE("save sets page: the keys of one frame carry over from one step to the other",
+              "[app][savesets]") {
+  FakeModel model;
+  rex::launch::LaunchMenuState state({}, 10, 0.0);
+  SaveSetsPage page(model, "main");
+  // Down to New, open it, take both offered names.
+  const std::vector<MenuKey> keys{MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept,
+                                  MenuKey::kStart, MenuKey::kStart};
+  rex::app::RouteMenuKeys(&page, state, keys, 1.0);
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls == std::vector<std::string>{"create New save"});
+  CHECK(model.players == std::vector<std::string>{"New save"});
+  // Forward, back and forward again in one frame.
+  while (!page.IsNewFocused()) {
+    page.Press(MenuKey::kDown);
+  }
+  const std::vector<MenuKey> again{MenuKey::kAccept, MenuKey::kStart, MenuKey::kBack, MenuKey::kX,
+                                   MenuKey::kStart};
+  rex::app::RouteMenuKeys(&page, state, again, 2.0);
+  REQUIRE(page.IsSecondStep());
+  CHECK(model.calls.size() == 1);
+}
+
+REX_TEST_CASE("save sets page: an import asks for the player name, User offered with a hint",
+              "[app][savesets]") {
+  FakeModel model;
+  model.sets[0].player_name = "Active Tag";
+  model.waiting.lines = {"one"};
+  SaveSetsPage page(model, "main");
+  PressAll(page, {MenuKey::kDown, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  PressAll(page, {MenuKey::kAccept, MenuKey::kStart});
+  REQUIRE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetText() == "User");
+  CHECK(page.GetKeyboard()->GetHint() == "If you can, use the gamertag this save was made with.");
+  page.Press(MenuKey::kBack);
+  CHECK(page.GetKeyboard()->GetText() == "Xbox save 18 Dec 2026");
+  CHECK(page.GetKeyboard()->GetHint().empty());
+  page.Press(MenuKey::kBack);
+  CHECK(page.GetView() == View::kImport);
+  CHECK(model.calls.empty());
+  PressAll(page, {MenuKey::kAccept, MenuKey::kStart});
+  ClearKeyboard(page);
+  page.Type("Old Tag");
+  page.Press(MenuKey::kStart);
+  CHECK(model.players == std::vector<std::string>{"Old Tag"});
+  CHECK(page.GetView() == View::kUseImported);
+}
+
+REX_TEST_CASE("save sets page: Player name changes a set not played, and is greyed once it is",
+              "[app][savesets]") {
+  FakeModel model;
+  SaveSetsPage page(model, "b");
+  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown});
+  REQUIRE(page.GetChoices()[2] == "Player name");
+  CHECK_FALSE(page.IsChoiceLocked(2));
+  CHECK(page.GetChoiceNote().empty());
+  page.Press(MenuKey::kAccept);
+  REQUIRE(page.GetView() == View::kKeyboard);
+  CHECK_FALSE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetText() == "User");
+  CHECK(page.GetKeyboard()->GetMaxLength() == 15);
+  page.Type(" 2");
+  page.Press(MenuKey::kStart);
+  CHECK(model.calls == std::vector<std::string>{"player b User 2"});
+  CHECK(page.GetDetails() == "details b Player name: User 2.");
+  // B leaves without a change.
+  PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept,
+                  MenuKey::kBack});
+  CHECK(page.GetView() == View::kList);
+  CHECK(model.calls.size() == 1);
+
+  model.sets[1].played = true;
+  SaveSetsPage locked(model, "b");
+  PressAll(locked, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown});
+  CHECK(locked.IsChoiceLocked(2));
+  CHECK_FALSE(locked.IsChoiceLocked(1));
+  CHECK(locked.GetChoiceNote() == rex::saves::kPlayerNameLocked);
+  locked.Press(MenuKey::kAccept);
+  CHECK(locked.GetView() == View::kActions);  // nothing happens
+  CHECK(model.calls.size() == 1);
+  locked.Press(MenuKey::kBack);
+  CHECK(locked.GetView() == View::kList);
+
+  model.editable = true;  // the title was tested with a changed name
+  SaveSetsPage tested(model, "b");
+  PressAll(tested, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown});
+  CHECK_FALSE(tested.IsChoiceLocked(2));
+  tested.Press(MenuKey::kAccept);
+  CHECK(tested.GetView() == View::kKeyboard);
+
+  model.sets[1].metadata_damaged = true;
+  SaveSetsPage damaged(model, "b");
+  PressAll(damaged, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept});
+  CHECK(damaged.GetView() == View::kList);
+  CHECK(damaged.IsStatusError());
+  CHECK(damaged.GetStatus() == rex::saves::kPlayerNameDamaged);
 }
 
 // ---- the main menu's row ----
@@ -476,14 +699,14 @@ REX_TEST_CASE("save sets row: the keyboard's pad keys and the trigger edges", "[
 REX_TEST_CASE("save sets page: a set's details are worked out once per focus", "[app][savesets]") {
   FakeModel model;
   SaveSetsPage page(model, "main");
-  CHECK(page.GetDetails() == "details main");
-  CHECK(page.GetDetails() == "details main");  // every frame asks
+  CHECK(page.GetDetails() == "details main Player name: User.");
+  CHECK(page.GetDetails() == "details main Player name: User.");  // every frame asks
   CHECK(model.details_asked == 1);
   page.Press(MenuKey::kDown);
-  CHECK(page.GetDetails() == "details b");
+  CHECK(page.GetDetails() == "details b Player name: User.");
   CHECK(model.details_asked == 2);
   page.Press(MenuKey::kUp);
-  CHECK(page.GetDetails() == "details main");
+  CHECK(page.GetDetails() == "details main Player name: User.");
   CHECK(model.details_asked == 3);
   // A change of the list (a rename here) works them out again.
   PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kAccept, MenuKey::kDefaults,

@@ -6,6 +6,7 @@
 #include <rex/xam/content_manager.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/title_lifecycle.h>
+#include <rex/xam/user_profile.h>
 
 namespace rex::xam {
 
@@ -27,6 +28,10 @@ void XAMTitleLifecycle::AttachSystems(rex::ui::IUISystem* ui, rex::hid::IInputSy
 
 void XAMTitleLifecycle::SetTitleLanguage(rex::kernel::XLanguage language) {
   state_->SetUserLanguage(language);
+}
+
+void XAMTitleLifecycle::SetPlayerName(std::string_view name) {
+  state_->GetUserProfile().SetName(name);
 }
 
 void XAMTitleLifecycle::DetachSystems() {

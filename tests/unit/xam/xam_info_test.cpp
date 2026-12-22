@@ -10,12 +10,14 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <tuple>
 #include <utility>
 
 #include <rex/filesystem/mount.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/types/xex.h>
+#include <rex/xam/content_manager.h>
 #include <rex/types.h>
 
 #include "base/xex_builder.h"
@@ -183,4 +185,45 @@ REX_TEST_CASE("XamSwapDisc denies a title without the multi disc swap privilege"
     CHECK_FALSE(IsSet(c, event.handle));
     CHECK(SwapCancel(c) == 0);
   });
+}
+
+// PLAYER-NAME-PLAN.md: the name a save set chose reaches the guest, and never names a folder.
+REX_TEST_CASE("The player name reaches the XAM name calls and the sign-in info", "[xam]") {
+  // With an executable loaded, which the profile folder path takes its title ID from.
+  const auto fixture = NewDiscFixture(1, 1);
+  auto& runtime = fixture->GetRuntime();
+  CHECK(runtime.GetPlayerName() == "User");
+  const std::filesystem::path before = runtime.GetContentManager().ResolveGameUserContentPath();
+  CHECK(before.filename() == "User");
+
+  for (const std::string_view name : {"Max Power", "123456789012345", "User"}) {
+    runtime.SetPlayerName(name);
+    CHECK(runtime.GetPlayerName() == name);
+    fixture->RunOnGuestThread([&](Caller& c) {
+      const auto text = [&c](rex::u32 address) {
+        std::string read;
+        for (rex::u32 i = 0; i < 16 && c.Load8(address + i) != 0; ++i) {
+          read.push_back(static_cast<char>(c.Load8(address + i)));
+        }
+        return read;
+      };
+      const rex::u32 buffer = c.Alloc(16);
+      CHECK(c.XAM("XamUserGetName", {0, buffer, 16}) == 0);
+      CHECK(text(buffer) == name);
+
+      const rex::u32 wide = c.Alloc(32);
+      CHECK(c.XAM("XamUserGetGamerTag", {0, wide, 16}) == 0);
+      std::string tag;
+      for (rex::u32 i = 0; i < 16 && c.Load8(wide + 2 * i + 1) != 0; ++i) {
+        CHECK(c.Load8(wide + 2 * i) == 0);  // big endian UTF-16
+        tag.push_back(static_cast<char>(c.Load8(wide + 2 * i + 1)));
+      }
+      CHECK(tag == name);
+
+      const rex::u32 info = c.Alloc(40);
+      CHECK(c.XAM("XamUserGetSigninInfo", {0, 0, info}) == 0);
+      CHECK(text(info + 24) == name);
+    });
+    CHECK(runtime.GetContentManager().ResolveGameUserContentPath() == before);
+  }
 }

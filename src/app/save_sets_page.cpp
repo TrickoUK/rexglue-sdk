@@ -278,7 +278,9 @@ std::string SaveSetsPage::GetDetails() {
   // focused set until the list changes.
   const std::string& id = sets_[static_cast<size_t>(focus_)].id;
   if (!details_ || details_->first != id) {
-    details_.emplace(id, model_.Details(id));
+    const saves::SetInfo& set = sets_[static_cast<size_t>(focus_)];
+    details_.emplace(
+        id, std::format("{} Player name: {}.", model_.Details(id), saves::PlayerNameOf(set)));
   }
   return details_->second;
 }
@@ -289,12 +291,23 @@ void SaveSetsPage::OpenChoices(View view, std::string prompt, std::vector<std::s
   prompt_ = std::move(prompt);
   choices_ = std::move(choices);
   choice_ = focus;
+  locked_choice_ = -1;
+  choice_note_.clear();
 }
 
-void SaveSetsPage::OpenKeyboard(Pending pending, std::string title, std::string text) {
+void SaveSetsPage::OpenKeyboard(Pending pending, std::string title, std::string text,
+                                size_t max_length) {
   pending_ = pending;
-  keyboard_.emplace(std::move(title), std::move(text));
+  keyboard_.emplace(std::move(title), std::move(text), max_length);
   view_ = View::kKeyboard;
+}
+
+void SaveSetsPage::OpenPlayerKeyboard(Pending pending, std::string text) {
+  OpenKeyboard(pending, "Player name shown in the game", std::move(text),
+               saves::kMaxPlayerNameLength);
+  if (pending == Pending::kImportPlayer) {
+    keyboard_->SetHint("If you can, use the gamertag this save was made with.");
+  }
 }
 
 void SaveSetsPage::Press(MenuKey key) {
@@ -360,8 +373,15 @@ void SaveSetsPage::PressList(MenuKey key) {
         }
       } else if (focus_ >= 0 && focus_ < static_cast<i32>(sets_.size())) {
         target_ = sets_[static_cast<size_t>(focus_)].id;
-        OpenChoices(View::kActions, sets_[static_cast<size_t>(focus_)].name,
-                    {"Use for this start", "Rename", "Duplicate", "Delete", "Cancel"}, 0);
+        const saves::SetInfo& set = sets_[static_cast<size_t>(focus_)];
+        OpenChoices(View::kActions, set.name,
+                    {"Use for this start", "Rename", "Player name", "Duplicate", "Delete", "Cancel"},
+                    0);
+        // Damaged details are not greyed: choosing the row says what to do about it.
+        if (!set.metadata_damaged) {
+          choice_note_ = model_.CheckPlayerNameChange(set.id);
+          locked_choice_ = choice_note_.empty() ? -1 : 2;
+        }
       }
       break;
     default:
@@ -381,7 +401,9 @@ void SaveSetsPage::PressChoices(MenuKey key) {
       choice_ = std::min(choice_ + 1, count - 1);
       break;
     case MenuKey::kAccept:
-      Choose();
+      if (!IsChoiceLocked(choice_)) {
+        Choose();
+      }
       break;
     case MenuKey::kBack:
       view_ = View::kList;
@@ -411,7 +433,14 @@ void SaveSetsPage::Choose() {
         case 1:  // Rename
           OpenKeyboard(Pending::kRename, "Rename the save set", target->name);
           return;
-        case 2:  // Duplicate
+        case 2:  // Player name
+          if (std::string why = model_.CheckPlayerNameChange(target->id); !why.empty()) {
+            Say(std::move(why), true);
+            return;
+          }
+          OpenPlayerKeyboard(Pending::kPlayerName, saves::PlayerNameOf(*target));
+          return;
+        case 3:  // Duplicate
           if (std::string why = model_.CheckCanAdd(); !why.empty()) {
             Say(std::move(why), true);
             return;
@@ -419,7 +448,7 @@ void SaveSetsPage::Choose() {
           OpenKeyboard(Pending::kDuplicate, "Name the copy",
                        model_.UniqueName(std::format("{} copy", target->name)));
           return;
-        case 3:  // Delete
+        case 4:  // Delete
           if (target->active || target->id == picked_) {
             Say("This save set is in use. Choose another set for this start first.", true);
             return;
@@ -485,9 +514,20 @@ void SaveSetsPage::FinishKeyboard() {
     return;
   }
   if (keyboard_->GetOutcome() == NameKeyboard::Outcome::kCanceled) {
-    keyboard_.reset();
-    view_ = pending_ == Pending::kImportNew ? View::kImport : View::kList;
-    pending_ = Pending::kNone;
+    // B on the second step goes back to the first, with the text typed there.
+    if (pending_ == Pending::kNewPlayer) {
+      OpenKeyboard(Pending::kNew, "Name the new save set", set_name_);
+    } else if (pending_ == Pending::kImportPlayer) {
+      OpenKeyboard(Pending::kImportNew, "Name the imported save set", set_name_);
+    } else {
+      keyboard_.reset();
+      view_ = pending_ == Pending::kImportNew ? View::kImport : View::kList;
+      pending_ = Pending::kNone;
+    }
+    return;
+  }
+  if (IsSecondStep() || pending_ == Pending::kPlayerName) {
+    FinishPlayerName();
     return;
   }
   const std::string name = saves::TrimName(keyboard_->GetText());
@@ -496,52 +536,84 @@ void SaveSetsPage::FinishKeyboard() {
     keyboard_->Refuse(std::move(why));
     return;
   }
+  if (pending_ == Pending::kNew || pending_ == Pending::kImportNew) {
+    // Nothing is made until the player name is in too. It is offered as the set's name when that
+    // fits, else as the active set's player name; an import as the console's saves ran so far.
+    set_name_ = keyboard_->GetText();
+    if (pending_ == Pending::kImportNew) {
+      OpenPlayerKeyboard(Pending::kImportPlayer, std::string(saves::kDefaultPlayerName));
+      return;
+    }
+    std::string player(saves::kDefaultPlayerName);
+    if (saves::CheckPlayerName(name).empty()) {
+      player = name;
+    } else {
+      for (const saves::SetInfo& set : sets_) {
+        player = set.active ? saves::PlayerNameOf(set) : player;
+      }
+    }
+    OpenPlayerKeyboard(Pending::kNewPlayer, std::move(player));
+    return;
+  }
   const Pending pending = std::exchange(pending_, Pending::kNone);
   keyboard_.reset();
   view_ = View::kList;
-  switch (pending) {
-    case Pending::kNew:
-      if (auto made = model_.Create(name); !made) {
-        Say(made.error().message, true);
-        Refresh();
-      } else {
-        Say(std::format("Created '{}'.", name), false);
-        Refresh(*made);
-      }
-      break;
-    case Pending::kRename:
-      if (auto renamed = model_.Rename(target_, name); !renamed) {
-        Say(renamed.error().message, true);
-      } else {
-        Say(std::format("Renamed to '{}'.", name), false);
-      }
-      Refresh(target_);
-      break;
-    case Pending::kDuplicate:
-      if (auto copy = model_.Duplicate(target_, name); !copy) {
-        Say(copy.error().message, true);
-        Refresh();
-      } else {
-        Say(std::format("Copied to '{}'.", name), false);
-        Refresh(*copy);
-      }
-      break;
-    case Pending::kImportNew:
-      if (auto imported = model_.ImportNew(name); !imported) {
-        Say(imported.error().message, true);
-        Refresh();
-      } else if (imported->set_ids.empty()) {
-        Say(imported->message, true);
-        Refresh();
-      } else {
-        imported_ = imported->set_ids.front();
-        Refresh(imported_);
-        OpenChoices(View::kUseImported, std::format("{}\nUse it for this start?", imported->message),
-                    {"Yes", "No"}, 0);
-      }
-      break;
-    case Pending::kNone:
-      break;
+  if (pending == Pending::kRename) {
+    if (auto renamed = model_.Rename(target_, name); !renamed) {
+      Say(renamed.error().message, true);
+    } else {
+      Say(std::format("Renamed to '{}'.", name), false);
+    }
+    Refresh(target_);
+  } else if (pending == Pending::kDuplicate) {
+    if (auto copy = model_.Duplicate(target_, name); !copy) {
+      Say(copy.error().message, true);
+      Refresh();
+    } else {
+      Say(std::format("Copied to '{}'.", name), false);
+      Refresh(*copy);
+    }
+  }
+}
+
+void SaveSetsPage::FinishPlayerName() {
+  const std::string player = saves::TrimName(keyboard_->GetText());
+  if (std::string why = saves::CheckPlayerName(player); !why.empty()) {
+    keyboard_->Refuse(std::move(why));
+    return;
+  }
+  const Pending pending = std::exchange(pending_, Pending::kNone);
+  keyboard_.reset();
+  view_ = View::kList;
+  const std::string name = saves::TrimName(set_name_);
+  if (pending == Pending::kPlayerName) {
+    if (auto set = model_.SetPlayerName(target_, player); !set) {
+      Say(set.error().message, true);
+    } else {
+      Say(std::format("Player name set to '{}'.", player), false);
+    }
+    Refresh(target_);
+  } else if (pending == Pending::kNewPlayer) {
+    if (auto made = model_.Create(name, player); !made) {
+      Say(made.error().message, true);
+      Refresh();
+    } else {
+      Say(std::format("Created '{}'.", name), false);
+      Refresh(*made);
+    }
+  } else if (pending == Pending::kImportPlayer) {
+    if (auto imported = model_.ImportNew(name, player); !imported) {
+      Say(imported.error().message, true);
+      Refresh();
+    } else if (imported->set_ids.empty()) {
+      Say(imported->message, true);
+      Refresh();
+    } else {
+      imported_ = imported->set_ids.front();
+      Refresh(imported_);
+      OpenChoices(View::kUseImported, std::format("{}\nUse it for this start?", imported->message),
+                  {"Yes", "No"}, 0);
+    }
   }
 }
 

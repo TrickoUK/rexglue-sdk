@@ -227,8 +227,8 @@ class REX_APP_API TitleApp : public App {
   std::string HoldSaveSets();
   /**
    * Makes the set saves.active names (the launch menu's row, or the command line) active before
-   * the title loads, and notes it played. Does nothing when no set was asked for and the menu did
-   * not show the Save set row.
+   * the title loads, and notes it played. When no set was asked for and the menu did not show the
+   * Save set row, nothing is switched: a held store only notes the active set played.
    *
    * @return Why the launch must stop (the set asked for is not active: no such set, the store
    *         cannot be opened, a switch that failed), empty when it may go on. Once it fails it
