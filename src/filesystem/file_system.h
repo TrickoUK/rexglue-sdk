@@ -35,6 +35,8 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> Mount(const MountEntry& entry) override;
   [[nodiscard]] Result<void> Unmount(std::string_view path) override;
   [[nodiscard]] std::vector<MountEntry> GetMounts() const override;
+  [[nodiscard]] Result<void> Replace(const MountEntry& entry,
+                                     const std::filesystem::path& scratch_root) override;
   [[nodiscard]] Result<void> Link(std::string_view link, std::string_view target) override;
   [[nodiscard]] Result<void> Unlink(std::string_view link) override;
   [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;
@@ -72,6 +74,7 @@ class FileSystem final : public IFileSystem {
   struct Operation {
     std::shared_ptr<Provider> provider; /**< Null when no mount covers the path. */
     std::shared_lock<Provider> lock;
+    std::unique_lock<std::recursive_mutex> table; /**< Holds the table mutex. */
   };
 
   [[nodiscard]] Result<Resolved> ResolveMount(std::string_view path, bool log_missing = true) const;
@@ -81,17 +84,13 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> MountLayer(const MountEntry& entry, std::unique_ptr<Layer> layer);
 
   /**
-   * Starts a file operation on the mount that owns a path. Waits outside the table mutex while
-   * another thread holds the mount lock.
-   */
-  [[nodiscard]] Operation StartOperation(std::string_view path) const;
-
-  /**
-   * Reports whether the mount of an operation is still in the table. Call it under the table mutex.
+   * Starts a file operation on the mount that owns a path and takes the table mutex. Waits outside
+   * the table mutex while another thread holds the mount lock. A mount whose source was replaced
+   * during the wait is started again on the new source.
    *
-   * @return kNoMount when the mount was removed during the wait.
+   * @return The operation, or kNoMount when the mount was removed during the wait.
    */
-  [[nodiscard]] Result<void> CheckMounted(const Operation& operation, std::string_view path) const;
+  [[nodiscard]] Result<Operation> StartOperation(std::string_view path) const;
   [[nodiscard]] Result<Node*> ResolveNode(std::string_view path) const;
   [[nodiscard]] std::unique_lock<std::recursive_mutex> LockTree(std::string_view path) const;
   [[nodiscard]] Result<Node*> CreatePath(Node* root, std::string_view path,
@@ -101,6 +100,8 @@ class FileSystem final : public IFileSystem {
 
   mutable std::recursive_mutex mutex_;
   std::vector<std::shared_ptr<Provider>> providers_;
+  /** Sources Replace took out, kept so that they come back with their writes. */
+  std::vector<std::shared_ptr<Provider>> replaced_;
   std::vector<std::pair<std::string, std::string>> links_;
 };
 

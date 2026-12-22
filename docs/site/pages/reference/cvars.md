@@ -415,6 +415,13 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.game_writable` | `bool` | `false` | locked in game | Let a folder `game:` take writes in place instead of being read only. |
 | `title.update_root` | `path` | `""` | locked in game | Folder, package or disc image mounted as `update:`. When empty, there is no `update:` mount. The title update patch of the executable is read beside the executable, not from this mount (see [Load](../runtime/lifecycle.md#load)). |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
+| `title.disc` | `u32` | `0` | locked in game | Disc of a multi disc title that is in the drive at launch, from 1. `0` is the disc of the executable. |
+| `title.disc1_root` | `path` | `""` | locked in game | Folder, package or disc image of disc 1 of a multi disc title, mounted as `game:` when the title asks for that disc. Empty for the disc of the executable means `title.game_root`. |
+| `title.disc2_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 2. |
+| `title.disc3_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 3. |
+| `title.disc4_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 4. |
+| `title.disc5_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 5. |
+| `title.disc6_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 6. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. When empty, `Load` loads no executable. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |
 | `title.required_update` | `string` | `""` | locked in game | The title update the recompiled code was built against, as the player should see it named, such as "Title Update 2 (XEX 1.0.2.0)". The screen that stops a launch with game files that do not match names it. Empty: the screen gives a generic message. |

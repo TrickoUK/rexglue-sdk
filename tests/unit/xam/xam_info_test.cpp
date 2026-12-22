@@ -7,21 +7,31 @@
 
 #include "rex_test.h"
 
+#include <catch2/generators/catch_generators.hpp>
+
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
+#include <vector>
 #include <tuple>
 #include <utility>
 
+#include <rex/filesystem/file_system.h>
 #include <rex/filesystem/mount.h>
+#include <rex/kernel/title_paths.h>
+#include <rex/logging/logger.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/types/xex.h>
 #include <rex/types.h>
 
 #include "base/xex_builder.h"
+#include "kernel/disc_image.h"
+#include "kernel/settings_access.h"
 #include "kernel/kernel_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/title_state.h"
+#include "temp_folder.h"
 
 using rex::test::Caller;
 using rex::test::KernelFixture;
@@ -99,6 +109,31 @@ rex::u32 SwapDisc(Caller& c, rex::u32 disc, const SwapEvent& event) {
 
 rex::u32 SwapCancel(Caller& c) {
   return c.XAM("XamSwapCancel", {});
+}
+
+/** Sets title.disc2_root for one test. */
+struct Disc2Root {
+  explicit Disc2Root(const std::filesystem::path& root) {
+    REQUIRE(rex::kernel::GetTitlePaths().disc2_root.Set(root));
+  }
+  ~Disc2Root() { CHECK(rex::kernel::GetTitlePaths().disc2_root.Reset()); }
+};
+
+/** Keeps the text of every log line while it lives. */
+struct LogLines final : rex::log::ILogSink {
+  void Write(const rex::log::Message& message) override { text += std::string(message.text) + "\n"; }
+  void Flush() override {}
+
+  std::string text;
+};
+
+std::string GameData(KernelFixture& fixture) {
+  auto opened = StateOf(fixture.GetRuntime()).GetFileSystem()->Open("game:\\data.txt", {});
+  REQUIRE(opened);
+  std::vector<rex::u8> bytes(64);
+  auto read = opened->file->Read(bytes, 0);
+  REQUIRE(read);
+  return {bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(*read)};
 }
 
 }  // namespace
@@ -183,4 +218,46 @@ REX_TEST_CASE("XamSwapDisc denies a title without the multi disc swap privilege"
     CHECK_FALSE(IsSet(c, event.handle));
     CHECK(SwapCancel(c) == 0);
   });
+}
+
+REX_TEST_CASE("XamSwapDisc mounts the configured disc and sets the event", "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 2, "disc two");
+  auto fixture = NewDiscFixture(1, 2);
+  const Disc2Root root(discs.path / "disc2");
+  fixture->RunOnGuestThread([&](Caller& c) {
+    SwapEvent first(c);
+    CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, first.handle));
+    CHECK(GameData(*fixture) == "disc two");
+    // The disc in the drive is now 2: asking again only sets the event.
+    SwapEvent again(c);
+    CHECK(SwapDisc(c, 2, again) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, again.handle));
+    SwapEvent back(c);
+    CHECK(SwapDisc(c, 1, back) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, back.handle));
+  });
+}
+
+REX_TEST_CASE("XamSwapDisc with no usable disc warns with the setting and stays pending",
+              "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "wrong", 1, 2, "disc one again");
+  auto fixture = NewDiscFixture(1, 2);
+  const bool configured = GENERATE(false, true);
+  const Disc2Root root(configured ? discs.path / "wrong" : std::filesystem::path());
+  LogLines log;
+  {
+    const auto sink = REX_LOGGER().AddSink(log);
+    fixture->RunOnGuestThread([](Caller& c) {
+      SwapEvent first(c);
+      CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+      CHECK_FALSE(IsSet(c, first.handle));
+      CHECK(SwapCancel(c) == 1);
+      CHECK(IsSet(c, first.handle));
+    });
+  }
+  CHECK(log.text.find("XamSwapDisc: disc 2 stays pending") != std::string::npos);
+  CHECK(log.text.find("title.disc2_root") != std::string::npos);
 }

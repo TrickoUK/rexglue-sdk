@@ -197,6 +197,9 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Releases the mount lock of every thread and wakes every waiting thread. */
   void ReleaseLocks();
 
+  /** Makes the mount lock work again after ReleaseLocks, for a source that is mounted again. */
+  void RestoreLocks();
+
  private:
   using HostIDs = std::vector<std::pair<u64, u64>>;
 

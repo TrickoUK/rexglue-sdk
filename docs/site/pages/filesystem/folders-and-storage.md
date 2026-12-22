@@ -45,6 +45,8 @@ The `title.*` settings choose the files of the game. They are [`kLockedInGame`](
 - `title.game_writable` lets a game folder take writes in place.
 - `title.update_root` is mounted as `update:`. It is a folder, a package file or a disc image file. The title update patch of the executable is not read from it (see [Load](../runtime/lifecycle.md#load)).
 - `title.metadata_root` is the folder of the achievement metadata. See [Metadata](#metadata).
+- `title.disc1_root` to `title.disc6_root` are the discs of a multi disc title. When the title calls `XamSwapDisc` for a disc, its root is mounted as `game:` with no prompt and the event of the request is set. A root is taken only when its executable has the title ID and disc count of the running one and that disc number. A disc with no usable root logs a warning that names the setting, and the request stays pending. The disc of the executable needs no root. Files open across a swap keep reading the disc they were opened on. Each disc keeps its own writes until the title is unloaded: a disc image or package takes them in `disc_writes/disc<n>` under the cache root, or in `<title.game_vfs_write_overlay>_disc<n>` when that is set.
+- `title.disc` is the disc in the drive at launch. The title fails to load when it cannot be mounted.
 - `title.entry` is the executable under `game:` that `TitleRuntime::Load` loads.
 - `title.imports` lists other files under `game:` that the executable can import from, separated by `|`.
 

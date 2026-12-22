@@ -43,6 +43,7 @@
 #include <rex/filesystem/xdbf.h>
 #include <rex/guest.h>
 #include <rex/kernel/guest_allocator.h>
+#include <rex/kernel/disc_drive.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
@@ -115,6 +116,7 @@ namespace kernel {
 class TitleState : public ITitleExit,
                    public ITitleDebugOutput,
                    public ITitleWorkspace,
+                   public IDiscDrive,
                    public ITitleAudio {  // ITitleAudio makes it NonCopyable
  public:
   /**
@@ -134,6 +136,9 @@ class TitleState : public ITitleExit,
    * @return Ok, or an error. Nothing stays mapped on an error.
    */
   [[nodiscard]] Result<void> Load();
+
+  [[nodiscard]] u32 GetInsertedDisc() const override;
+  [[nodiscard]] Result<void> InsertDisc(u32 disc_number) override;
 
   /** The module whose digest made the last Load fail (TitleRuntime::GetImageMismatch). */
   [[nodiscard]] const std::optional<ImageMismatch>& GetImageMismatch() const {
@@ -532,6 +537,15 @@ class TitleState : public ITitleExit,
   std::filesystem::path game_vfs_overlay_root_;
   std::filesystem::path game_vfs_write_overlay_root_;
   std::shared_ptr<filesystem::IFileSystemProvider> game_source_;
+  /** Guards inserted_disc_ and launch_game_mount_, and serialises the swaps. */
+  mutable std::mutex disc_mutex_;
+  u32 inserted_disc_ = 0; /**< 0 until a swap: the disc of the executable is in. */
+  /** The game mount of Load, noted at the first swap. */
+  std::optional<filesystem::MountEntry> launch_game_mount_;
+
+  /** Returns the execution info of the executable, null when there is none. */
+  [[nodiscard]] const XEXOptExecutionInfo* GetExecutionInfo() const;
+  [[nodiscard]] u32 InsertedDiscLocked() const;
   std::vector<filesystem::MountSource> vfs_overlays_;
   std::filesystem::path user_data_root_;
   std::filesystem::path update_data_root_;

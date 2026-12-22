@@ -255,6 +255,11 @@ Result<void> TitleState::LoadKernel() {
 
   function_dispatcher_ = std::make_unique<kernel::FunctionDispatcher>(memory_.get());
 
+  {
+    std::lock_guard lock(disc_mutex_);
+    inserted_disc_ = 0;
+    launch_game_mount_.reset();
+  }
   file_system_ = services->file_system->Create();
 
   if (auto created = CreateSubsystems(); !created) {
@@ -1032,6 +1037,11 @@ Result<void> TitleState::Load() {
       return fail(std::format("Failed to load XEX ({}), {}", image, loaded.error().message));
     }
   }
+  if (const u32 disc = GetTitlePaths().disc.Get(); disc) {
+    if (auto inserted = InsertDisc(disc); !inserted) {
+      return fail(std::format("title.disc is {} but {}", disc, inserted.error().message));
+    }
+  }
   if (image_ && image_->GetImage().shim_heap &&
       !kernel::shim::InitHeap(rex::kernel::GetRuntimeSettings().heap_size_mb.Get(),
                               GetAddressSpace())) {
@@ -1266,6 +1276,7 @@ Result<void> TitleState::CreateXAM() {
           .debug = *this,
           .heap = *memory_,
           .workspace = *this,
+          .disc_drive = *this,
           .file_system = *file_system_,
           .file_system_factory = *GetKernelServices()->file_system,
           .membase = memory_->GetMembase(),

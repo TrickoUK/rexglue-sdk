@@ -746,4 +746,9 @@ void Provider::ReleaseLocks() {
   lock_changed_.notify_all();
 }
 
+void Provider::RestoreLocks() {
+  std::lock_guard lock(lock_mutex_);
+  locks_released_ = false;
+}
+
 }  // namespace rex::filesystem

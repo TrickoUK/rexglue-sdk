@@ -26,6 +26,7 @@
 #include <rex/string/path.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/object/module_object.h>
+#include <rex/kernel/disc_drive.h>
 #include <rex/kernel/guest_allocator.h>
 #include <rex/kernel/heap.h>
 #include "xam/enumerator_object.h"
@@ -425,9 +426,11 @@ u32 XamLoaderGetDvdTrayState_entry(MappedU32 out_state) {
 }
 
 /**
- * Asks for a disc of a multi disc title. The disc the title runs from is in the drive, so a request
- * for it sets the completion event and finishes. A request for another disc cannot complete, so the
- * swap stays in progress with the event clear until XamSwapCancel.
+ * Asks for a disc of a multi disc title. A request for the disc in the drive sets the completion
+ * event and finishes. Another disc is mounted as game: from the settings without a prompt
+ * (IDiscDrive::InsertDisc), and the event is set once it is in. A disc that cannot be mounted logs
+ * a warning and cannot complete, so the swap stays in progress with the event clear until
+ * XamSwapCancel.
  *
  * @param disc_number The disc the title asks for, from 1.
  * @param completion_event Guest address of the KEVENT set when the disc is in the drive.
@@ -454,26 +457,35 @@ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message) 
   }
   kernel::XEXOptExecutionInfo* info = nullptr;
   module->OptHeader(kernel::kXEXHeaderExecutionInfo, &info);
-  const u32 running = info && info->disc_number ? info->disc_number : 1;
   const u32 count = info && info->disc_count ? info->disc_count : 1;
   if (disc_number > count) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
-  if (disc_number == running) {
-    if (auto event = CurrentTitle().objects.Resolve<kernel::IGuestEvent>(completion_event)) {
+  auto set_event = [](u32 address) {
+    if (auto event = CurrentTitle().objects.Resolve<kernel::IGuestEvent>(address)) {
       event->Set();
     }
+  };
+  kernel::IDiscDrive& drive = CurrentTitle().disc_drive;
+  if (disc_number == drive.GetInsertedDisc()) {
+    set_event(completion_event);
     return kernel::X_ERROR_SUCCESS;
   }
   if (!state.BeginDiscSwap(completion_event)) {
     return kernel::X_ERROR_FUNCTION_FAILED;
   }
+  if (auto inserted = drive.InsertDisc(disc_number); !inserted) {
+    REXXAM_WARN("XamSwapDisc: disc {} stays pending: {}", disc_number, inserted.error().message);
+    return kernel::X_ERROR_SUCCESS;
+  }
+  if (const std::optional<u32> pending = state.EndDiscSwap()) {
+    set_event(*pending);
+  }
   return kernel::X_ERROR_SUCCESS;
 }
 
 /**
- * Cancels the disc swap in progress. The swap returns to the disc the title runs from, which is in
- * the drive, so the completion event of the request is set and the swap ends.
+ * Cancels the disc swap in progress. The swap returns to the disc that is in the drive, so the completion event of the request is set and the swap ends.
  *
  * @return 1 when a swap was in progress, otherwise 0.
  */
