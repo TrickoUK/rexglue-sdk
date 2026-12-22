@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -36,7 +37,8 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> Unmount(std::string_view path) override;
   [[nodiscard]] std::vector<MountEntry> GetMounts() const override;
   [[nodiscard]] Result<void> Replace(const MountEntry& entry,
-                                     const std::filesystem::path& scratch_root) override;
+                                     const std::filesystem::path& scratch_root,
+                                     const std::function<bool()>& commit) override;
   [[nodiscard]] Result<void> Link(std::string_view link, std::string_view target) override;
   [[nodiscard]] Result<void> Unlink(std::string_view link) override;
   [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;

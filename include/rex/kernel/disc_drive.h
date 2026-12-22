@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <rex/result.h>
 #include <rex/types.h>
 
@@ -31,9 +33,14 @@ class IDiscDrive {
    * number asked for. Open files keep reading the disc they were opened on. Each disc keeps its
    * own writes until Unload.
    *
+   * @param commit Called once, when nothing can fail any more and just before the disc changes,
+   *        also when the disc is already in. A false return leaves the drive unchanged, such as for
+   *        a request cancelled while the disc was read. It must not call the file system or this
+   *        drive. Empty commits.
    * @return Ok, or an error that names what stopped it. The disc in the drive is unchanged then.
    */
-  [[nodiscard]] virtual Result<void> InsertDisc(u32 disc_number) = 0;
+  [[nodiscard]] virtual Result<void> InsertDisc(u32 disc_number,
+                                                const std::function<bool()>& commit) = 0;
 };
 
 }  // namespace rex::kernel

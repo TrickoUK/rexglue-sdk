@@ -315,6 +315,10 @@ Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth
 Result<void> Provider::AddVFSOverlay(MountSource source) {
   std::lock_guard lock(mutex_);
   REX_TRY(std::unique_ptr<Layer> layer, MakeSourceLayer(source));
+  return InsertOverlay(std::move(source), std::move(layer));
+}
+
+Result<void> Provider::InsertOverlay(MountSource source, std::unique_ptr<Layer> layer) {
   const u32 index = first_overlay_;
   ForEachNode(*root_, [&](Node& node) {
     for (Backing& backing : node.backings_) {
@@ -331,6 +335,40 @@ Result<void> Provider::AddVFSOverlay(MountSource source) {
   root_->backings_.insert(root_->backings_.begin() + index, Backing{index, std::string()});
   HostIDs ancestors;
   return BuildChildren(*root_, ancestors, 0, index);
+}
+
+Result<Provider::PreparedOverlays> Provider::PrepareVFSOverlays(
+    const std::vector<MountSource>& overlays) {
+  PreparedOverlays prepared;
+  prepared.sources = overlays;
+  for (const MountSource& source : overlays) {
+    REX_TRY(std::unique_ptr<Layer> layer, MakeSourceLayer(source));
+    prepared.layers.push_back(std::move(layer));
+  }
+  return prepared;
+}
+
+void Provider::SetVFSOverlays(PreparedOverlays overlays) {
+  std::lock_guard lock(mutex_);
+  const auto same = [](const MountSource& a, const MountSource& b) {
+    return a.path == b.path && a.provider == b.provider;
+  };
+  if (std::ranges::equal(entry_.vfs_overlays, overlays.sources, same)) {
+    return;
+  }
+  const std::vector<MountSource> held = entry_.vfs_overlays;
+  for (const MountSource& source : held) {
+    if (auto removed = RemoveVFSOverlay(source); !removed) {
+      REXFS_WARN("cannot remove an overlay of '{}', {}", entry_.path, removed.error().message);
+    }
+  }
+  // Added from the bottom up, because each one added becomes the first.
+  for (size_t i = overlays.sources.size(); i-- > 0;) {
+    if (auto added = InsertOverlay(std::move(overlays.sources[i]), std::move(overlays.layers[i]));
+        !added) {
+      REXFS_WARN("an overlay of '{}' is read in part, {}", entry_.path, added.error().message);
+    }
+  }
 }
 
 Result<void> Provider::RemoveVFSOverlay(const MountSource& source) {
@@ -697,8 +735,10 @@ void Provider::ReleaseDetached() {
 void Provider::lock_shared() {
   std::unique_lock lock(lock_mutex_);
   const std::thread::id self = std::this_thread::get_id();
-  lock_changed_.wait(lock,
-                     [&] { return locks_released_ || lock_depth_ == 0 || lock_owner_ == self; });
+  const u64 releases = release_count_;
+  lock_changed_.wait(lock, [&] {
+    return locks_released_ || release_count_ != releases || lock_depth_ == 0 || lock_owner_ == self;
+  });
   ++operations_;
 }
 
@@ -716,14 +756,16 @@ bool Provider::LockExclusive() {
     ++lock_depth_;
     return true;
   }
-  lock_changed_.wait(lock, [&] { return locks_released_ || lock_depth_ == 0; });
-  if (locks_released_) {
+  const u64 releases = release_count_;
+  const auto released = [&] { return locks_released_ || release_count_ != releases; };
+  lock_changed_.wait(lock, [&] { return released() || lock_depth_ == 0; });
+  if (released()) {
     return false;
   }
   lock_owner_ = self;
   lock_depth_ = 1;
-  lock_changed_.wait(lock, [&] { return locks_released_ || operations_ == 0; });
-  return !locks_released_;
+  lock_changed_.wait(lock, [&] { return released() || operations_ == 0; });
+  return !released();
 }
 
 bool Provider::UnlockExclusive() {
@@ -741,6 +783,7 @@ bool Provider::UnlockExclusive() {
 void Provider::ReleaseLocks() {
   std::lock_guard lock(lock_mutex_);
   locks_released_ = true;
+  ++release_count_;
   lock_depth_ = 0;
   lock_owner_ = {};
   lock_changed_.notify_all();

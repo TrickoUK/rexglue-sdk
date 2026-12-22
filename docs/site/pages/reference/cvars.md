@@ -416,7 +416,7 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.update_root` | `path` | `""` | locked in game | Folder, package or disc image mounted as `update:`. When empty, there is no `update:` mount. The title update patch of the executable is read beside the executable, not from this mount (see [Load](../runtime/lifecycle.md#load)). |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
 | `title.disc` | `u32` | `0` | locked in game | Disc of a multi disc title that is in the drive at launch, from 1. `0` is the disc of the executable. |
-| `title.disc1_root` | `path` | `""` | locked in game | Folder, package or disc image of disc 1 of a multi disc title, mounted as `game:` when the title asks for that disc. Empty for the disc of the executable means `title.game_root`. |
+| `title.disc1_root` | `path` | `""` | locked in game | Folder, package or disc image of disc 1 of a multi disc title, mounted as `game:` when the title asks for that disc. Not read for the disc of the executable, which is always `title.game_root`. |
 | `title.disc2_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 2. |
 | `title.disc3_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 3. |
 | `title.disc4_root` | `path` | `""` | locked in game | As `title.disc1_root`, for disc 4. |

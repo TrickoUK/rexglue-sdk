@@ -138,7 +138,12 @@ class TitleState : public ITitleExit,
   [[nodiscard]] Result<void> Load();
 
   [[nodiscard]] u32 GetInsertedDisc() const override;
-  [[nodiscard]] Result<void> InsertDisc(u32 disc_number) override;
+  [[nodiscard]] Result<void> InsertDisc(u32 disc_number,
+                                        const std::function<bool()>& commit) override;
+
+  /** For tests: a function InsertDisc calls before it commits, with the new disc mounted in
+   * waiting. It may pause there. Set it only while no swap runs. */
+  void SetDiscCommitHook(std::function<void()> hook) { disc_commit_hook_ = std::move(hook); }
 
   /** The module whose digest made the last Load fail (TitleRuntime::GetImageMismatch). */
   [[nodiscard]] const std::optional<ImageMismatch>& GetImageMismatch() const {
@@ -540,6 +545,7 @@ class TitleState : public ITitleExit,
   /** Guards inserted_disc_ and launch_game_mount_, and serialises the swaps. */
   mutable std::mutex disc_mutex_;
   u32 inserted_disc_ = 0; /**< 0 until a swap: the disc of the executable is in. */
+  std::function<void()> disc_commit_hook_;
   /** The game mount of Load, noted at the first swap. */
   std::optional<filesystem::MountEntry> launch_game_mount_;
 

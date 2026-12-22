@@ -185,6 +185,7 @@ add_executable(
   filesystem/overwrite_test.cpp
   filesystem/providers_test.cpp
   filesystem/rename_test.cpp
+  filesystem/replace_model_test.cpp
   filesystem/replace_test.cpp
   filesystem/wildcard_test.cpp
   filesystem/write_overlay_test.cpp

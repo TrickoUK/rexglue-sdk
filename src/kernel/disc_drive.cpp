@@ -79,9 +79,15 @@ Result<XEXOptExecutionInfo> ReadExecutionInfo(filesystem::IFileSystem& files,
   return info;
 }
 
-bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b) {
-  std::error_code ec;
-  return std::filesystem::equivalent(a, b, ec);
+/** The write overlay folder of another disc, beside the one of the executable's disc. */
+std::filesystem::path DiscWriteOverlay(const std::filesystem::path& overlay, u32 disc_number) {
+  std::filesystem::path folder = overlay.lexically_normal();
+  // A trailing separator would put the new folder inside the other disc's.
+  if (!folder.has_filename()) {
+    folder = folder.parent_path();
+  }
+  folder += std::format("_disc{}", disc_number);
+  return folder;
 }
 
 }  // namespace
@@ -115,8 +121,11 @@ u32 TitleState::InsertedDiscLocked() const {
   return info && info->disc_number ? info->disc_number : 1;
 }
 
-Result<void> TitleState::InsertDisc(u32 disc_number) {
+Result<void> TitleState::InsertDisc(u32 disc_number, const std::function<bool()>& commit) {
   std::lock_guard lock(disc_mutex_);
+  if (unloading_.load()) {
+    return DiscError("the title is unloading");
+  }
   const XEXOptExecutionInfo* running = GetExecutionInfo();
   if (!running) {
     return DiscError("no executable is loaded");
@@ -124,32 +133,45 @@ Result<void> TitleState::InsertDisc(u32 disc_number) {
   if (disc_number < 1 || disc_number > std::max<u32>(running->disc_count, 1)) {
     return DiscError(std::format("the title has no disc {}", disc_number));
   }
-  const u32 inserted = InsertedDiscLocked();
-  if (disc_number == inserted) {
+  // The last point that can refuse the swap. Unload is checked again after the test hook.
+  const std::function<bool()> proceed = [&] {
+    if (disc_commit_hook_) {
+      disc_commit_hook_();
+    }
+    return !unloading_.load() && (!commit || commit());
+  };
+  if (disc_number == InsertedDiscLocked()) {
+    if (!proceed()) {
+      return DiscError("the swap was not committed");
+    }
     return Ok();
   }
 
   // The game mount of Load, noted before the first swap takes it out.
-  const std::vector<filesystem::MountEntry> mounts = file_system_->GetMounts();
   const std::optional<std::string> game_path = file_system_->FindLink("game:");
-  const auto current = std::ranges::find_if(mounts, [&](const filesystem::MountEntry& mount) {
-    return game_path && string::utf8_equal_case(mount.path, *game_path);
-  });
-  if (current == mounts.end()) {
-    return DiscError("no game is mounted");
+  if (!launch_game_mount_) {
+    for (const filesystem::MountEntry& mount : file_system_->GetMounts()) {
+      if (game_path && string::utf8_equal_case(mount.path, *game_path)) {
+        launch_game_mount_ = mount;
+      }
+    }
   }
   if (!launch_game_mount_) {
-    launch_game_mount_ = *current;
+    return DiscError("no game is mounted");
   }
 
+  // The disc of the executable is always the source the title was loaded from, which keeps its
+  // writes.
   const u32 executable_disc = running->disc_number ? running->disc_number : 1;
-  const std::filesystem::path root = GetTitlePaths().DiscRoot(disc_number);
-  const std::string setting = std::format("title.disc{}_root", disc_number);
   filesystem::MountEntry entry = *launch_game_mount_;
-  const bool from_launch =
-      disc_number == executable_disc &&
-      (root.empty() || (!entry.provider && SamePath(root, entry.source)));
-  if (!from_launch) {
+  if (disc_number != executable_disc) {
+    const std::filesystem::path root = GetTitlePaths().DiscRoot(disc_number);
+    const std::string setting = std::format("title.disc{}_root", disc_number);
+    if (disc_number > TitlePaths::kDiscRoots) {
+      return DiscError(std::format(
+          "disc {} has no setting, title.disc1_root to title.disc{}_root cover discs 1 to {}",
+          disc_number, TitlePaths::kDiscRoots, TitlePaths::kDiscRoots));
+    }
     if (root.empty()) {
       return DiscError(std::format("{} is not set", setting));
     }
@@ -176,19 +198,22 @@ Result<void> TitleState::InsertDisc(u32 disc_number) {
           info->disc_count, static_cast<u32>(running->title_id), disc_number,
           running->disc_count));
     }
+    // Built from the settings of the title, not from the launch mount, whose flags the launch
+    // source has changed (a package or image drops the writable flag).
+    filesystem::MountEntry other;
+    other.path = *game_path;
     for (const filesystem::MountEntry& mount : disc->GetMounts()) {
       if (string::utf8_equal_case(mount.path, *game_path)) {
-        entry.type = mount.type;
-        entry.source = mount.source;
+        other.type = mount.type;
+        other.source = mount.source;
       }
     }
-    entry.provider = nullptr;
-    if (!entry.vfs_write_overlay.empty() && disc_number != executable_disc) {
-      entry.vfs_write_overlay += std::format("_disc{}", disc_number);
+    other.flags = game_flags_;
+    if (!game_vfs_write_overlay_root_.empty()) {
+      other.vfs_write_overlay = DiscWriteOverlay(game_vfs_write_overlay_root_, disc_number);
     }
+    entry = std::move(other);
   }
-  // Overlays added or removed while another disc was in stay as they are now.
-  entry.vfs_overlays = current->vfs_overlays;
 
   const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
   const std::filesystem::path scratch_parent = cache_root / "disc_writes";
@@ -198,7 +223,7 @@ Result<void> TitleState::InsertDisc(u32 disc_number) {
     std::filesystem::create_directories(scratch_parent, ec);
     scratch = scratch_parent / std::format("disc{}", disc_number);
   }
-  if (auto replaced = file_system_->Replace(entry, scratch); !replaced) {
+  if (auto replaced = file_system_->Replace(entry, scratch, proceed); !replaced) {
     return DiscError(std::format("disc {} cannot be mounted, {}", disc_number,
                                  replaced.error().message));
   }

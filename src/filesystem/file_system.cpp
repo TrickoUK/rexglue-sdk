@@ -85,26 +85,6 @@ bool SameSource(const MountEntry& a, const MountEntry& b) {
          a.vfs_write_overlay == b.vfs_write_overlay;
 }
 
-bool SameOverlay(const MountSource& a, const MountSource& b) {
-  return a.path == b.path && a.provider == b.provider;
-}
-
-/** Gives a mount that comes back the VFS overlays of an entry. */
-Result<void> SetOverlays(Provider& provider, const std::vector<MountSource>& overlays) {
-  const std::vector<MountSource> held = provider.GetEntry().vfs_overlays;
-  if (std::ranges::equal(held, overlays, SameOverlay)) {
-    return Ok();
-  }
-  for (const MountSource& overlay : held) {
-    REX_TRY_VOID(provider.RemoveVFSOverlay(overlay));
-  }
-  // Added from the bottom up, because each one added becomes the first.
-  for (auto it = overlays.rbegin(); it != overlays.rend(); ++it) {
-    REX_TRY_VOID(provider.AddVFSOverlay(*it));
-  }
-  return Ok();
-}
-
 }  // namespace
 
 Result<FileSystem::Resolved> FileSystem::ResolveMount(std::string_view path,
@@ -369,52 +349,53 @@ Result<void> FileSystem::Unmount(std::string_view path) {
 }
 
 Result<void> FileSystem::Replace(const MountEntry& entry,
-                                 const std::filesystem::path& scratch_root) {
+                                 const std::filesystem::path& scratch_root,
+                                 const std::function<bool()>& commit) {
   auto at_path = [&](const std::shared_ptr<Provider>& p) {
     return string::utf8_equal_case(p->GetMountPath(), entry.path);
   };
-  auto not_mounted = [&] {
+  auto refused = [&] {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("the replace of '{}' was not committed", entry.path)));
+  };
+  // Held to the end: the overlays read here are the ones the mount still has at the change.
+  std::lock_guard lock(mutex_);
+  const auto current = std::ranges::find_if(providers_, at_path);
+  if (current == providers_.end()) {
     return Err(
         BuildError(FileSystemError::kNoMount, std::format("'{}' is not mounted", entry.path)));
-  };
-  std::shared_ptr<Provider> next;
-  bool kept = false;
-  {
-    std::lock_guard lock(mutex_);
-    const auto current = std::ranges::find_if(providers_, at_path);
-    if (current == providers_.end()) {
-      return not_mounted();
-    }
-    if (SameSource((*current)->GetEntry(), entry)) {
-      return SetOverlays(**current, entry.vfs_overlays);
-    }
-    const auto found = std::ranges::find_if(replaced_, [&](const auto& p) {
-      return at_path(p) && SameSource(p->GetEntry(), entry);
-    });
-    if (found != replaced_.end()) {
-      next = *found;
-      kept = true;
-    }
   }
-  // Read outside the table mutex: other mounts stay usable while the new tree is built.
-  if (kept) {
-    REX_TRY_VOID(SetOverlays(*next, entry.vfs_overlays));
+  if (SameSource((*current)->GetEntry(), entry)) {
+    if (commit && !commit()) {
+      return refused();
+    }
+    return Ok();
+  }
+  const std::vector<MountSource> overlays = (*current)->GetEntry().vfs_overlays;
+  std::shared_ptr<Provider> next;
+  Provider::PreparedOverlays prepared;
+  const auto kept = std::ranges::find_if(replaced_, [&](const auto& p) {
+    return at_path(p) && SameSource(p->GetEntry(), entry);
+  });
+  if (kept != replaced_.end()) {
+    next = *kept;
+    REX_TRY(prepared, Provider::PrepareVFSOverlays(overlays));
   } else {
-    REX_TRY(std::unique_ptr<Provider> made, Provider::Create(entry, scratch_root));
+    MountEntry wanted = entry;
+    wanted.vfs_overlays = overlays;
+    REX_TRY(std::unique_ptr<Provider> made, Provider::Create(wanted, scratch_root));
     next = std::move(made);
   }
-  std::shared_ptr<Provider> old;
-  {
-    std::lock_guard lock(mutex_);
-    const auto current = std::ranges::find_if(providers_, at_path);
-    if (current == providers_.end()) {
-      return not_mounted();
-    }
-    std::erase(replaced_, next);
-    next->RestoreLocks();
-    old = std::exchange(*current, next);
-    replaced_.push_back(old);
+  if (commit && !commit()) {
+    return refused();
   }
+  if (kept != replaced_.end()) {
+    next->SetVFSOverlays(std::move(prepared));
+    replaced_.erase(kept);
+  }
+  next->RestoreLocks();
+  const std::shared_ptr<Provider> old = std::exchange(*current, next);
+  replaced_.push_back(old);
   // Wakes the operations that wait on the old source, which then start again on the new one.
   old->ReleaseLocks();
   REXFS_DEBUG("replaced the source of '{}' with '{}'", entry.path,
@@ -604,8 +585,8 @@ Result<FileSystem::Operation> FileSystem::StartOperation(std::string_view path) 
       return string::utf8_equal_case(p->GetMountPath(), operation.provider->GetMountPath());
     });
     if (!replaced) {
-      return Err<Operation>(
-          BuildError(FileSystemError::kNoMount, std::format("the mount of '{}' was removed", path)));
+      return Err<Operation>(BuildError(FileSystemError::kNoMount,
+                                       std::format("the mount of '{}' was removed", path)));
     }
   }
 }

@@ -1038,7 +1038,7 @@ Result<void> TitleState::Load() {
     }
   }
   if (const u32 disc = GetTitlePaths().disc.Get(); disc) {
-    if (auto inserted = InsertDisc(disc); !inserted) {
+    if (auto inserted = InsertDisc(disc, {}); !inserted) {
       return fail(std::format("title.disc is {} but {}", disc, inserted.error().message));
     }
   }
@@ -1142,6 +1142,8 @@ void TitleState::Unload(TitleUnloadReason reason) {
   if (unloading_.exchange(true)) {
     return;
   }
+  // A disc swap that runs ends before the title is taken down, and a later one is refused.
+  { const std::lock_guard swap(disc_mutex_); }
   const ScopeGuard unloaded([this] { unloading_.store(false); });
   unload_reason_ = reason;
   {

@@ -64,8 +64,8 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(std::filesystem::path, disc1_root, "",
               "Folder, package or disc image of disc 1 of a multi disc title, mounted as game: "
-              "when the title asks for that disc. Empty for the disc of the executable means "
-              "title.game_root",
+              "when the title asks for that disc. Not read for the disc of the executable, which "
+              "is always title.game_root",
               kLockedInGame);
   REX_SETTING(std::filesystem::path, disc2_root, "", "As title.disc1_root, for disc 2",
               kLockedInGame);
@@ -91,6 +91,9 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               kLockedInGame);
 
   TitlePaths();
+
+  /** The discs that have a title.disc<n>_root setting. */
+  static constexpr u32 kDiscRoots = 6;
 
   /** Returns title.disc<n>_root, empty for a disc number with no setting. */
   [[nodiscard]] std::filesystem::path DiscRoot(u32 disc_number) const {

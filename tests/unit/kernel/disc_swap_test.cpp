@@ -9,11 +9,14 @@
 
 #include <catch2/generators/catch_generators.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/filesystem/file.h>
@@ -23,6 +26,8 @@
 #include <rex/path_settings.h>
 #include <rex/types.h>
 
+#include "filesystem/memory_provider.h"
+#include "fixture_dir.h"
 #include "gdfx_image.h"
 #include "kernel/disc_image.h"
 #include "kernel/title_fixture.h"
@@ -97,14 +102,14 @@ struct MultiDisc {
   std::string Data() { return Read(*Open("game:\\data.txt")); }
 
   void Insert(rex::u32 disc) {
-    const auto inserted = State().InsertDisc(disc);
+    const auto inserted = State().InsertDisc(disc, {});
     INFO((inserted ? std::string() : inserted.error().message));
     REQUIRE(inserted);
   }
 
   /** The error of a swap that must fail and leave disc 1 in. */
   std::string Refused(rex::u32 disc) {
-    const auto inserted = State().InsertDisc(disc);
+    const auto inserted = State().InsertDisc(disc, {});
     REQUIRE_FALSE(inserted);
     CHECK(State().GetInsertedDisc() == 1);
     CHECK(Data() == "disc one");
@@ -236,4 +241,170 @@ REX_TEST_CASE_METHOD(MultiDisc, "a load after an unload starts on the disc of th
   CHECK(Data() == "disc one");
   Insert(2);
   CHECK(Data() == "disc two");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a commit that refuses leaves the disc", "[kernel][disc]") {
+  Load();
+  int asked = 0;
+  const auto refuse = [&] {
+    ++asked;
+    return false;
+  };
+  CHECK_FALSE(State().InsertDisc(2, refuse));
+  CHECK(State().GetInsertedDisc() == 1);
+  CHECK(Data() == "disc one");
+  CHECK_FALSE(State().InsertDisc(1, refuse));
+  CHECK(asked == 2);
+  Insert(2);
+  CHECK(Data() == "disc two");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "the disc of the executable is always the launch source",
+                     "[kernel][disc]") {
+  // A root set for it is not read, so its writes and files stay those of title.game_root.
+  const std::filesystem::path copy = folder.path / "copy";
+  rex::test::WriteDisc(copy, 1, 2, "a copy of disc one");
+  REQUIRE(Paths().disc1_root.Set(copy));
+  Load();
+  Insert(2);
+  CHECK(Data() == "disc two");
+  Insert(1);
+  CHECK(Data() == "disc one");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "title.disc1_root is disc 1 of a title loaded from disc 2",
+                     "[kernel][disc]") {
+  REQUIRE(Paths().game_root.Set(disc2));
+  REQUIRE(Paths().disc2_root.Reset());
+  Load();
+  CHECK(State().GetInsertedDisc() == 2);
+  const auto missing = State().InsertDisc(1, {});
+  REQUIRE_FALSE(missing);
+  CHECK(missing.error().message.find("title.disc1_root is not set") != std::string::npos);
+  REQUIRE(Paths().disc1_root.Set(disc1));
+  Insert(1);
+  CHECK(Data() == "disc one");
+  Insert(2);
+  CHECK(Data() == "disc two");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a disc past the settings says which discs have one",
+                     "[kernel][disc]") {
+  rex::test::WriteDisc(disc1, 1, 7, "disc one");
+  Load();
+  CHECK(Refused(7).find("cover discs 1 to 6") != std::string::npos);
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "the write overlay of another disc stays outside the first one",
+                     "[kernel][disc]") {
+  WriteImage(folder.path / "disc1.iso", 1, "disc one");
+  WriteImage(folder.path / "disc2.iso", 2, "disc two");
+  REQUIRE(Paths().game_root.Set(folder.path / "disc1.iso"));
+  REQUIRE(Paths().disc2_root.Set(folder.path / "disc2.iso"));
+  const std::string ending = GENERATE("", "/", "/.");
+  // A path with a trailing separator is mounted only when its folder exists.
+  std::filesystem::create_directory(folder.path / "writes");
+  REQUIRE(Paths().game_vfs_write_overlay.Set((folder.path / "writes").string() + ending));
+  Load();
+  Insert(2);
+  Open("game:\\two.txt", {.disposition = fs::Disposition::kCreate,
+                          .access = fs::Access::kReadAccess | fs::Access::kWriteAccess});
+  CHECK(std::filesystem::exists(folder.path / "writes_disc2" / "two.txt"));
+  CHECK_FALSE(std::filesystem::exists(folder.path / "writes" / "_disc2"));
+  Insert(1);
+  CHECK_FALSE(Files().Stat("game:\\_disc2"));
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a folder disc after an image launch has the flags of the settings",
+                     "[kernel][disc]") {
+  WriteImage(folder.path / "disc1.iso", 1, "disc one");
+  REQUIRE(Paths().game_root.Set(folder.path / "disc1.iso"));
+  REQUIRE(Paths().game_writable.Set(true));
+  Load();
+  Insert(2);
+  CHECK(Files().GetMounts().front().flags == fs::MountFlags::kWritable);
+  Open("game:\\new.txt", {.disposition = fs::Disposition::kCreate,
+                          .access = fs::Access::kReadAccess | fs::Access::kWriteAccess});
+  CHECK(std::filesystem::exists(disc2 / "new.txt"));
+  Insert(1);
+  CHECK(Data() == "disc one");
+  CHECK_FALSE(Files().Stat("game:\\new.txt"));
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a swap from a package launch comes back to the package",
+                     "[kernel][disc]") {
+  // The package holds no executable, so disc 1's is loaded from a mount beside it.
+  REQUIRE(Paths().game_root.Set(rex::test::GetFixtureFolder() / "stfs_con.bin"));
+  REQUIRE(Paths().entry.Set(""));
+  Load();
+  REQUIRE(Files().Mount({"\\Device\\Scratch",
+                         fs::ProviderType::kHostDirectory,
+                         disc1,
+                         fs::MountFlags::kNone,
+                         {},
+                         {},
+                         {},
+                         {}}));
+  REQUIRE(Files().Link("scratch:", "\\Device\\Scratch"));
+  REQUIRE(State().LoadXEXImage("scratch:\\default.xex"));
+  CHECK(Read(*Open("game:\\a.txt")) == "alpha\n");
+  Insert(2);
+  CHECK(Data() == "disc two");
+  CHECK(Files().GetMounts().front().flags == fs::MountFlags::kNone);
+  Insert(1);
+  CHECK(Read(*Open("game:\\a.txt")) == "alpha\n");
+  CHECK(Files().GetMounts().front().type == fs::ProviderType::kSTFS);
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "a swap from a provider launch comes back to the provider",
+                     "[kernel][disc]") {
+  auto source = std::make_shared<fs::test::MemoryProvider>();
+  const std::vector<rex::u8> xex = rex::test::BuildDiscXEX(1, 2);
+  source->AddFile("default.xex", {xex.begin(), xex.end()});
+  source->AddFile("data.txt", "from the provider");
+  title = std::make_unique<rex::kernel::TitleRuntime>();
+  rex::test::UseImage(*title, code);
+  REQUIRE(title->SetGameSource(source));
+  REQUIRE(title->Load());
+  CHECK(Data() == "from the provider");
+  Insert(2);
+  CHECK(Data() == "disc two");
+  Insert(1);
+  CHECK(Data() == "from the provider");
+}
+
+REX_TEST_CASE_METHOD(MultiDisc, "an unload waits for a swap and refuses it", "[kernel][disc]") {
+  Load();
+  // Disc 2 pauses with the mount table held. Disc 1, which is in already, pauses with only the
+  // drive held, so nothing but the drive keeps the unload back.
+  const rex::u32 disc = GENERATE(1u, 2u);
+  std::atomic<bool> paused = false;
+  std::atomic<bool> release = false;
+  State().SetDiscCommitHook([&] {
+    paused = true;
+    while (!release) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  rex::kernel::TitleState& state = State();
+  bool inserted = true;
+  std::thread swap([&] { inserted = state.InsertDisc(disc, {}).has_value(); });
+  while (!paused) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::atomic<bool> released_first = false;
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    released_first = true;
+    release = true;
+  });
+  title->Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  CHECK(released_first);
+  swap.join();
+  releaser.join();
+  CHECK_FALSE(inserted);
+  CHECK_FALSE(title->IsLoaded());
+  state.SetDiscCommitHook({});
+  REQUIRE(title->Load());
+  CHECK(Data() == "disc one");
 }

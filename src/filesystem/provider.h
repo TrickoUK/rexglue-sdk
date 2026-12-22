@@ -110,6 +110,24 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
    */
   [[nodiscard]] Result<void> AddVFSOverlay(MountSource source);
 
+  /** VFS overlay sources read and ready to be laid over a mount. */
+  struct PreparedOverlays {
+    std::vector<MountSource> sources;
+    std::vector<std::unique_ptr<Layer>> layers; /**< One per source. */
+  };
+
+  /**
+   * Reads the layers of a set of VFS overlays without changing the mount.
+   *
+   * @return The layers, or kNotFound for a missing source or kCorrupt for a bad container.
+   */
+  [[nodiscard]] static Result<PreparedOverlays> PrepareVFSOverlays(
+      const std::vector<MountSource>& overlays);
+
+  /** Gives the mount exactly these VFS overlays. Does nothing when it has them. Cannot fail: a
+   * folder of an overlay that cannot be listed logs a warning. */
+  void SetVFSOverlays(PreparedOverlays overlays);
+
   /**
    * Removes the first VFS overlay whose path equals the one of source.
    *
@@ -197,7 +215,8 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Releases the mount lock of every thread and wakes every waiting thread. */
   void ReleaseLocks();
 
-  /** Makes the mount lock work again after ReleaseLocks, for a source that is mounted again. */
+  /** Makes the mount lock work again after ReleaseLocks, for a source that is mounted again. A
+   * LockExclusive that waited across ReleaseLocks still fails. */
   void RestoreLocks();
 
  private:
@@ -209,6 +228,7 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   void Retire(Node& node, u32 removed);
   void SaveWhiteouts();
   [[nodiscard]] Result<void> CopyUpNode(Node& node, bool may_wait);
+  [[nodiscard]] Result<void> InsertOverlay(MountSource source, std::unique_ptr<Layer> layer);
   [[nodiscard]] Result<void> AddWriteFolder(const std::filesystem::path& folder, bool scratch);
   [[nodiscard]] Node* LookupMissing(Node& folder, std::string_view name);
 
@@ -230,6 +250,7 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   u32 lock_depth_ = 0; /**< LockExclusive calls of lock_owner_ not yet released. */
   u32 operations_ = 0; /**< File operations in flight. */
   bool locks_released_ = false;
+  u64 release_count_ = 0; /**< ReleaseLocks calls, so a waiter sees one it slept through. */
 };
 
 }  // namespace rex::filesystem

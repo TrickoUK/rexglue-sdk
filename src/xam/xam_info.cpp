@@ -430,7 +430,7 @@ u32 XamLoaderGetDvdTrayState_entry(MappedU32 out_state) {
  * event and finishes. Another disc is mounted as game: from the settings without a prompt
  * (IDiscDrive::InsertDisc), and the event is set once it is in. A disc that cannot be mounted logs
  * a warning and cannot complete, so the swap stays in progress with the event clear until
- * XamSwapCancel.
+ * XamSwapCancel. A cancel that comes while the disc is read keeps the old disc.
  *
  * @param disc_number The disc the title asks for, from 1.
  * @param completion_event Guest address of the KEVENT set when the disc is in the drive.
@@ -471,21 +471,30 @@ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message) 
     set_event(completion_event);
     return kernel::X_ERROR_SUCCESS;
   }
-  if (!state.BeginDiscSwap(completion_event)) {
+  const std::optional<u64> token = state.BeginDiscSwap(completion_event);
+  if (!token) {
     return kernel::X_ERROR_FUNCTION_FAILED;
   }
-  if (auto inserted = drive.InsertDisc(disc_number); !inserted) {
+  // The swap ends at the commit, so that a cancel either comes first and keeps the old disc, or
+  // finds no swap left.
+  std::optional<u32> committed;
+  auto inserted = drive.InsertDisc(disc_number, [&] {
+    committed = state.EndDiscSwap(*token);
+    return committed.has_value();
+  });
+  if (inserted) {
+    set_event(*committed);
+  } else if (state.IsDiscSwapCurrent(*token)) {
     REXXAM_WARN("XamSwapDisc: disc {} stays pending: {}", disc_number, inserted.error().message);
-    return kernel::X_ERROR_SUCCESS;
-  }
-  if (const std::optional<u32> pending = state.EndDiscSwap()) {
-    set_event(*pending);
+  } else {
+    REXXAM_INFO("XamSwapDisc: the swap to disc {} was cancelled", disc_number);
   }
   return kernel::X_ERROR_SUCCESS;
 }
 
 /**
- * Cancels the disc swap in progress. The swap returns to the disc that is in the drive, so the completion event of the request is set and the swap ends.
+ * Cancels the disc swap in progress. The swap returns to the disc that is in the drive, so the
+ * completion event of the request is set and the swap ends.
  *
  * @return 1 when a swap was in progress, otherwise 0.
  */
