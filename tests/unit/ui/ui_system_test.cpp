@@ -1365,6 +1365,25 @@ long long Microseconds(Clock::duration value) {
   return std::chrono::duration_cast<std::chrono::microseconds>(value).count();
 }
 
+/** Under ctest's 60 s, so that a run whose posts never arrive fails with its checks. */
+constexpr auto kPostsLimit = 30s;
+
+/**
+ * Serves the loop on the way out until the posting threads have ended, so that leaving a test early
+ * does not leave a join waiting on RunSynchronous. Declared after the threads, to run before they
+ * are joined.
+ */
+struct ServeUntilPosted {
+  ~ServeUntilPosted() {
+    while (posting.load() > 0 && control.ServePosts(1ms)) {}
+    // What the threads posted last refers to the test's locals.
+    control.ServePosts(0ms);
+  }
+
+  rex::ui::IUIControl& control;
+  const std::atomic<int>& posting;
+};
+
 }  // namespace
 
 REX_TEST_CASE("a driver that cannot be woken is never waited on", "[ui][system]") {
@@ -1424,6 +1443,7 @@ REX_TEST_CASE("offscreen, a post to a waiting UI loop runs promptly", "[ui][syst
   constexpr int kPosts = 201;
   std::vector<Clock::duration> round_trips;
   std::atomic<bool> done{false};
+  std::atomic<int> posting{1};
   std::jthread caller([&] {
     for (int i = 0; i < kPosts; ++i) {
       // Long enough for the loop to be waiting again.
@@ -1433,11 +1453,17 @@ REX_TEST_CASE("offscreen, a post to a waiting UI loop runs promptly", "[ui][syst
       round_trips.push_back(Clock::now() - start);
     }
     loop.ui->PostTask([&] { done = true; });
+    --posting;
   });
-  while (!done) {
-    REQUIRE(loop.control->RunFrame(60000));
+  {
+    const ServeUntilPosted serve{*loop.control, posting};
+    const Clock::time_point begun = Clock::now();
+    while (!done && Clock::now() - begun < kPostsLimit) {
+      REQUIRE(loop.control->RunFrame(1000));
+    }
   }
   caller.join();
+  REQUIRE(done);
   // The lower quartile: a loaded machine delays many wake ups, but not three of every four.
   const Clock::duration quartile = Quantile(round_trips, 0.25);
   WARN("round trip of a post, microseconds, lower quartile "
@@ -1472,6 +1498,23 @@ REX_TEST_CASE("offscreen, posts from the UI thread and nested loops run", "[ui][
   }
   CHECK(served);
   CHECK(Clock::now() - start < 5s);
+
+  // A frame run from inside a posted function takes another thread's post too.
+  std::atomic<bool> framed{false};
+  bool seen_inside = false;
+  std::jthread late([&] {
+    std::this_thread::sleep_for(20ms);
+    loop.ui->PostTask([&] { framed = true; });
+  });
+  loop.ui->PostTask([&] {
+    const Clock::time_point begun = Clock::now();
+    while (!framed && Clock::now() - begun < 5s && loop.control->RunFrame(1000)) {}
+    seen_inside = framed;
+  });
+  REQUIRE(loop.control->RunFrame(0));
+  CHECK(seen_inside);
+  late.join();
+  REQUIRE(loop.control->RunFrame(0));
 }
 
 REX_TEST_CASE("offscreen, an SDL event ends the wait of the UI loop", "[ui][system][sdl3]") {
@@ -1537,7 +1580,9 @@ REX_TEST_CASE("offscreen, many threads posting to the UI loop all get run", "[ui
   constexpr int kCalls = 500;
   std::atomic<int> ran{0};
   std::atomic<int> finished{0};
+  std::atomic<int> posting{kThreads};
   std::vector<std::jthread> posters;
+  posters.reserve(kThreads);
   for (int t = 0; t < kThreads; ++t) {
     posters.emplace_back([&, t] {
       for (int i = 0; i < kCalls; ++i) {
@@ -1551,11 +1596,15 @@ REX_TEST_CASE("offscreen, many threads posting to the UI loop all get run", "[ui
         }
       }
       loop.ui->PostTask([&] { ++finished; });
+      --posting;
     });
   }
-  const Clock::time_point start = Clock::now();
-  while (finished < kThreads && Clock::now() - start < 60s) {
-    REQUIRE(loop.control->RunFrame(1000));
+  {
+    const ServeUntilPosted serve{*loop.control, posting};
+    const Clock::time_point start = Clock::now();
+    while (finished < kThreads && Clock::now() - start < kPostsLimit) {
+      REQUIRE(loop.control->RunFrame(1000));
+    }
   }
   CHECK(finished == kThreads);
   CHECK(ran == kThreads * kCalls);
