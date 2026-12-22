@@ -95,6 +95,17 @@ REX_TEST_CASE_METHOD(TwoSources, "Replace takes the VFS overlays of the new entr
   CHECK_FALSE(Files().Stat("\\Device\\Disc\\mod.txt"));
 }
 
+REX_TEST_CASE_METHOD(TwoSources, "Replace with the mounted source changes only its VFS overlays",
+                     "[filesystem][replace]") {
+  MountEntry with_overlay = Entry(first_);
+  with_overlay.vfs_overlays = {{overlay_.path, {}}};
+  REQUIRE(Files().Replace(with_overlay, {}));
+  CHECK(Files().Stat("\\Device\\Disc\\mod.txt"));
+  CHECK(Read() == "first");
+  REQUIRE(Files().Replace(Entry(first_), {}));
+  CHECK_FALSE(Files().Stat("\\Device\\Disc\\mod.txt"));
+}
+
 REX_TEST_CASE_METHOD(TwoSources, "An operation that waits for a mount goes to the new source",
                      "[filesystem][replace]") {
   REQUIRE(Files().LockMount("\\Device\\Disc"));
