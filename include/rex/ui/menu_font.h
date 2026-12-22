@@ -35,12 +35,13 @@ inline ImFont* FindMenuFont() {
 }
 
 /**
- * Draws text in the menu font while it lives, at the size already set. PushFont(nullptr, size)
- * inside it changes the size only. Without a menu font the current font stays.
+ * Draws text in the menu font while it lives, at `size`, or at the size already set when 0.
+ * PushFont(nullptr, size) inside it changes the size only. Without a menu font the current
+ * font stays.
  */
 class MenuFontScope {
  public:
-  MenuFontScope() { ImGui::PushFont(FindMenuFont(), 0.0f); }
+  explicit MenuFontScope(float size = 0.0f) { ImGui::PushFont(FindMenuFont(), size); }
   ~MenuFontScope() { ImGui::PopFont(); }
   MenuFontScope(const MenuFontScope&) = delete;
   MenuFontScope& operator=(const MenuFontScope&) = delete;

@@ -26,6 +26,7 @@
 #include <rex/platform/process.h>
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
+#include <rex/title.h>
 #include <rex/settings_registry.h>
 #include <rex/logging/logger.h>
 #include <rex/ui/ui_system.h>
@@ -1046,6 +1047,61 @@ REX_TEST_CASE("the menu font is proportional and the overlays keep the fixed-wid
   CHECK(seen.overlay_narrow == seen.overlay_wide);
   CHECK(seen.menu_narrow > 0.0f);
   CHECK(seen.menu_wide > 2.0f * seen.menu_narrow);
+  app.Shutdown();
+}
+
+namespace {
+
+class OneAchievement final : public rex::IAchievementRegistry {
+ public:
+  std::vector<rex::Achievement> GetAchievements() override { return {}; }
+  rex::Result<std::vector<std::byte>> GetAchievementIcon(rex::u32) override {
+    return rex::Err<std::vector<std::byte>>(rex::ErrorCategory::kNotFound, "no icon");
+  }
+  rex::ScopeGuard OnAchievementUnlocked(
+      rex::MoveOnlyFunction<void(const rex::Achievement&)> fn) override {
+    unlock = std::move(fn);
+    return {};
+  }
+
+  rex::MoveOnlyFunction<void(const rex::Achievement&)> unlock;
+};
+
+/** Reads the size the menu font was last selected at, 0 before a dialog has selected it. */
+class MenuFontProbe final : public rex::ui::DialogBase {
+ public:
+  bool Draw(ImGuiIO&) override {
+    const ImFont* font = rex::ui::FindMenuFont();
+    size = font && font->LastBaked ? font->LastBaked->Size : 0.0f;
+    return true;
+  }
+
+  float size = 0.0f;
+};
+
+}  // namespace
+
+REX_TEST_CASE("the achievement toast draws in the menu font", "[ui][imgui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  OneAchievement achievements;
+  REQUIRE(app.GetUIControl()->AttachTitle({}, achievements));
+  REQUIRE(achievements.unlock);
+  MenuFontProbe probe;
+  {
+    const auto added = ui.AddDialog(probe);
+    Frames(app, ui, renderer, 2);
+    CHECK(probe.size == 0.0f);
+    rex::Achievement first;
+    first.label = "First";
+    first.gamerscore = 10;
+    achievements.unlock(first);
+    Frames(app, ui, renderer, 2);
+    CHECK(probe.size == 13.0f);
+  }
+  app.GetUIControl()->DetachTitle();
   app.Shutdown();
 }
 

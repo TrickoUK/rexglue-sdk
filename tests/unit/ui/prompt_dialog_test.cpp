@@ -102,7 +102,7 @@ REX_TEST_CASE("a prompt draws in the menu font", "[ui][prompt]") {
     CHECK(ImGui::GetFont() != menu_font);
     CHECK(menu_font->LastBaked == nullptr);
     CHECK(dialog.Draw(io));
-    CHECK(menu_font->LastBaked != nullptr);  // Set once text is drawn or measured in it.
+    CHECK(menu_font->LastBaked != nullptr);  // Set once the font is selected.
     CHECK(ImGui::GetFont() != menu_font);
     ImGui::Render();
   }

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <rex/ui/menu_font.h>
 #include <rex/ui/style.h>
 
 namespace rex::ui {
@@ -70,6 +71,10 @@ bool AchievementToastDialog::Draw(ImGuiIO& io) {
                            ImGuiWindowFlags_NoInputs;
   auto faded = [alpha](Color c) { return ToImVec4(c.WithAlpha(c.a * alpha)); };
 
+  // Larger than the overlays' text, which is too small for a proportional font. Two lines still fit
+  // beside the icon.
+  constexpr f32 kFontSize = 13.0f;
+  const MenuFontScope menu_font(kFontSize);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, metrics.toast_rounding);
   ImGui::PushStyleColor(ImGuiCol_Text, faded(s.text));
   if (ImGui::Begin("##ach_toast", nullptr, flags)) {
