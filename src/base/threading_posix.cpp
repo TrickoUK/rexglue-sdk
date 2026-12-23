@@ -456,6 +456,18 @@ class WaitRegistration : public NonCopyable {
   std::vector<u64> set_counts_;
 };
 
+/**
+ * True unless REX_EVENT_WAKE_GRANTEE=0: an auto reset event and a taken semaphore wake only waiters
+ * whose wait can go on. A signal handed to a waiter of an event wakes that waiter alone.
+ */
+bool SkipsNeedlessWakes() {
+  static const bool kEnabled = [] {
+    const char* value = std::getenv("REX_EVENT_WAKE_GRANTEE");
+    return !(value && std::string_view(value) == "0");
+  }();
+  return kEnabled;
+}
+
 class PosixConditionBase {
  public:
   /**
@@ -813,7 +825,7 @@ template <>
 class PosixCondition<Event> : public PosixConditionBase {
  public:
   PosixCondition(bool manual_reset, bool initial_state)
-      : PosixConditionBase(!manual_reset && WakesGranteeOnly()),
+      : PosixConditionBase(!manual_reset && SkipsNeedlessWakes()),
         signal_(initial_state),
         manual_reset_(manual_reset) {}
   ~PosixCondition() override {
@@ -902,18 +914,6 @@ class PosixCondition<Event> : public PosixConditionBase {
   void ReturnGrant() override { Deliver(); }
 
   /**
-   * True unless REX_EVENT_WAKE_GRANTEE=0: an auto reset event wakes only waiters whose wait can go
-   * on. A signal handed to a waiter wakes that waiter alone.
-   */
-  static bool WakesGranteeOnly() {
-    static const bool kEnabled = [] {
-      const char* value = std::getenv("REX_EVENT_WAKE_GRANTEE");
-      return !(value && std::string_view(value) == "0");
-    }();
-    return kEnabled;
-  }
-
-  /**
    * Hands a signal of an auto reset event to a waiter, or raises it when none can take it. A
    * handed signal leaves the event as it was for every other waiter, so only its receiver has a
    * reason to wake. Callers hold mutex_.
@@ -981,7 +981,10 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
   bool GetSignaled() const override { return count_ > 0; }
   void PostExecution() override {
     count_--;
-    NotifyWaiters();
+    // A lower count lets nobody go on: whoever could was woken when it went up.
+    if (!SkipsNeedlessWakes()) {
+      NotifyWaiters();
+    }
   }
   int count_;
   const int maximum_count_;

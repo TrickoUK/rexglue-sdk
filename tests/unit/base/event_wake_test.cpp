@@ -397,6 +397,41 @@ REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
   CHECK(succeeded == 3);
 }
 
+REX_TEST_CASE("Taking a count of a semaphore wakes nobody", "[base][event_wake]") {
+  auto semaphore = Semaphore::Create(0, 20);
+  auto other = Event::CreateManualResetEvent(false);
+  Sleepers sleepers(3, [&](size_t i) {
+    WaitHandle* handles[2] = {semaphore.get(), other.get()};
+    return rex::platform::WaitAll(handles, 2, i % 2 == 0, 10s);
+  });
+  // The release wakes all three to look. Only then can they be waited for to sleep again.
+  sleepers.Settle();
+  semaphore->Release(8, nullptr);
+  const bool all_looked = WaitUntil([&] {
+    return sleepers.WokenSinceMark(0) > 0 && sleepers.WokenSinceMark(1) > 0 &&
+           sleepers.WokenSinceMark(2) > 0;
+  });
+  const bool settled = all_looked && sleepers.Settle();
+  bool taken = true;
+  for (int n = 0; n < 5; ++n) {
+    taken = taken && rex::platform::Wait(semaphore.get(), false, 0ms) == WaitResult::kSuccess;
+  }
+  std::this_thread::sleep_for(20ms);
+  long woken_for_nothing = 0;
+  for (size_t i = 0; i < 3; ++i) {
+    woken_for_nothing += sleepers.WokenSinceMark(i);
+  }
+  // Three counts are left, one for each.
+  other->Set();
+  const size_t succeeded = sleepers.Join();
+  CHECK(sleepers.AllSlept());
+  CHECK(settled);
+  CHECK(taken);
+  CHECK(woken_for_nothing == 0);
+  CHECK(succeeded == 3);
+  CHECK(rex::platform::Wait(semaphore.get(), false, 0ms) == WaitResult::kTimeout);
+}
+
 REX_TEST_CASE("A thread can wait on an event while its thread_local objects are destroyed",
               "[base][event_wake][event_wake_off]") {
   static std::atomic<int> result;
