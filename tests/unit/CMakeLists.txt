@@ -613,11 +613,8 @@ set_tests_properties(
 )
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The tests that also hold when an auto reset event wakes every waiter.
-  add_test(
-    NAME "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"
-    COMMAND
-      unit_tests
-      "[posix_wait],Random waits*reference model says,Every signal of an auto reset event*,A thread can wait on an event while*"
+  add_test(NAME "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"
+           COMMAND unit_tests "[posix_wait],[event_wake_off]" --warn UnmatchedTestSpec
   )
   set_tests_properties(
     "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"

@@ -200,6 +200,20 @@ class Sleepers {
     }
   }
 
+  /** Waits until every thread sleeps and has stayed asleep for a while, then calls Mark. */
+  bool Settle() {
+    return WaitUntil([&] {
+      Mark();
+      std::this_thread::sleep_for(20ms);
+      for (size_t i = 0; i < ids_.size(); ++i) {
+        if (!rex::test::IsThreadWaitingOnObject(ids_[i]) || WokenSinceMark(i) != 0) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
   /** Returns how often thread i went back to sleep since Mark. */
   long WokenSinceMark(size_t i) const { return SleepCount(ids_[i]) - before_[i]; }
 
@@ -283,6 +297,60 @@ REX_TEST_CASE("The end of a signal and wait wakes no waiter of an event that is 
   CHECK(succeeded == 4);
 }
 
+REX_TEST_CASE("The end of a signal and wait wakes a waiter that it held back",
+              "[base][event_wake]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  auto bell = Event::CreateAutoResetEvent(false);
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    Sleepers holder(1, [&](size_t) {
+      return rex::platform::SignalAndWait(bell.get(), event.get(), true, 10s);
+    });
+    const bool suspended = holder.Get(0).Suspend();
+    // The first signal is handed to the holder. The second goes up, reserved by its ticket.
+    event->Set();
+    event->Set();
+    Sleepers held(1, [&](size_t) { return rex::platform::Wait(event.get(), alertable, 10s); });
+    const bool held_back = held.Settle() && !held.Ended(0);
+    holder.Get(0).Resume();
+    const bool both_ended =
+        WaitUntil([&] { return holder.Ended(0) && held.Ended(0); });
+    CHECK(holder.AllSlept());
+    CHECK(suspended);
+    CHECK(held.AllSlept());
+    CHECK(held_back);
+    CHECK(both_ended);
+    CHECK(holder.Join() == 1);
+    CHECK(held.Join() == 1);
+  }
+}
+
+REX_TEST_CASE("REX_EVENT_WAKE_GRANTEE selects how many waiters a set wakes",
+              "[base][event_wake][event_wake_off]") {
+  const char* value = std::getenv("REX_EVENT_WAKE_GRANTEE");
+  const bool off = value && std::string_view(value) == "0";
+  auto event = Event::CreateAutoResetEvent(false);
+  Sleepers sleepers(5, [&](size_t) { return rex::platform::Wait(event.get(), true, 10s); });
+  const bool settled = sleepers.Settle();
+  event->Set();
+  const auto woken = [&] {
+    long count = 0;
+    for (size_t i = 1; i < 5; ++i) {
+      count += sleepers.WokenSinceMark(i);
+    }
+    return count;
+  };
+  const bool some_woken = WaitUntil([&] { return woken() > 0; }, off ? 5000ms : 50ms);
+  for (size_t i = 1; i < 5; ++i) {
+    event->Set();
+    WaitUntil([&] { return sleepers.Ended(i); });
+  }
+  CHECK(sleepers.AllSlept());
+  CHECK(settled);
+  CHECK(some_woken == off);
+  CHECK(sleepers.Join() == 5);
+}
+
 REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
               "[base][event_wake]") {
   auto event = Event::CreateAutoResetEvent(false);
@@ -292,8 +360,7 @@ REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
     return rex::platform::WaitAll(handles, 2, false, 10s);
   });
   event->Set();
-  std::this_thread::sleep_for(20ms);
-  sleepers.Mark();
+  const bool settled = sleepers.Settle();
   for (int n = 0; n < 5; ++n) {
     event->Set();
   }
@@ -318,13 +385,14 @@ REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
   }
   const size_t succeeded = sleepers.Join();
   CHECK(sleepers.AllSlept());
+  CHECK(settled);
   CHECK(woken_for_nothing == 0);
   CHECK(one_by_one);
   CHECK(succeeded == 3);
 }
 
 REX_TEST_CASE("A thread can wait on an event while its thread_local objects are destroyed",
-              "[base][event_wake]") {
+              "[base][event_wake][event_wake_off]") {
   static std::atomic<int> result;
   result = -1;
   auto event = Event::CreateAutoResetEvent(false);
@@ -337,7 +405,8 @@ REX_TEST_CASE("A thread can wait on an event while its thread_local objects are 
         }
       }
     };
-    // Made before the object of the thread, so destroyed after it.
+    // Made before the object of the thread, so destroyed after it. A wait in the freed object
+    // usually works, so only ThreadSanitizer shows a use after free.
     static thread_local AtExit at_exit;
     at_exit.event = event.get();
     [[maybe_unused]] Thread* self = Thread::GetCallingThread();
@@ -1083,7 +1152,7 @@ class Driver {
 }  // namespace
 
 REX_TEST_CASE("Random waits, sets and interruptions end as the reference model says",
-              "[base][event_wake]") {
+              "[base][event_wake][event_wake_off]") {
   constexpr u32 kSeeds = rex::test::kThreadSanitizer ? 6 : 40;
   constexpr int kSteps = 400;
   u64 handed_over = 0;
@@ -1108,7 +1177,7 @@ REX_TEST_CASE("Random waits, sets and interruptions end as the reference model s
 }
 
 REX_TEST_CASE("Every signal of an auto reset event is taken once while waiters come and go",
-              "[base][event_wake]") {
+              "[base][event_wake][event_wake_off]") {
   constexpr size_t kEvents = 4;
   constexpr size_t kWaiters = 10;
   constexpr u64 kSignals = rex::test::kThreadSanitizer ? 500 : 20000;
