@@ -359,8 +359,14 @@ REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
     WaitHandle* handles[2] = {event.get(), other.get()};
     return rex::platform::WaitAll(handles, 2, false, 10s);
   });
+  // The first set wakes all three to look. Only then can they be waited for to sleep again.
+  sleepers.Settle();
   event->Set();
-  const bool settled = sleepers.Settle();
+  const bool all_looked = WaitUntil([&] {
+    return sleepers.WokenSinceMark(0) > 0 && sleepers.WokenSinceMark(1) > 0 &&
+           sleepers.WokenSinceMark(2) > 0;
+  });
+  const bool settled = all_looked && sleepers.Settle();
   for (int n = 0; n < 5; ++n) {
     event->Set();
   }
