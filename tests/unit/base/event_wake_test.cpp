@@ -1,6 +1,7 @@
 /**
  * @file        tests/unit/base/event_wake_test.cpp
- * @brief       Which waiters a set of an auto reset event wakes, and that no wake is lost
+ * @brief       Which waiters a set of an auto reset event and a take of a semaphore wake, and that
+ *              no wake is lost
  *
  * @copyright   Copyright (c) 2026
  * @license     BSD 3-Clause License
@@ -397,7 +398,10 @@ REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
   CHECK(succeeded == 3);
 }
 
-REX_TEST_CASE("Taking a count of a semaphore wakes nobody", "[base][event_wake]") {
+REX_TEST_CASE("Taking a count of a semaphore wakes nobody unless REX_EVENT_WAKE_GRANTEE is 0",
+              "[base][event_wake][event_wake_off]") {
+  const char* value = std::getenv("REX_EVENT_WAKE_GRANTEE");
+  const bool off = value && std::string_view(value) == "0";
   auto semaphore = Semaphore::Create(0, 20);
   auto other = Event::CreateManualResetEvent(false);
   Sleepers sleepers(3, [&](size_t i) {
@@ -416,20 +420,91 @@ REX_TEST_CASE("Taking a count of a semaphore wakes nobody", "[base][event_wake]"
   for (int n = 0; n < 5; ++n) {
     taken = taken && rex::platform::Wait(semaphore.get(), false, 0ms) == WaitResult::kSuccess;
   }
-  std::this_thread::sleep_for(20ms);
-  long woken_for_nothing = 0;
-  for (size_t i = 0; i < 3; ++i) {
-    woken_for_nothing += sleepers.WokenSinceMark(i);
-  }
+  const auto woken = [&] {
+    long count = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      count += sleepers.WokenSinceMark(i);
+    }
+    return count;
+  };
+  const bool some_woken = WaitUntil([&] { return woken() > 0; }, off ? 5000ms : 50ms);
   // Three counts are left, one for each.
   other->Set();
   const size_t succeeded = sleepers.Join();
   CHECK(sleepers.AllSlept());
   CHECK(settled);
   CHECK(taken);
-  CHECK(woken_for_nothing == 0);
+  CHECK(some_woken == off);
   CHECK(succeeded == 3);
   CHECK(rex::platform::Wait(semaphore.get(), false, 0ms) == WaitResult::kTimeout);
+}
+
+REX_TEST_CASE("Every count of a semaphore reaches a waiter of its own",
+              "[base][event_wake][event_wake_off]") {
+  constexpr int kWaiters = 8;
+  constexpr u64 kRounds = rex::test::kThreadSanitizer ? 200 : 2000;
+  auto semaphore = Semaphore::Create(0, 2 * kWaiters);
+  auto never = Event::CreateManualResetEvent(false);
+  auto always = Event::CreateManualResetEvent(true);
+  auto bell = Event::CreateAutoResetEvent(false);
+  std::atomic<u64> round{0};
+  std::atomic<u64> taken{0};
+  std::atomic<u64> failed{0};
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> waiters;
+  waiters.reserve(kWaiters);
+  for (int i = 0; i < kWaiters; ++i) {
+    waiters.emplace_back([&, i] {
+      std::mt19937 random(static_cast<u32>(i + 1));
+      while (!stop) {
+        constexpr auto kForever = std::chrono::milliseconds::max();
+        const bool alertable = random() % 2 == 0;
+        const u32 shape = random() % 4;
+        WaitHandle* any[2] = {never.get(), semaphore.get()};
+        WaitHandle* all[2] = {always.get(), semaphore.get()};
+        WaitResult result;
+        if (shape == 0) {
+          result = rex::platform::Wait(semaphore.get(), alertable, kForever);
+        } else if (shape == 1) {
+          result = rex::platform::WaitAny(any, 2, alertable, kForever).first;
+        } else if (shape == 2) {
+          result = rex::platform::WaitAll(all, 2, alertable, kForever);
+        } else {
+          result = rex::platform::SignalAndWait(bell.get(), semaphore.get(), alertable, kForever);
+        }
+        // A waiter takes one count a round, so a count that wakes nobody stays and is noticed.
+        const u64 now = round;
+        ++(result == WaitResult::kSuccess ? taken : failed);
+        while (round == now && !stop) {
+          round.wait(now);
+        }
+      }
+    });
+  }
+  std::mt19937 random(0x5EED);
+  u64 released = 0;
+  bool lost = false;
+  for (u64 n = 0; n < kRounds && !lost; ++n) {
+    const int count = 1 + static_cast<int>(random() % kWaiters);
+    released += static_cast<u64>(count);
+    semaphore->Release(count, nullptr);
+    lost = !WaitUntil([&] { return taken >= released; }, 10s);
+    if (!lost) {
+      ++round;
+      round.notify_all();
+    }
+  }
+  const u64 taken_in_rounds = taken;
+  stop = true;
+  ++round;
+  round.notify_all();
+  semaphore->Release(kWaiters, nullptr);
+  for (auto& waiter : waiters) {
+    waiter.join();
+  }
+  CHECK_FALSE(lost);
+  CHECK(taken_in_rounds == released);
+  CHECK(failed == 0);
 }
 
 REX_TEST_CASE("A thread can wait on an event while its thread_local objects are destroyed",

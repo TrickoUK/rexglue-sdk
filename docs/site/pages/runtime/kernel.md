@@ -58,7 +58,7 @@ When the game calls a `KeInitialize` function on the body of an object that an `
 
 ### Waking Waiting Threads
 
-On Linux, setting an auto reset event hands the signal to the thread that has waited longest, and wakes only that thread. When no waiting thread can take the signal alone, the event stays set and every waiting thread wakes to look. A thread that takes a count of a semaphore wakes no other, as a lower count helps nobody. `REX_EVENT_WAKE_GRANTEE=0` in the environment wakes every waiting thread in both cases, as earlier versions did (diagnostic). Setting a manual reset event or a timer, and releasing a semaphore or a mutant, wakes every waiting thread.
+On Linux, setting an auto reset event hands the signal to the thread that has waited longest, and wakes only that thread. When no waiting thread can take the signal alone, the event stays set and every waiting thread wakes to look. A thread that takes a count of a semaphore wakes no other, as a lower count helps nobody. `REX_EVENT_WAKE_GRANTEE=0` in the environment wakes every waiting thread in both cases, as earlier versions did (diagnostic). Setting a manual reset event or a timer, releasing a semaphore, and the release that frees a mutant wake every waiting thread.
 
 ## Threads
 

@@ -563,7 +563,7 @@ class PosixConditionBase {
   }
 
   /**
-   * Adds a waiter that every state change of this object wakes.
+   * Adds a waiter that this object wakes when a change may let its wait go on.
    *
    * @param waiter The waiter, which must stay alive until Unregister.
    * @param grantable True when a set of an auto reset event may hand its signal to the waiter.
