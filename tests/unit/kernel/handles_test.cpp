@@ -506,6 +506,14 @@ REX_TEST_CASE("waits: signal and wait", "[kernel][waits]") {
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) == 0);
     CHECK(c.Load32(previous) == 0);
+    // A full semaphore refuses the signal: nothing is waited on, and the mutant to wait on gets no
+    // owner.
+    CHECK(c.Kernel("NtCreateSemaphore", {handle_ptr, 0, 1, 1}) == 0);
+    const u32 semaphore = c.Load32(handle_ptr);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {semaphore, mutant, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, 0}) == rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    c.Kernel("NtClose", {semaphore});
     c.Kernel("NtClose", {mutant});
     c.Kernel("NtClose", {signal});
     c.Kernel("NtClose", {wait});
@@ -557,6 +565,8 @@ REX_TEST_CASE("waits: a handle with nothing to wait on counts as signaled", "[ke
     }
     SECTION("signal and wait") {
       CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 0, 0, Poll(c)}) == 0);
+      // The event is signaled though the other object has nothing to wait on.
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, Poll(c)}) == 0);
       c.Kernel("NtSetEvent", {event, 0});
       CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {idle, event, 0, 0, Poll(c)}) == 0);
     }
