@@ -230,6 +230,7 @@ add_executable(
   base/profile_macros_test.cpp
   base/relaunch_test.cpp
   base/posix_wait_test.cpp
+  base/event_wake_test.cpp
   base/thread_redirect_test.cpp
   ppc/dot_product_test.cpp
   ppc/estimate_test.cpp

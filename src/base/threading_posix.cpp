@@ -341,10 +341,17 @@ class Waiter {
     }
   }
 
+  /**
+   * Returns the condition variable the thread sleeps on in a plain wait on an object that wakes one
+   * waiter at a time. It goes with the mutex of that object, not with this waiter's.
+   */
+  std::condition_variable& GetPlainWaitSignal() { return plain_wait_signal_; }
+
  private:
   std::mutex mutex_;
   std::condition_variable changed_;
   u64 sequence_ = 0; /**< Protected by mutex_. */
+  std::condition_variable plain_wait_signal_;
 };
 
 Waiter& CurrentWaiter(bool alertable);
@@ -451,7 +458,11 @@ class WaitRegistration : public NonCopyable {
 
 class PosixConditionBase {
  public:
-  PosixConditionBase() {
+  /**
+   * @param wake_grantee_only True for an object that wakes only the waiter it hands its signal to.
+   */
+  explicit PosixConditionBase(bool wake_grantee_only = false)
+      : wake_grantee_only_(wake_grantee_only) {
 #if REX_PLATFORM_LINUX
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) == 0) {
@@ -480,15 +491,16 @@ class PosixConditionBase {
       return TakeAbandoned() ? WaitResult::kAbandoned : WaitResult::kSuccess;
     }
     Waiter& waiter = CurrentWaiter(false);
-    grantable_.push_back(&waiter);
+    grantable_.push_back({&waiter, true});
+    std::condition_variable& signal = wake_grantee_only_ ? waiter.GetPlainWaitSignal() : cond_;
     auto predicate = [this, seen, &waiter] {
       return HasGrant(waiter) || CanAcquire() || set_count_ != seen;
     };
     if (timeout == std::chrono::milliseconds::max()) {
-      cond_.wait(lock, predicate);
+      signal.wait(lock, predicate);
       executed = true;
     } else {
-      executed = cond_.wait_for(lock, timeout, predicate);
+      executed = signal.wait_for(lock, timeout, predicate);
     }
     const bool granted = TakeGrant(waiter);
     RemoveWaiter(waiter);
@@ -549,7 +561,7 @@ class PosixConditionBase {
     std::lock_guard<std::mutex> lock(mutex_);
     waiters_.push_back(&waiter);
     if (grantable) {
-      grantable_.push_back(&waiter);
+      grantable_.push_back({&waiter, false});
     }
     return set_count_;
   }
@@ -587,6 +599,12 @@ class PosixConditionBase {
   }
 
  protected:
+  /** A waiter that the object may hand its signal to. */
+  struct GrantableWaiter {
+    Waiter* waiter;
+    bool plain; /**< True in Wait, false when registered through Register. */
+  };
+
   inline virtual bool GetSignaled() const = 0;
   inline virtual void PostExecution() = 0;
   virtual bool TakeAbandoned() { return false; }
@@ -597,16 +615,28 @@ class PosixConditionBase {
   /**
    * Hands the signal to the oldest grantable waiter that holds none. Callers hold mutex_.
    *
-   * @return True when a waiter received the signal.
+   * @return The waiter that received the signal, or null. Valid until grantable_ changes.
    */
-  bool Grant() {
-    for (Waiter* waiter : grantable_) {
-      if (!HasGrant(*waiter)) {
-        grants_.push_back(waiter);
-        return true;
+  const GrantableWaiter* Grant() {
+    for (const GrantableWaiter& entry : grantable_) {
+      if (!HasGrant(*entry.waiter)) {
+        grants_.push_back(entry.waiter);
+        return &entry;
       }
     }
-    return false;
+    return nullptr;
+  }
+
+  /**
+   * Wakes a waiter that was handed the signal, on an object with wake_grantee_only_. Callers hold
+   * mutex_, which the waiter needs to leave its wait, so it is alive.
+   */
+  static void WakeGrantee(const GrantableWaiter& entry) {
+    if (entry.plain) {
+      entry.waiter->GetPlainWaitSignal().notify_one();
+    } else {
+      entry.waiter->Wake();
+    }
   }
 
   /** True when the object handed a signal to the waiter. Callers hold mutex_. */
@@ -630,7 +660,8 @@ class PosixConditionBase {
   /** Removes a grantable waiter, and passes on its signal when it holds one. Callers hold mutex_.
    */
   void RemoveWaiter(Waiter& waiter) {
-    if (auto it = std::ranges::find(grantable_, &waiter); it != grantable_.end()) {
+    if (auto it = std::ranges::find(grantable_, &waiter, &GrantableWaiter::waiter);
+        it != grantable_.end()) {
       grantable_.erase(it);
     }
     if (TakeGrant(waiter)) {
@@ -667,19 +698,29 @@ class PosixConditionBase {
 
   /** Wakes everything blocked on this object. Callers hold mutex_. */
   void NotifyWaiters() {
-    cond_.notify_all();
+    if (wake_grantee_only_) {
+      for (const GrantableWaiter& entry : grantable_) {
+        if (entry.plain) {
+          entry.waiter->GetPlainWaitSignal().notify_one();
+        }
+      }
+    } else {
+      cond_.notify_all();
+    }
     for (Waiter* waiter : waiters_) {
       waiter->Wake();
     }
   }
 
+  /** Plain waits sleep here, or on their waiter's own signal with wake_grantee_only_. */
   std::condition_variable cond_;
   std::mutex mutex_;
-  std::vector<Waiter*> waiters_;   /**< Protected by mutex_. */
-  std::vector<Waiter*> grantable_; /**< In registration order. Protected by mutex_. */
-  std::vector<Waiter*> grants_;    /**< Protected by mutex_. */
-  std::vector<pthread_t> tickets_; /**< Protected by mutex_. */
-  u64 set_count_ = 0;              /**< Protected by mutex_. */
+  std::vector<Waiter*> waiters_;           /**< Protected by mutex_. */
+  std::vector<GrantableWaiter> grantable_; /**< In registration order. Protected by mutex_. */
+  std::vector<Waiter*> grants_;            /**< Protected by mutex_. */
+  std::vector<pthread_t> tickets_;         /**< Protected by mutex_. */
+  u64 set_count_ = 0;                      /**< Protected by mutex_. */
+  const bool wake_grantee_only_;
 
  private:
   bool Lock() {
@@ -769,7 +810,9 @@ template <>
 class PosixCondition<Event> : public PosixConditionBase {
  public:
   PosixCondition(bool manual_reset, bool initial_state)
-      : signal_(initial_state), manual_reset_(manual_reset) {}
+      : PosixConditionBase(!manual_reset && WakesGranteeOnly()),
+        signal_(initial_state),
+        manual_reset_(manual_reset) {}
   ~PosixCondition() override {
     if (poll_read_ != -1) {
       close(poll_read_);
@@ -791,10 +834,12 @@ class PosixCondition<Event> : public PosixConditionBase {
     if (manual_reset_) {
       Raise();
       ++set_count_;
-    } else if (signal_ || !Grant()) {
-      Raise();
+      NotifyWaiters();
+    } else if (signal_) {
+      NotifyWaiters();
+    } else {
+      Deliver();
     }
-    NotifyWaiters();
     return was_signaled;
   }
 
@@ -851,8 +896,32 @@ class PosixCondition<Event> : public PosixConditionBase {
       Lower();
     }
   }
-  void ReturnGrant() override {
-    if (!Grant()) {
+  void ReturnGrant() override { Deliver(); }
+
+  /**
+   * True unless REX_EVENT_WAKE_GRANTEE=0: a signal of an auto reset event handed to a waiter wakes
+   * that waiter alone, not every waiter of the event.
+   */
+  static bool WakesGranteeOnly() {
+    static const bool kEnabled = [] {
+      const char* value = std::getenv("REX_EVENT_WAKE_GRANTEE");
+      return !(value && std::string_view(value) == "0");
+    }();
+    return kEnabled;
+  }
+
+  /**
+   * Hands a signal of an auto reset event to a waiter, or raises it when none can take it. A
+   * handed signal leaves the event as it was for every other waiter, so only its receiver has a
+   * reason to wake. Callers hold mutex_.
+   */
+  void Deliver() {
+    if (const GrantableWaiter* grantee = Grant()) {
+      if (wake_grantee_only_) {
+        WakeGrantee(*grantee);
+        return;
+      }
+    } else {
       Raise();
     }
     NotifyWaiters();
