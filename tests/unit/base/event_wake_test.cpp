@@ -171,6 +171,183 @@ REX_TEST_CASE("A set of an auto reset event does not wait for a suspended waiter
 
 namespace {
 
+/** Threads asleep on an event, for the checks that something wakes none of them. */
+class Sleepers {
+ public:
+  /** @param wait The wait of thread i. */
+  Sleepers(size_t count, std::function<WaitResult(size_t)> wait)
+      : ids_(count), ended_(count), results_(count, WaitResult::kFailed) {
+    for (size_t i = 0; i < count; ++i) {
+      threads_.push_back(Thread::Create({}, [this, wait, i] {
+        ids_[i] = rex::platform::GetCallerSystemThreadID();
+        results_[i] = wait(i);
+        ended_[i] = true;
+      }));
+      slept_ = slept_ && WaitUntil([&] {
+                 return ids_[i] != 0 && rex::test::IsThreadWaitingOnObject(ids_[i]);
+               });
+    }
+  }
+
+  bool AllSlept() const { return slept_; }
+  bool Ended(size_t i) const { return ended_[i]; }
+  Thread& Get(size_t i) { return *threads_[i]; }
+
+  void Mark() {
+    before_.clear();
+    for (const auto& id : ids_) {
+      before_.push_back(SleepCount(id));
+    }
+  }
+
+  /** Returns how often thread i went back to sleep since Mark. */
+  long WokenSinceMark(size_t i) const { return SleepCount(ids_[i]) - before_[i]; }
+
+  /** Joins the threads and returns how many waits succeeded. */
+  size_t Join() {
+    for (auto& thread : threads_) {
+      if (rex::platform::Wait(thread.get(), false, 15s) != WaitResult::kSuccess) {
+        return 0;
+      }
+    }
+    return static_cast<size_t>(std::ranges::count(results_, WaitResult::kSuccess));
+  }
+
+ private:
+  std::vector<std::atomic<u32>> ids_;
+  std::vector<std::atomic<bool>> ended_;
+  std::vector<WaitResult> results_;
+  std::vector<std::unique_ptr<Thread>> threads_;
+  std::vector<long> before_;
+  bool slept_ = true;
+};
+
+}  // namespace
+
+REX_TEST_CASE("A signal that a waiter gives back wakes one other waiter", "[base][event_wake]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  Sleepers sleepers(5, [&](size_t i) {
+    // Every second one is plain. The first is alertable, so that a callback can end its wait.
+    return rex::platform::Wait(event.get(), i % 2 == 0, 10s);
+  });
+  Thread& first = sleepers.Get(0);
+  const bool suspended = first.Suspend();
+  event->Set();
+  first.QueueUserCallback([] {});
+  sleepers.Mark();
+  // The first holds the signal, sees its callback first and gives the signal back.
+  first.Resume();
+  const bool passed_on = WaitUntil([&] { return sleepers.Ended(0) && sleepers.Ended(1); });
+  std::this_thread::sleep_for(20ms);
+  long woken_for_nothing = 0;
+  for (size_t i = 2; i < 5; ++i) {
+    woken_for_nothing += sleepers.WokenSinceMark(i);
+  }
+  for (size_t i = 2; i < 5; ++i) {
+    event->Set();
+    WaitUntil([&] { return sleepers.Ended(i); });
+  }
+  const size_t succeeded = sleepers.Join();
+  CHECK(sleepers.AllSlept());
+  CHECK(suspended);
+  CHECK(passed_on);
+  CHECK(woken_for_nothing == 0);
+  CHECK(succeeded == 4);
+}
+
+REX_TEST_CASE("The end of a signal and wait wakes no waiter of an event that is not set",
+              "[base][event_wake]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  auto bell = Event::CreateAutoResetEvent(false);
+  Sleepers sleepers(
+      4, [&](size_t i) { return rex::platform::Wait(event.get(), i % 2 == 0, 10s); });
+  sleepers.Mark();
+  bool timed_out = true;
+  for (int n = 0; n < 5; ++n) {
+    timed_out = timed_out && rex::platform::SignalAndWait(bell.get(), event.get(), false, 1ms) ==
+                                 WaitResult::kTimeout;
+  }
+  std::this_thread::sleep_for(20ms);
+  long woken_for_nothing = 0;
+  for (size_t i = 0; i < 4; ++i) {
+    woken_for_nothing += sleepers.WokenSinceMark(i);
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    event->Set();
+    WaitUntil([&] { return sleepers.Ended(i); });
+  }
+  const size_t succeeded = sleepers.Join();
+  CHECK(sleepers.AllSlept());
+  CHECK(timed_out);
+  CHECK(woken_for_nothing == 0);
+  CHECK(succeeded == 4);
+}
+
+REX_TEST_CASE("A set of an auto reset event that is set already wakes nobody",
+              "[base][event_wake]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  auto other = Event::CreateManualResetEvent(false);
+  Sleepers sleepers(3, [&](size_t) {
+    WaitHandle* handles[2] = {event.get(), other.get()};
+    return rex::platform::WaitAll(handles, 2, false, 10s);
+  });
+  event->Set();
+  std::this_thread::sleep_for(20ms);
+  sleepers.Mark();
+  for (int n = 0; n < 5; ++n) {
+    event->Set();
+  }
+  std::this_thread::sleep_for(20ms);
+  long woken_for_nothing = 0;
+  for (size_t i = 0; i < 3; ++i) {
+    woken_for_nothing += sleepers.WokenSinceMark(i);
+  }
+  // The event stayed set, so it satisfies one of them, and each more signal one other.
+  other->Set();
+  const auto ended = [&] {
+    return size_t{sleepers.Ended(0)} + size_t{sleepers.Ended(1)} + size_t{sleepers.Ended(2)};
+  };
+  bool one_by_one = true;
+  for (size_t n = 1; n <= 3; ++n) {
+    one_by_one = one_by_one && WaitUntil([&] { return ended() == n; });
+    std::this_thread::sleep_for(5ms);
+    one_by_one = one_by_one && ended() == n;
+    if (n < 3) {
+      event->Set();
+    }
+  }
+  const size_t succeeded = sleepers.Join();
+  CHECK(sleepers.AllSlept());
+  CHECK(woken_for_nothing == 0);
+  CHECK(one_by_one);
+  CHECK(succeeded == 3);
+}
+
+REX_TEST_CASE("A thread can wait on an event while its thread_local objects are destroyed",
+              "[base][event_wake]") {
+  static std::atomic<int> result;
+  result = -1;
+  auto event = Event::CreateAutoResetEvent(false);
+  std::thread thread([&] {
+    struct AtExit {
+      Event* event = nullptr;
+      ~AtExit() {
+        if (event) {
+          result = static_cast<int>(rex::platform::Wait(event, false, 5ms));
+        }
+      }
+    };
+    // Made before the object of the thread, so destroyed after it.
+    static thread_local AtExit at_exit;
+    at_exit.event = event.get();
+    [[maybe_unused]] Thread* self = Thread::GetCallingThread();
+  });
+  thread.join();
+  CHECK(result == static_cast<int>(WaitResult::kTimeout));
+}
+
+namespace {
+
 enum class Kind : u8 { kAuto, kManual, kSemaphore, kMutant };
 
 constexpr std::array kKinds = {Kind::kAuto,   Kind::kAuto,      Kind::kAuto,

@@ -578,7 +578,10 @@ class PosixConditionBase {
             tickets_, [](pthread_t thread) { return pthread_equal(thread, pthread_self()); });
         it != tickets_.end()) {
       tickets_.erase(it);
-      NotifyWaiters();
+      // A ticket only holds back a signal that is up.
+      if (!wake_grantee_only_ || GetSignaled()) {
+        NotifyWaiters();
+      }
     }
   }
 
@@ -835,11 +838,11 @@ class PosixCondition<Event> : public PosixConditionBase {
       Raise();
       ++set_count_;
       NotifyWaiters();
-    } else if (signal_) {
-      NotifyWaiters();
-    } else {
+    } else if (!signal_) {
       Deliver();
-    }
+    } else if (!wake_grantee_only_) {
+      NotifyWaiters();
+    }  // Else nothing changed: whoever could take the signal was woken when it went up.
     return was_signaled;
   }
 
@@ -899,8 +902,8 @@ class PosixCondition<Event> : public PosixConditionBase {
   void ReturnGrant() override { Deliver(); }
 
   /**
-   * True unless REX_EVENT_WAKE_GRANTEE=0: a signal of an auto reset event handed to a waiter wakes
-   * that waiter alone, not every waiter of the event.
+   * True unless REX_EVENT_WAKE_GRANTEE=0: an auto reset event wakes only waiters whose wait can go
+   * on. A signal handed to a waiter wakes that waiter alone.
    */
   static bool WakesGranteeOnly() {
     static const bool kEnabled = [] {
@@ -2296,7 +2299,19 @@ class PosixThread : public PosixConditionHandle<Thread> {
 };
 
 thread_local PosixThread* g_current_thread = nullptr;
-thread_local std::unique_ptr<PosixThread> g_owned_current_thread;
+
+/** The object of a thread that Thread::Create did not start. */
+struct OwnedCurrentThread {
+  std::unique_ptr<PosixThread> thread;
+  /** Waits in later thread_local destructors must not find the freed object. */
+  ~OwnedCurrentThread() {
+    if (thread) {
+      g_current_thread = nullptr;
+      g_current_thread_condition = nullptr;
+    }
+  }
+};
+thread_local OwnedCurrentThread g_owned_current_thread;
 thread_local bool g_catches_exit = false;
 
 void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
@@ -2380,8 +2395,8 @@ Thread* Thread::GetCallingThread() {
 
   pthread_t handle = pthread_self();
 
-  g_owned_current_thread = std::make_unique<PosixThread>(handle);
-  g_current_thread = g_owned_current_thread.get();
+  g_owned_current_thread.thread = std::make_unique<PosixThread>(handle);
+  g_current_thread = g_owned_current_thread.thread.get();
   g_current_thread_condition = &g_current_thread->GetCondition();
 
   return g_current_thread;

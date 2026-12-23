@@ -611,6 +611,19 @@ set_tests_properties(
   "unit.env: simd Exp2Fast of generated code with REX_VEXPTEFP_LIMIT=0"
   PROPERTIES ENVIRONMENT "REX_VEXPTEFP_LIMIT=0"
 )
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The tests that also hold when an auto reset event wakes every waiter.
+  add_test(
+    NAME "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"
+    COMMAND
+      unit_tests
+      "[posix_wait],Random waits*reference model says,Every signal of an auto reset event*,A thread can wait on an event while*"
+  )
+  set_tests_properties(
+    "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"
+    PROPERTIES ENVIRONMENT "REX_EVENT_WAKE_GRANTEE=0;SDL_ASSERT=always_ignore" TIMEOUT 120
+  )
+endif ()
 add_test(NAME "unit.raw memory audit lists current sites"
          COMMAND ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR} -P
                  ${PROJECT_SOURCE_DIR}/cmake/rexglue_raw_memory_audit.cmake
