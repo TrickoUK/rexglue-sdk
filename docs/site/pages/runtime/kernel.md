@@ -56,6 +56,10 @@ When the game calls a `KeInitialize` function on the body of an object that an `
 | `kThread` | A `ThreadRef`, which refers to a `KernelThread` in the thread registry. |
 | `kXAM` | An `IXAMObject` from `object/xam_object.h`, such as an enumerator. |
 
+### Waking Waiting Threads
+
+On Linux, setting an auto reset event hands the signal to the thread that has waited longest, and wakes only that thread. When no waiting thread can take the signal alone, the event stays set and every waiting thread wakes to look. `REX_EVENT_WAKE_GRANTEE=0` in the environment wakes every waiting thread at each set, as earlier versions did (diagnostic). Manual reset events, semaphores, mutants and timers always wake every waiting thread.
+
 ## Threads
 
 Each guest thread is a host thread. A `KernelThread`, from `rex/kernel/object/kernel_thread.h`, holds the host thread, the guest register state, the guest `X_KTHREAD` block, the guest stack and a PCR, the processor control region that guest code reads through register r13. A `KernelThread` built with a host function instead of a guest start address is a host worker of the runtime, such as `Kernel Dispatch`.
