@@ -371,6 +371,16 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
 namespace {
 
 /**
+ * Events, semaphores and mutants can be the object to signal, whichever way the call ends.
+ */
+bool CanSignal(const ObjectPin& object) {
+  const auto& data = object.GetData();
+  return std::holds_alternative<EventObject>(data) ||
+         std::holds_alternative<SemaphoreObject>(data) ||
+         std::holds_alternative<MutantObject>(data);
+}
+
+/**
  * Signals an object with no wait, the owner state of a mutant left to the caller.
  *
  * @return X_STATUS_SUCCESS, or the status of a signal the object refuses.
@@ -396,6 +406,9 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                        const ObjectPin& wait_object, [[maybe_unused]] u32 wait_reason,
                        [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
   WaitTarget signal = TargetOf(runtime, signal_object);
+  if (!CanSignal(signal_object)) {
+    signal.handle = nullptr;
+  }
   WaitTarget wait = TargetOf(runtime, wait_object);
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
@@ -415,7 +428,8 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
     if (status != X_STATUS_SUCCESS) {
       return status;
     }
-    return pending ? X_STATUS_USER_APC : X_STATUS_SUCCESS;
+    // An object with nothing to wait on counts as signaled, so its wait ends before any APC.
+    return wait.handle ? X_STATUS_USER_APC : X_STATUS_SUCCESS;
   }
   bool signaled = !signal.handle;
   bool refused = false;  // The host object could not be signaled: nothing was waited on.

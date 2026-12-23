@@ -16,6 +16,8 @@
 #include <thread>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/object/event_object.h>
+#include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <memory>
 #include <rex/kernel/types/io.h>
 #include <rex/kernel/types/status.h>
@@ -24,6 +26,7 @@
 #include <rex/kernel/title_runtime.h>
 
 #include "kernel_fixture.h"
+#include "kernel/title_state.h"
 #include <algorithm>
 #include <vector>
 #include <rex/logging/logger.h>
@@ -569,6 +572,27 @@ REX_TEST_CASE("waits: a handle with nothing to wait on counts as signaled", "[ke
       CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, Poll(c)}) == 0);
       c.Kernel("NtSetEvent", {event, 0});
       CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {idle, event, 0, 0, Poll(c)}) == 0);
+    }
+    SECTION("signal and wait with an APC queued") {
+      const u32 routine =
+          StateOf(c.GetRuntime())
+              .GetFunctionDispatcher()
+              ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+      const u32 timer_ptr = c.Alloc(4);
+      CHECK(c.Kernel("NtCreateTimer", {timer_ptr, 0, 0}) == 0);
+      const u32 timer = c.Load32(timer_ptr);
+      auto* thread = rex::kernel::KernelThread::GetCallingThread();
+      thread->EnqueueAPC(routine, 0, 0, 0);
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 1, 1, Poll(c)}) == 0);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, Poll(c)}) == 0);
+      // A timer is no object to signal, with an APC queued or without.
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {timer, event, 1, 1, Poll(c)}) ==
+            rex::kernel::X_STATUS_USER_APC);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, Poll(c)}) == kTimeout);
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {timer, event, 1, 0, Poll(c)}) ==
+            kTimeout);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, Poll(c)}) == kTimeout);
+      c.Kernel("NtClose", {timer});
     }
     c.Kernel("NtClose", {event});
   });

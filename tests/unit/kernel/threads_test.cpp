@@ -463,7 +463,7 @@ REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arriv
     const u32 short_wait = c.AllocQuad(-1000);
     int wrong = 0;
     int ended_by_apc = 0;
-    for (int round = 0; round < 3000; ++round) {
+    for (int round = 0; round < 10000; ++round) {
       wrong += c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, poll}) != 0;
       for (const u32 object : {mutant, event}) {
         const u32 status = c.Kernel("NtSignalAndWaitForSingleObjectEx",
