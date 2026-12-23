@@ -495,6 +495,18 @@ REX_TEST_CASE("waits: signal and wait", "[kernel][waits]") {
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {wait, signal, 0, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {0xF8001230, wait, 0, 0, Poll(c)}) ==
           kInvalidHandle);
+
+    // Signaling a mutant releases it once: the next acquire is the first again.
+    CHECK(c.Kernel("NtCreateMutant", {handle_ptr, 0, 1}) == 0);
+    const u32 mutant = c.Load32(handle_ptr);
+    const u32 previous = c.Alloc(4);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, signal, 1, 0, Poll(c)}) == kTimeout);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, signal, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, Poll(c)}) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    c.Kernel("NtClose", {mutant});
     c.Kernel("NtClose", {signal});
     c.Kernel("NtClose", {wait});
   });

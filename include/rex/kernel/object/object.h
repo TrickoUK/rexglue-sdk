@@ -123,9 +123,10 @@ REX_KERNEL_API X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const Obje
  *
  * @param signal_object A pin on the object to signal, which is not empty.
  * @param wait_object A pin on the object to wait on, which is not empty.
- * @param alertable Nonzero when a user APC ends the wait.
+ * @param alertable Nonzero when a user APC ends the wait. The object is signaled in any case.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return The status as Wait returns it.
+ * @return The status as Wait returns it, or X_STATUS_MUTANT_NOT_OWNED when the object to signal is
+ * a mutant the caller does not own.
  */
 REX_KERNEL_API X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                                       const ObjectPin& wait_object, u32 wait_reason,

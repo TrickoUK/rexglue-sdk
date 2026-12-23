@@ -377,6 +377,19 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   }
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  if (signal.mutant) {
+    const X_STATUS released = signal.mutant->ReleaseOwner();
+    if (released != X_STATUS_SUCCESS) {
+      return released;
+    }
+  }
+  if (alertable && signal.handle && KernelThread::GetCallingThread()->HasPendingAPCs()) {
+    // The object is signaled even when an APC that is already queued ends the wait at once. The
+    // host callback of that APC may be spent, so a new one ends the host wait.
+    KernelThread::GetCallingThread()->GetThread()->QueueUserCallback([] {});
+    return MapResult(rex::platform::SignalAndWait(signal.handle, wait.handle, true,
+                                                  std::chrono::milliseconds(0)));
+  }
   bool signaled = !signal.handle;
   WaitProbe probe(runtime, 1, TimeoutOf(opt_timeout));
   auto result = WaitGuest(

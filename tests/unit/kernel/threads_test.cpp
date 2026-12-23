@@ -405,7 +405,7 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
 
     queue_behind_plain_wait();
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
-                   {signaled, idle, 1, 0, c.AllocQuad(-20000000)}) ==
+                   {signaled, idle, 1, 1, c.AllocQuad(-20000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == calls_before + 3);
 
@@ -413,6 +413,22 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
     CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, c.AllocQuad(-20000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == calls_before + 4);
+
+    // The third argument is the wait mode and the fourth is alertable: user mode alone lets no APC
+    // in. The alertable call that then delivers it still signals its object.
+    REQUIRE(c.Kernel("NtCreateEvent", {events, 0, 1, 0}) == 0);
+    const u32 target = c.Load32(events);
+    queue_behind_plain_wait();
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {target, idle, 1, 0, c.AllocQuad(0)}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(g_apc_calls == calls_before + 4);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {target, 1, 0, c.AllocQuad(0)}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                   {target, idle, 1, 1, c.AllocQuad(-20000000)}) ==
+          rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_apc_calls == calls_before + 5);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {target, 1, 0, c.AllocQuad(0)}) == 0);
+    c.Kernel("NtClose", {target});
 
     c.Kernel("NtClose", {signaled});
     c.Kernel("NtClose", {idle});

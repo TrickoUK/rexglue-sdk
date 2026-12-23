@@ -69,6 +69,18 @@ X_STATUS MutantObject::Release(bool abandon, i32* previous_state) {
   return X_STATUS_SUCCESS;
 }
 
+X_STATUS MutantObject::ReleaseOwner() {
+  std::lock_guard lock(state_mutex);
+  const u32 self = CurrentThreadID();
+  if (!self || owner_thread_id.load() != self) {
+    return X_STATUS_MUTANT_NOT_OWNED;
+  }
+  if (hold_count.fetch_sub(1) == 1) {
+    owner_thread_id = 0;
+  }
+  return X_STATUS_SUCCESS;
+}
+
 bool MutantObject::OnAcquired(const rex::platform::WaitHandle* waited) {
   std::lock_guard lock(state_mutex);
   if (waited != mutant.get()) {
