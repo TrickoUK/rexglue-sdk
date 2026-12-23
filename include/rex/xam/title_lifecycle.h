@@ -62,7 +62,7 @@ struct XAMKernelInterfaces {
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 5)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 6)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**
