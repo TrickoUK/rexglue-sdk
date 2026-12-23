@@ -175,25 +175,50 @@ class XAMState : public rex::NonCopyable {
    * Marks a disc swap as in progress.
    *
    * @param completion_event Guest address of the event the swap sets when it ends.
-   * @return False when a swap was already in progress.
+   * @return The token of the swap, empty when a swap was already in progress.
    */
-  bool BeginDiscSwap(u32 completion_event) {
+  std::optional<u64> BeginDiscSwap(u32 completion_event) {
     std::lock_guard lock(disc_swap_mutex_);
     if (disc_swap_in_progress_) {
-      return false;
+      return std::nullopt;
     }
     disc_swap_in_progress_ = true;
     disc_swap_event_ = completion_event;
-    return true;
+    return ++disc_swap_token_;
+  }
+
+  /** Returns whether the swap of a token is the one in progress, false once it was cancelled. */
+  bool IsDiscSwapCurrent(u64 token) const {
+    std::lock_guard lock(disc_swap_mutex_);
+    return disc_swap_in_progress_ && disc_swap_token_ == token;
   }
 
   /**
-   * Ends the disc swap in progress.
+   * Ends the disc swap in progress, for a cancel.
    *
    * @return The completion event of the swap, empty when no swap was in progress.
    */
   std::optional<u32> EndDiscSwap() {
     std::lock_guard lock(disc_swap_mutex_);
+    return EndDiscSwapLocked();
+  }
+
+  /**
+   * Ends the disc swap of a token, for the request that started it.
+   *
+   * @return Its completion event, empty when that swap has ended: cancelled, whether or not another
+   *         one started since.
+   */
+  std::optional<u32> EndDiscSwap(u64 token) {
+    std::lock_guard lock(disc_swap_mutex_);
+    if (disc_swap_token_ != token) {
+      return std::nullopt;
+    }
+    return EndDiscSwapLocked();
+  }
+
+ private:
+  std::optional<u32> EndDiscSwapLocked() {
     if (!disc_swap_in_progress_) {
       return std::nullopt;
     }
@@ -201,7 +226,6 @@ class XAMState : public rex::NonCopyable {
     return std::exchange(disc_swap_event_, 0);
   }
 
- private:
   XAMTitle title_;
   std::unique_ptr<rex::xam::AppManager> app_manager_;
   apps::XMPApp* xmp_app_ = nullptr; /**< Owned by app_manager_. */
@@ -222,6 +246,7 @@ class XAMState : public rex::NonCopyable {
   mutable std::mutex disc_swap_mutex_;
   bool disc_swap_in_progress_ = false;
   u32 disc_swap_event_ = 0;
+  u64 disc_swap_token_ = 0; /**< Counts the swaps, so only its own request ends one. */
   ScopeGuard pad_watch_;
 };
 

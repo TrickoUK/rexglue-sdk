@@ -185,6 +185,8 @@ add_executable(
   filesystem/overwrite_test.cpp
   filesystem/providers_test.cpp
   filesystem/rename_test.cpp
+  filesystem/replace_model_test.cpp
+  filesystem/replace_test.cpp
   filesystem/wildcard_test.cpp
   filesystem/write_overlay_test.cpp
   app/app_test.cpp
@@ -275,6 +277,7 @@ add_executable(
   kernel/setting_keys_test.cpp
   kernel/title_launch_test.cpp
   kernel/title_runtime_test.cpp
+  kernel/disc_swap_test.cpp
   kernel/image_digest_test.cpp
   kernel/guest_global_test.cpp
   kernel/apu_test.cpp

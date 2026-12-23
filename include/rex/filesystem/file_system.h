@@ -11,6 +11,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -55,6 +56,32 @@ class IFileSystem : public NonCopyable {
   [[nodiscard]] virtual Result<void> Unmount(std::string_view path) = 0;
 
   [[nodiscard]] virtual std::vector<MountEntry> GetMounts() const = 0;
+
+  /**
+   * Changes the source of a mount while the title runs, such as for a disc swap. Open files and
+   * walks keep the source they opened from. A file operation that waits for the mount goes to the
+   * new source. The locks of the old source are released, as by Unmount. The call holds the mount
+   * table, so no other file operation, overlay change or Replace runs beside it.
+   *
+   * The VFS overlays belong to the mount: the new source gets the ones the mount has, and the
+   * vfs_overlays of the entry are not read.
+   *
+   * The source taken out is kept until Unmount or Clear. Replacing the mount with it again (same
+   * type, source, provider and VFS write overlay) brings it back with the writes it holds.
+   *
+   * @param entry The new source. Its path names the mount to change.
+   * @param scratch_root The host folder that takes the writes of a read only source when the entry
+   *        names no VFS write overlay, empty for none. It is emptied when the source is first
+   *        mounted, so each source needs its own. Not read when a kept source comes back.
+   * @param commit Called once, when nothing can fail any more and just before the mount changes,
+   *        also when the mount already has the source. A false return leaves the mount unchanged.
+   *        It must not call this file system. Empty commits.
+   * @return kNoMount when no mount has the path, kAccessDenied when commit refused, and the errors
+   *         of Mount. The mount is unchanged on an error.
+   */
+  [[nodiscard]] virtual Result<void> Replace(const MountEntry& entry,
+                                             const std::filesystem::path& scratch_root,
+                                             const std::function<bool()>& commit) = 0;
 
   /**
    * Adds a link.

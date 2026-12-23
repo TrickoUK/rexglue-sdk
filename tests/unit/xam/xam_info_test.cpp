@@ -7,23 +7,40 @@
 
 #include "rex_test.h"
 
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <random>
+#include <thread>
 #include <string>
+#include <vector>
 #include <tuple>
 #include <utility>
 
+#include <rex/filesystem/file_system.h>
 #include <rex/filesystem/mount.h>
+#include <rex/kernel/title_paths.h>
+#include <rex/logging/logger.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/types/xex.h>
 #include <rex/xam/content_manager.h>
 #include <rex/types.h>
 
 #include "base/xex_builder.h"
+#include "kernel/disc_image.h"
+#include "kernel/settings_access.h"
 #include "kernel/kernel_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/title_state.h"
+#include "temp_folder.h"
+#include "xam/xam_state.h"
 
 using rex::test::Caller;
 using rex::test::KernelFixture;
@@ -101,6 +118,33 @@ rex::u32 SwapDisc(Caller& c, rex::u32 disc, const SwapEvent& event) {
 
 rex::u32 SwapCancel(Caller& c) {
   return c.XAM("XamSwapCancel", {});
+}
+
+/** Sets title.disc2_root for one test. */
+struct Disc2Root {
+  explicit Disc2Root(const std::filesystem::path& root) {
+    REQUIRE(rex::kernel::GetTitlePaths().disc2_root.Set(root));
+  }
+  ~Disc2Root() { CHECK(rex::kernel::GetTitlePaths().disc2_root.Reset()); }
+};
+
+/** Keeps the text of every log line while it lives. */
+struct LogLines final : rex::log::ILogSink {
+  void Write(const rex::log::Message& message) override {
+    text += std::string(message.text) + "\n";
+  }
+  void Flush() override {}
+
+  std::string text;
+};
+
+std::string GameData(KernelFixture& fixture) {
+  auto opened = StateOf(fixture.GetRuntime()).GetFileSystem()->Open("game:\\data.txt", {});
+  REQUIRE(opened);
+  std::vector<rex::u8> bytes(64);
+  auto read = opened->file->Read(bytes, 0);
+  REQUIRE(read);
+  return {bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(*read)};
 }
 
 }  // namespace
@@ -184,6 +228,231 @@ REX_TEST_CASE("XamSwapDisc denies a title without the multi disc swap privilege"
     CHECK(SwapDisc(c, 2, event) == rex::kernel::X_ERROR_ACCESS_DENIED);
     CHECK_FALSE(IsSet(c, event.handle));
     CHECK(SwapCancel(c) == 0);
+  });
+}
+
+REX_TEST_CASE("XamSwapDisc mounts the configured disc and sets the event", "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 2, "disc two");
+  auto fixture = NewDiscFixture(1, 2);
+  const Disc2Root root(discs.path / "disc2");
+  fixture->RunOnGuestThread([&](Caller& c) {
+    SwapEvent first(c);
+    CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, first.handle));
+    CHECK(GameData(*fixture) == "disc two");
+    // The disc in the drive is now 2: asking again only sets the event.
+    SwapEvent again(c);
+    CHECK(SwapDisc(c, 2, again) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, again.handle));
+    SwapEvent back(c);
+    CHECK(SwapDisc(c, 1, back) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, back.handle));
+  });
+}
+
+REX_TEST_CASE("XamSwapDisc with no usable disc warns with the setting and stays pending",
+              "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "wrong", 1, 2, "disc one again");
+  auto fixture = NewDiscFixture(1, 2);
+  const bool configured = GENERATE(false, true);
+  const Disc2Root root(configured ? discs.path / "wrong" : std::filesystem::path());
+  LogLines log;
+  {
+    const auto sink = REX_LOGGER().AddSink(log);
+    fixture->RunOnGuestThread([](Caller& c) {
+      SwapEvent first(c);
+      CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+      CHECK_FALSE(IsSet(c, first.handle));
+      CHECK(SwapCancel(c) == 1);
+      CHECK(IsSet(c, first.handle));
+    });
+  }
+  CHECK(log.text.find("XamSwapDisc: disc 2 stays pending") != std::string::npos);
+  CHECK(log.text.find("title.disc2_root") != std::string::npos);
+}
+
+namespace {
+
+/** Sets title.disc3_root for one test. */
+struct Disc3Root {
+  ~Disc3Root() { CHECK(rex::kernel::GetTitlePaths().disc3_root.Reset()); }
+  void Set(const std::filesystem::path& root) {
+    REQUIRE(rex::kernel::GetTitlePaths().disc3_root.Set(root));
+  }
+};
+
+/** Sets the function InsertDisc calls before it commits, for one test. */
+struct CommitHook {
+  CommitHook(KernelFixture& fixture, std::function<void()> hook) : fixture(fixture) {
+    StateOf(fixture.GetRuntime()).SetDiscCommitHook(std::move(hook));
+  }
+  ~CommitHook() { StateOf(fixture.GetRuntime()).SetDiscCommitHook({}); }
+  KernelFixture& fixture;
+};
+
+}  // namespace
+
+REX_TEST_CASE("XamSwapCancel while the disc is read keeps the old disc", "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 2, "disc two");
+  auto fixture = NewDiscFixture(1, 2);
+  const Disc2Root root(discs.path / "disc2");
+  fixture->RunOnGuestThread([&](Caller& c) {
+    SwapEvent first(c);
+    rex::u32 cancelled = 0;
+    {
+      const CommitHook hook(*fixture, [&] {
+        cancelled = SwapCancel(c);
+        CHECK(IsSet(c, first.handle));
+      });
+      CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+    }
+    CHECK(cancelled == 1);
+    CHECK(StateOf(fixture->GetRuntime()).GetInsertedDisc() == 1);
+    CHECK(SwapCancel(c) == 0);
+    SwapEvent second(c);
+    CHECK(SwapDisc(c, 2, second) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(IsSet(c, second.handle));
+    CHECK(GameData(*fixture) == "disc two");
+  });
+}
+
+REX_TEST_CASE("A cancelled swap that still runs does not end the next one", "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 3, "disc two");
+  auto fixture = NewDiscFixture(1, 3);
+  const Disc2Root root(discs.path / "disc2");
+  std::atomic<bool> paused = false;
+  std::atomic<bool> release = false;
+  const CommitHook hook(*fixture, [&] {
+    paused = true;
+    while (!release) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  fixture->RunOnGuestThread([&](Caller& c) {
+    SwapEvent first(c);
+    SwapEvent second(c);
+    const rex::u32 kevent = first.kevent;
+    const rex::u32 message = c.Alloc(4);
+    const rex::u32 thread = c.Spawn([=](Caller& other) {
+      CHECK(other.XAM("XamSwapDisc", {2, kevent, message}) == rex::kernel::X_ERROR_SUCCESS);
+    });
+    while (!paused) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(SwapCancel(c) == 1);
+    CHECK(IsSet(c, first.handle));
+    // Disc 3 has no root: its swap stays pending, whatever the first one does after.
+    const rex::u32 next = c.Spawn([=, kevent3 = second.kevent](Caller& other) {
+      CHECK(other.XAM("XamSwapDisc", {3, kevent3, message}) == rex::kernel::X_ERROR_SUCCESS);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    release = true;
+    for (const rex::u32 handle : {thread, next}) {
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, 0}) == 0);
+      CHECK(c.Kernel("NtClose", {handle}) == 0);
+    }
+    CHECK_FALSE(IsSet(c, second.handle));
+    CHECK(StateOf(fixture->GetRuntime()).GetInsertedDisc() == 1);
+    CHECK(SwapCancel(c) == 1);
+    CHECK(IsSet(c, second.handle));
+  });
+}
+
+REX_TEST_CASE("A swap cancelled during its read leaves a swap started since alone",
+              "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 2, "disc two");
+  auto fixture = NewDiscFixture(1, 2);
+  const Disc2Root root(discs.path / "disc2");
+  fixture->RunOnGuestThread([&](Caller& c) {
+    SwapEvent first(c);
+    SwapEvent second(c);
+    const CommitHook hook(*fixture, [&] {
+      CHECK(SwapCancel(c) == 1);
+      // A second request that was past the check of the drive before the first one locked it.
+      CHECK(rex::xam::CurrentXAM().BeginDiscSwap(second.kevent).has_value());
+    });
+    CHECK(SwapDisc(c, 2, first) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(StateOf(fixture->GetRuntime()).GetInsertedDisc() == 1);
+    CHECK_FALSE(IsSet(c, second.handle));
+    CHECK(SwapCancel(c) == 1);
+    CHECK(IsSet(c, second.handle));
+  });
+}
+
+REX_TEST_CASE("Random disc swaps and cancels match a model", "[xam][disc]") {
+  rex::test::TempFolder discs{"rex_xam_discs_"};
+  rex::test::WriteDisc(discs.path / "disc2", 2, 3, "disc 2");
+  rex::test::WriteDisc(discs.path / "disc3", 3, 3, "disc 3");
+  auto fixture = NewDiscFixture(1, 3);
+  const Disc2Root root(discs.path / "disc2");
+  Disc3Root root3;
+  const unsigned seed = GENERATE(range(1u, 6u));
+  INFO("seed " << seed);
+  fixture->RunOnGuestThread([&](Caller& c) {
+    std::mt19937 random(seed);
+    auto pick = [&](int count) { return std::uniform_int_distribution<int>(0, count - 1)(random); };
+    std::vector<std::unique_ptr<SwapEvent>> events;
+    std::vector<bool> set;
+    rex::u32 inserted = 1;
+    std::optional<size_t> pending;
+    bool good3 = false;
+    root3.Set(discs.path / "disc2");
+    for (int step = 0; step < 40; ++step) {
+      INFO("step " << step);
+      const int op = pick(8);
+      if (op == 0) {
+        good3 = !good3;
+        root3.Set(discs.path / (good3 ? "disc3" : "disc2"));
+      } else if (op == 1) {
+        CHECK(SwapCancel(c) == (pending ? 1u : 0u));
+        if (pending) {
+          set[*pending] = true;
+          pending.reset();
+        }
+      } else {
+        const rex::u32 disc = static_cast<rex::u32>(1 + pick(3));
+        const bool cancel = pick(3) == 0;
+        events.push_back(std::make_unique<SwapEvent>(c));
+        set.push_back(false);
+        rex::u32 cancelled = 0;
+        const CommitHook hook(*fixture, [&] {
+          if (cancel) {
+            cancelled = SwapCancel(c);
+          }
+        });
+        const rex::u32 result = SwapDisc(c, disc, *events.back());
+        if (pending) {
+          CHECK(result == rex::kernel::X_ERROR_FUNCTION_FAILED);
+        } else {
+          CHECK(result == rex::kernel::X_ERROR_SUCCESS);
+          if (disc == inserted) {
+            set.back() = true;
+          } else if (disc == 3 && !good3) {
+            pending = events.size() - 1;
+          } else {
+            set.back() = true;
+            CHECK(cancelled == (cancel ? 1u : 0u));
+            // Disc 1 is the launch source, which needs no read but is committed the same way.
+            if (!cancel) {
+              inserted = disc;
+            }
+          }
+        }
+      }
+      CHECK(StateOf(fixture->GetRuntime()).GetInsertedDisc() == inserted);
+      for (size_t i = 0; i < events.size(); ++i) {
+        INFO("event " << i);
+        CHECK(IsSet(c, events[i]->handle) == set[i]);
+      }
+    }
+    while (!events.empty()) {
+      events.pop_back();
+    }
   });
 }
 

@@ -95,6 +95,7 @@ set(REXKERNEL_SOURCES
     title_debug_output.cpp
     stfs_device_registry.cpp
     title_state.cpp
+    disc_drive.cpp
     thread_state.cpp
     kernel_thread.cpp
     thread_registry.cpp

@@ -32,6 +32,7 @@ namespace hid {
 class IInputSystem;
 }  // namespace hid
 namespace kernel {
+class IDiscDrive;
 class ISystemHeap;
 class ITitleDebugOutput;
 class ITitleExit;
@@ -53,6 +54,7 @@ struct XAMKernelInterfaces {
   kernel::ITitleDebugOutput& debug;
   kernel::ISystemHeap& heap;
   kernel::ITitleWorkspace& workspace;
+  kernel::IDiscDrive& disc_drive;
   filesystem::IFileSystem& file_system;
   filesystem::IFileSystemFactory& file_system_factory; /**< Opens content packages and XDBF data. */
   rex::memory::GuestMembase membase;
@@ -60,7 +62,7 @@ struct XAMKernelInterfaces {
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 5)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 6)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**

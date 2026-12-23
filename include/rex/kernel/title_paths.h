@@ -58,6 +58,25 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               "Achievement icons and other title metadata. When empty, the runtime searches near "
               "title.game_root",
               kLockedInGame);
+  REX_SETTING(u32, disc, 0,
+              "Disc of a multi disc title that is in the drive at launch, from 1. 0 is the disc of "
+              "the executable",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc1_root, "",
+              "Folder, package or disc image of disc 1 of a multi disc title, mounted as game: "
+              "when the title asks for that disc. Not read for the disc of the executable, which "
+              "is always title.game_root",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc2_root, "", "As title.disc1_root, for disc 2",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc3_root, "", "As title.disc1_root, for disc 3",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc4_root, "", "As title.disc1_root, for disc 4",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc5_root, "", "As title.disc1_root, for disc 5",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, disc6_root, "", "As title.disc1_root, for disc 6",
+              kLockedInGame);
   REX_SETTING(
       std::string, entry, "default.xex",
       "Executable under game: that TitleRuntime::Load loads. When empty, Load loads no executable",
@@ -72,6 +91,29 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               kLockedInGame);
 
   TitlePaths();
+
+  /** The discs that have a title.disc<n>_root setting. */
+  static constexpr u32 kDiscRoots = 6;
+
+  /** Returns title.disc<n>_root, empty for a disc number with no setting. */
+  [[nodiscard]] std::filesystem::path DiscRoot(u32 disc_number) const {
+    switch (disc_number) {
+      case 1:
+        return disc1_root.Get();
+      case 2:
+        return disc2_root.Get();
+      case 3:
+        return disc3_root.Get();
+      case 4:
+        return disc4_root.Get();
+      case 5:
+        return disc5_root.Get();
+      case 6:
+        return disc6_root.Get();
+      default:
+        return {};
+    }
+  }
 };
 
 }  // namespace rex::kernel

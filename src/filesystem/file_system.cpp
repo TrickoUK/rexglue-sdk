@@ -79,6 +79,12 @@ Result<ProviderType> DescribeSource(const std::filesystem::path& path,
   return DetectProviderType(path);
 }
 
+/** True when two entries name the same source, so one Provider serves both. */
+bool SameSource(const MountEntry& a, const MountEntry& b) {
+  return a.type == b.type && a.source == b.source && a.provider == b.provider &&
+         a.vfs_write_overlay == b.vfs_write_overlay;
+}
+
 }  // namespace
 
 Result<FileSystem::Resolved> FileSystem::ResolveMount(std::string_view path,
@@ -336,6 +342,64 @@ Result<void> FileSystem::Unmount(std::string_view path) {
   REXFS_DEBUG("unmounted '{}'", path);
   (*it)->ReleaseLocks();
   providers_.erase(it);
+  std::erase_if(replaced_, [&](const auto& p) {
+    return string::utf8_equal_case(p->GetMountPath(), path);
+  });
+  return Ok();
+}
+
+Result<void> FileSystem::Replace(const MountEntry& entry,
+                                 const std::filesystem::path& scratch_root,
+                                 const std::function<bool()>& commit) {
+  auto at_path = [&](const std::shared_ptr<Provider>& p) {
+    return string::utf8_equal_case(p->GetMountPath(), entry.path);
+  };
+  auto refused = [&] {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("the replace of '{}' was not committed", entry.path)));
+  };
+  // Held to the end: the overlays read here are the ones the mount still has at the change.
+  std::lock_guard lock(mutex_);
+  const auto current = std::ranges::find_if(providers_, at_path);
+  if (current == providers_.end()) {
+    return Err(
+        BuildError(FileSystemError::kNoMount, std::format("'{}' is not mounted", entry.path)));
+  }
+  if (SameSource((*current)->GetEntry(), entry)) {
+    if (commit && !commit()) {
+      return refused();
+    }
+    return Ok();
+  }
+  const std::vector<MountSource> overlays = (*current)->GetEntry().vfs_overlays;
+  std::shared_ptr<Provider> next;
+  Provider::PreparedOverlays prepared;
+  const auto kept = std::ranges::find_if(replaced_, [&](const auto& p) {
+    return at_path(p) && SameSource(p->GetEntry(), entry);
+  });
+  if (kept != replaced_.end()) {
+    next = *kept;
+    REX_TRY(prepared, Provider::PrepareVFSOverlays(overlays));
+  } else {
+    MountEntry wanted = entry;
+    wanted.vfs_overlays = overlays;
+    REX_TRY(std::unique_ptr<Provider> made, Provider::Create(wanted, scratch_root));
+    next = std::move(made);
+  }
+  if (commit && !commit()) {
+    return refused();
+  }
+  if (kept != replaced_.end()) {
+    next->SetVFSOverlays(std::move(prepared));
+    replaced_.erase(kept);
+  }
+  next->RestoreLocks();
+  const std::shared_ptr<Provider> old = std::exchange(*current, next);
+  replaced_.push_back(old);
+  // Wakes the operations that wait on the old source, which then start again on the new one.
+  old->ReleaseLocks();
+  REXFS_DEBUG("replaced the source of '{}' with '{}'", entry.path,
+              string::PathToUTF8(entry.source));
   return Ok();
 }
 
@@ -500,26 +564,31 @@ Result<void> FileSystem::UnlockMount(std::string_view mount_path) {
   return Ok();
 }
 
-FileSystem::Operation FileSystem::StartOperation(std::string_view path) const {
-  Operation operation;
-  {
-    std::lock_guard lock(mutex_);
-    if (auto resolved = ResolveMount(path, false)) {
-      operation.provider = resolved->provider->shared_from_this();
+Result<FileSystem::Operation> FileSystem::StartOperation(std::string_view path) const {
+  while (true) {
+    Operation operation;
+    {
+      std::lock_guard lock(mutex_);
+      if (auto resolved = ResolveMount(path, false)) {
+        operation.provider = resolved->provider->shared_from_this();
+      }
+    }
+    if (operation.provider) {
+      operation.lock = std::shared_lock(*operation.provider);
+    }
+    operation.table = std::unique_lock(mutex_);
+    if (!operation.provider ||
+        std::ranges::find(providers_, operation.provider) != providers_.end()) {
+      return operation;
+    }
+    const bool replaced = std::ranges::any_of(providers_, [&](const auto& p) {
+      return string::utf8_equal_case(p->GetMountPath(), operation.provider->GetMountPath());
+    });
+    if (!replaced) {
+      return Err<Operation>(BuildError(FileSystemError::kNoMount,
+                                       std::format("the mount of '{}' was removed", path)));
     }
   }
-  if (operation.provider) {
-    operation.lock = std::shared_lock(*operation.provider);
-  }
-  return operation;
-}
-
-Result<void> FileSystem::CheckMounted(const Operation& operation, std::string_view path) const {
-  if (operation.provider && std::ranges::find(providers_, operation.provider) == providers_.end()) {
-    return Err(
-        BuildError(FileSystemError::kNoMount, std::format("the mount of '{}' was removed", path)));
-  }
-  return Ok();
 }
 
 void FileSystem::Clear() {
@@ -528,13 +597,12 @@ void FileSystem::Clear() {
     provider->ReleaseLocks();
   }
   providers_.clear();
+  replaced_.clear();
   links_.clear();
 }
 
 Result<Opened> FileSystem::Open(std::string_view path, const OpenOptions& options) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   return OpenFrom(nullptr, path, options);
 }
 
@@ -550,9 +618,7 @@ Result<Opened> FileSystem::OpenRelative(IFile& root, std::string_view path,
 }
 
 Result<FileStat> FileSystem::Stat(std::string_view path) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   return node->GetInfo();
@@ -560,9 +626,7 @@ Result<FileStat> FileSystem::Stat(std::string_view path) {
 
 Result<std::unique_ptr<IDirectory>> FileSystem::List(std::string_view path,
                                                      std::string_view pattern) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   if (!node->IsDirectory()) {
@@ -573,9 +637,7 @@ Result<std::unique_ptr<IDirectory>> FileSystem::List(std::string_view path,
 }
 
 Result<void> FileSystem::CreateDirectories(std::string_view path) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   const auto mount_lock = LockTree(path);
   if (auto node = ResolveNode(path)) {
     if (!(*node)->IsDirectory()) {
@@ -588,18 +650,14 @@ Result<void> FileSystem::CreateDirectories(std::string_view path) {
 }
 
 Result<void> FileSystem::Remove(std::string_view path) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   return node->Delete();
 }
 
 Result<void> FileSystem::Rename(std::string_view from, std::string_view to, bool replace_existing) {
-  const Operation operation = StartOperation(from);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, from));
+  REX_TRY(const Operation operation, StartOperation(from));
   const auto mount_lock = LockTree(from);
   REX_TRY(Node * node, ResolveNode(from));
   return Move(*node, to, replace_existing, nullptr);
@@ -652,9 +710,7 @@ Result<void> FileSystem::Move(Node& node, std::string_view to, bool replace_exis
 }
 
 Result<VolumeStat> FileSystem::GetVolume(std::string_view path) {
-  const Operation operation = StartOperation(path);
-  std::lock_guard lock(mutex_);
-  REX_TRY_VOID(CheckMounted(operation, path));
+  REX_TRY(const Operation operation, StartOperation(path));
   REX_TRY(Resolved resolved, ResolveMount(path));
   return resolved.provider->GetVolume();
 }
