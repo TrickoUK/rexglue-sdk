@@ -68,7 +68,7 @@ struct MutantObject {
   std::atomic<bool> abandoned{false};
   /** The guest KMUTANT the object backs, 0 for none. */
   u32 guest_mutant = 0;
-  /** Orders Release, OnAcquired and Adopt, so a replaced host mutant never changes the owner. */
+  /** Orders Release, ReleaseOwner, OnAcquired and Adopt, so a replaced host mutant never changes the owner. */
   std::mutex state_mutex;
 
   /**
@@ -79,6 +79,13 @@ struct MutantObject {
    * @return X_STATUS_SUCCESS, or X_STATUS_MUTANT_NOT_OWNED when the caller does not own it.
    */
   REX_KERNEL_API X_STATUS Release(bool abandon, i32* previous_state = nullptr);
+
+  /**
+   * Updates the owner state for one release of the host mutant, which the caller does next.
+   *
+   * @return X_STATUS_SUCCESS, or X_STATUS_MUTANT_NOT_OWNED when the caller does not own it.
+   */
+  X_STATUS ReleaseOwner();
 
   /**
    * Sets the current thread as the owner after a successful wait.

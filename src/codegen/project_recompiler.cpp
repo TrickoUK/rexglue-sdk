@@ -58,7 +58,7 @@ namespace {
  * both raised it to the same number merge without a conflict, and then each accepts the code the
  * other generated. Give the merged code a number neither branch used.
  */
-constexpr u32 kEmitterRevision = 9;
+constexpr u32 kEmitterRevision = 10;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');

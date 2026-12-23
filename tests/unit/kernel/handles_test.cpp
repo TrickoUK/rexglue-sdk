@@ -16,6 +16,8 @@
 #include <thread>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/object/event_object.h>
+#include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <memory>
 #include <rex/kernel/types/io.h>
 #include <rex/kernel/types/status.h>
@@ -24,6 +26,7 @@
 #include <rex/kernel/title_runtime.h>
 
 #include "kernel_fixture.h"
+#include "kernel/title_state.h"
 #include <algorithm>
 #include <vector>
 #include <rex/logging/logger.h>
@@ -495,6 +498,26 @@ REX_TEST_CASE("waits: signal and wait", "[kernel][waits]") {
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {wait, signal, 0, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {0xF8001230, wait, 0, 0, Poll(c)}) ==
           kInvalidHandle);
+
+    // Signaling a mutant releases it once: the next acquire is the first again.
+    CHECK(c.Kernel("NtCreateMutant", {handle_ptr, 0, 1}) == 0);
+    const u32 mutant = c.Load32(handle_ptr);
+    const u32 previous = c.Alloc(4);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, signal, 1, 0, Poll(c)}) == kTimeout);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, signal, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, Poll(c)}) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    // A full semaphore refuses the signal: nothing is waited on, and the mutant to wait on gets no
+    // owner.
+    CHECK(c.Kernel("NtCreateSemaphore", {handle_ptr, 0, 1, 1}) == 0);
+    const u32 semaphore = c.Load32(handle_ptr);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {semaphore, mutant, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, 0}) == rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    c.Kernel("NtClose", {semaphore});
+    c.Kernel("NtClose", {mutant});
     c.Kernel("NtClose", {signal});
     c.Kernel("NtClose", {wait});
   });
@@ -545,8 +568,31 @@ REX_TEST_CASE("waits: a handle with nothing to wait on counts as signaled", "[ke
     }
     SECTION("signal and wait") {
       CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 0, 0, Poll(c)}) == 0);
+      // The event is signaled though the other object has nothing to wait on.
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, Poll(c)}) == 0);
       c.Kernel("NtSetEvent", {event, 0});
       CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {idle, event, 0, 0, Poll(c)}) == 0);
+    }
+    SECTION("signal and wait with an APC queued") {
+      const u32 routine =
+          StateOf(c.GetRuntime())
+              .GetFunctionDispatcher()
+              ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+      const u32 timer_ptr = c.Alloc(4);
+      CHECK(c.Kernel("NtCreateTimer", {timer_ptr, 0, 0}) == 0);
+      const u32 timer = c.Load32(timer_ptr);
+      auto* thread = rex::kernel::KernelThread::GetCallingThread();
+      thread->EnqueueAPC(routine, 0, 0, 0);
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 1, 1, Poll(c)}) == 0);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, Poll(c)}) == 0);
+      // A timer is no object to signal, with an APC queued or without.
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {timer, event, 1, 1, Poll(c)}) ==
+            rex::kernel::X_STATUS_USER_APC);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, Poll(c)}) == kTimeout);
+      CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {timer, event, 1, 0, Poll(c)}) ==
+            kTimeout);
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, Poll(c)}) == kTimeout);
+      c.Kernel("NtClose", {timer});
     }
     c.Kernel("NtClose", {event});
   });

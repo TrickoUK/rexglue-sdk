@@ -405,7 +405,7 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
 
     queue_behind_plain_wait();
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
-                   {signaled, idle, 1, 0, c.AllocQuad(-20000000)}) ==
+                   {signaled, idle, 1, 1, c.AllocQuad(-20000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == calls_before + 3);
 
@@ -414,8 +414,79 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == calls_before + 4);
 
+    // The third argument is the wait mode and the fourth is alertable: user mode alone lets no APC
+    // in. The alertable call that then delivers it still signals its object.
+    REQUIRE(c.Kernel("NtCreateEvent", {events, 0, 1, 0}) == 0);
+    const u32 target = c.Load32(events);
+    queue_behind_plain_wait();
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {target, idle, 1, 0, c.AllocQuad(0)}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(g_apc_calls == calls_before + 4);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {target, 1, 0, c.AllocQuad(0)}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                   {target, idle, 1, 1, c.AllocQuad(-20000000)}) ==
+          rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_apc_calls == calls_before + 5);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {target, 1, 0, c.AllocQuad(0)}) == 0);
+    c.Kernel("NtClose", {target});
+
     c.Kernel("NtClose", {signaled});
     c.Kernel("NtClose", {idle});
+  });
+}
+
+REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arrives",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine =
+        StateOf(c.GetRuntime())
+            .GetFunctionDispatcher()
+            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    const u32 handles = c.Alloc(12);
+    REQUIRE(c.Kernel("NtCreateMutant", {handles, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles + 4, 0, 1, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles + 8, 0, 0, 0}) == 0);
+    const u32 mutant = c.Load32(handles);
+    const u32 event = c.Load32(handles + 4);
+    const u32 idle = c.Load32(handles + 8);
+    REQUIRE(c.Kernel("NtDuplicateObject", {0xFFFFFFFE, handles, 0}) == 0);
+    const u32 waiter = c.Load32(handles);
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    const u32 sender = c.Spawn([stop, waiter, routine](Caller& s) {
+      while (!stop->load()) {
+        s.Kernel("NtQueueApcThread", {waiter, routine, 0, 0, 0});
+        std::this_thread::sleep_for(std::chrono::microseconds(3));
+      }
+    });
+    const u32 poll = c.AllocQuad(0);
+    const u32 short_wait = c.AllocQuad(-1000);
+    int wrong = 0;
+    int ended_by_apc = 0;
+    for (int round = 0; round < 10000; ++round) {
+      wrong += c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, poll}) != 0;
+      for (const u32 object : {mutant, event}) {
+        const u32 status = c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                                    {object, idle, 1, 1, short_wait});
+        ended_by_apc += status == rex::kernel::X_STATUS_USER_APC;
+        wrong += status != rex::kernel::X_STATUS_USER_APC && status != rex::kernel::X_STATUS_TIMEOUT;
+      }
+      wrong += c.Kernel("NtReleaseMutant", {mutant, 0}) != rex::kernel::X_STATUS_MUTANT_NOT_OWNED;
+      wrong += c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, poll}) != 0;
+    }
+    stop->store(true);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {sender, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(wrong == 0);
+    CHECK(ended_by_apc > 0);
+    // Another thread takes the mutant the last round signaled.
+    const u32 other = c.Spawn([mutant](Caller& o) {
+      CHECK(o.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, o.AllocQuad(0)}) == 0);
+      CHECK(o.Kernel("NtReleaseMutant", {mutant, 0}) == 0);
+    });
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {other, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    for (const u32 handle : {other, sender, waiter, mutant, event, idle}) {
+      c.Kernel("NtClose", {handle});
+    }
   });
 }
 

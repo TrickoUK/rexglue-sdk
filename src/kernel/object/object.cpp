@@ -155,9 +155,10 @@ void ReportLongWait(u32 waited_ms, i64 timeout_ms, const std::string& objects) {
 
 template <typename Wait, typename IsCallback>
 auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
-               IsCallback is_callback, std::span<const ObjectPin> report_objects = {}) {
+               IsCallback is_callback, std::span<const ObjectPin> report_objects = {},
+               bool check_pending = true) {
   using Result = decltype(wait(timeout));
-  if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
+  if (check_pending && alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
     if constexpr (std::is_same_v<Result, rex::platform::WaitResult>) {
       return rex::platform::WaitResult::kUserCallback;
     } else {
@@ -367,17 +368,71 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
   return status;
 }
 
+namespace {
+
+/**
+ * Events, semaphores and mutants can be the object to signal, whichever way the call ends.
+ */
+bool CanSignal(const ObjectPin& object) {
+  const auto& data = object.GetData();
+  return std::holds_alternative<EventObject>(data) ||
+         std::holds_alternative<SemaphoreObject>(data) ||
+         std::holds_alternative<MutantObject>(data);
+}
+
+/**
+ * Signals an object with no wait, the owner state of a mutant left to the caller.
+ *
+ * @return X_STATUS_SUCCESS, or the status of a signal the object refuses.
+ */
+X_STATUS SignalOnly(const ObjectPin& object) {
+  if (auto* event = std::get_if<EventObject>(&object.GetData())) {
+    event->Set();
+  } else if (auto* semaphore = std::get_if<SemaphoreObject>(&object.GetData())) {
+    if (!semaphore->Release(1, nullptr)) {
+      return X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+    }
+  } else if (auto* mutant = std::get_if<MutantObject>(&object.GetData())) {
+    if (!mutant->mutant->Release()) {
+      return X_STATUS_MUTANT_NOT_OWNED;
+    }
+  }
+  return X_STATUS_SUCCESS;
+}
+
+}  // namespace
+
 X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                        const ObjectPin& wait_object, [[maybe_unused]] u32 wait_reason,
                        [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
   WaitTarget signal = TargetOf(runtime, signal_object);
-  WaitTarget wait = TargetOf(runtime, wait_object);
-  if (!wait.handle) {
-    return X_STATUS_SUCCESS;
+  if (!CanSignal(signal_object)) {
+    signal.handle = nullptr;
   }
+  WaitTarget wait = TargetOf(runtime, wait_object);
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  if (signal.mutant) {
+    const X_STATUS released = signal.mutant->ReleaseOwner();
+    if (released != X_STATUS_SUCCESS) {
+      return released;
+    }
+  }
+  // Looked at once: an APC queued after this ends the host wait, which signals first. WaitGuest
+  // must not look again, as it would return with the object not signaled.
+  const bool pending = alertable && KernelThread::GetCallingThread()->HasPendingAPCs();
+  if (pending || !wait.handle) {
+    // There is no wait, and the object is signaled all the same.
+    const X_STATUS status = SignalOnly(signal_object);
+    KernelThread::CheckStop();
+    if (status != X_STATUS_SUCCESS) {
+      return status;
+    }
+    // An object with nothing to wait on counts as signaled, so its wait ends before any APC.
+    return wait.handle ? X_STATUS_USER_APC : X_STATUS_SUCCESS;
+  }
   bool signaled = !signal.handle;
+  bool refused = false;  // The host object could not be signaled: nothing was waited on.
   WaitProbe probe(runtime, 1, TimeoutOf(opt_timeout));
   auto result = WaitGuest(
       alertable, TimeoutOf(opt_timeout),
@@ -386,11 +441,18 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
           return rex::platform::Wait(wait.handle, true, left);
         }
         signaled = true;
-        return rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        const auto first = rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        refused = first == rex::platform::WaitResult::kFailed;
+        return first;
       },
-      IsCallback, std::span<const ObjectPin>(&wait_object, 1));
+      IsCallback, std::span<const ObjectPin>(&wait_object, 1), false);
   probe.Finish(result == rex::platform::WaitResult::kTimeout);
   KernelThread::CheckStop();
+  if (refused) {
+    return std::holds_alternative<SemaphoreObject>(signal_object.GetData())
+               ? X_STATUS_SEMAPHORE_LIMIT_EXCEEDED
+               : X_STATUS_UNSUCCESSFUL;
+  }
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && wait.mutant &&
       wait.mutant->OnAcquired(wait.handle)) {

@@ -419,6 +419,12 @@ Bounds ScanForBounds(DecodedBinary& decoded, const Limits& limits, u32 bctr_addr
  * clrlwi bound or the jump table entry limit. The read ends earlier at an entry that fails a
  * target test, at an entry whose address reaches the lowest target above the table address, and
  * at an entry whose address is a known function entry.
+ *
+ * A dispatcher that tail calls through a table of functions with no bounds check has the same
+ * instructions as a switch. An absolute table with no cmpli bound that holds the function's own
+ * entry, and otherwise only entries of known functions, is such a table, so the bctr stays an
+ * indirect tail call. A table of functions that does not hold the own entry, or whose read stops
+ * before it, is still taken for a switch.
  */
 std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& limits,
                                          u32 bctr_addr, const CodeRegion& containing_region,
@@ -664,6 +670,8 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
       bctr_addr, entry_count, table_addr, base_addr, static_cast<int>(table_type));
 
   u32 lowest_target = std::numeric_limits<u32>::max();
+  bool holds_func_start = false;
+  bool holds_case_label = false;  // A target inside this function other than its entry.
   std::string_view stop_reason = bounds.found ? "bound" : "entry limit";
 
   for (u32 i = 0; i < entry_count; i++) {
@@ -781,8 +789,19 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
     }
 
     jt.targets.push_back(target);
+    holds_func_start |= target == func_start;
+    holds_case_label |= target != func_start && !known_functions.contains(target);
     if (target > table_addr)
       lowest_target = std::min(lowest_target, target);
+  }
+
+  if (!bounds.from_compare && table_type == JumpTableType::kAbsolute && holds_func_start &&
+      !holds_case_label) {
+    REXCG_TRACE(
+        "detectJumpTable: bctr=0x{:08X} table=0x{:08X} holds the function entry 0x{:08X} and no case "
+        "label, so it is a table of functions",
+        bctr_addr, table_addr, func_start);
+    return std::nullopt;
   }
 
   if (jt.targets.empty()) {
