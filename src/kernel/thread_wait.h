@@ -32,6 +32,15 @@ namespace rex::kernel {
 bool ServeUI(std::chrono::milliseconds timeout);
 
 /**
+ * Reports whether a wake of the calling thread ends its alertable wait. NT ends one with
+ * STATUS_USER_APC to deliver an APC (KeWaitForSingleObject in the WDK), so there has to be one. A
+ * host wake can be left over from an APC an earlier wait delivered, or come from a suspend. An APC
+ * that a critical region holds back ends the wait too, or the wait could last forever. Always
+ * true with REX_APC_WAIT_CHECKS=0: such a wake ends the wait with no APC run (kill switch).
+ */
+bool EndsAlertableWait();
+
+/**
  * Measures the cost of one host block and wake across 2 processors once per process, and sets the
  * spin bound of contended critical sections to it. Later calls do nothing.
  */

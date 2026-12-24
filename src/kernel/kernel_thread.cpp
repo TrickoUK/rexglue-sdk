@@ -46,6 +46,7 @@
 #include "kernel/object/wait_stats.h"
 #include "kernel/delay_observer.h"
 #include "kernel/thread_registry.h"
+#include "kernel/thread_wait.h"
 #include "kernel/guest_stack.h"
 #include "kernel/kernel_pool.h"
 #include "kernel/settings_access.h"
@@ -795,6 +796,16 @@ bool KernelThread::HasPendingAPCs() {
   return pending;
 }
 
+bool KernelThread::HasQueuedAPCs() {
+  auto* ctx = thread_state_->GetContext();
+  auto kthread = GetGuestObject<X_KTHREAD>();
+  auto old_irql =
+      kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
+  const bool queued = !kthread->apc_lists[1].empty(GetAddressSpace());
+  kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
+  return queued;
+}
+
 namespace {
 
 struct XAPC_DISPATCH_ARGS {
@@ -1135,8 +1146,15 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
   } finish{probe};
   if (alertable) {
     ObserveDelay(duration, true);
+    const auto deadline = std::chrono::steady_clock::now() + duration;
     auto result = rex::platform::AlertableSleep(duration);
     CheckStop();
+    while (result == rex::platform::SleepResult::kAlerted && !EndsAlertableWait()) {
+      const auto left = std::chrono::ceil<std::chrono::microseconds>(
+          deadline - std::chrono::steady_clock::now());
+      result = rex::platform::AlertableSleep(std::max(left, std::chrono::microseconds::zero()));
+      CheckStop();
+    }
     switch (result) {
       default:
       case rex::platform::SleepResult::kSuccess:

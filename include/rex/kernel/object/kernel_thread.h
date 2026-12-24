@@ -233,6 +233,9 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
    */
   bool HasPendingAPCs();
 
+  /** Reports whether a user APC is queued, also while a critical region holds its delivery back. */
+  bool HasQueuedAPCs();
+
   void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2);
 
   i32 GetPriority() const { return priority_; }

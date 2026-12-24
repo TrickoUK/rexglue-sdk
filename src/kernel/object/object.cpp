@@ -35,6 +35,7 @@
 #include <rex/platform/sync.h>
 #include <rex/platform/thread.h>
 #include <rex/kernel/object/object_table.h>
+#include "base/env_switch.h"
 #include "kernel/categories.h"
 #include "kernel/kernel_pool.h"
 
@@ -199,7 +200,7 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
       return result;
     }
     KernelThread::CheckStop();
-    if (alertable) {
+    if (alertable && EndsAlertableWait()) {
       return result;
     }
     if (!infinite) {
@@ -239,6 +240,11 @@ X_STATUS MapResult(rex::platform::WaitResult result) {
 }
 
 }  // namespace
+
+bool EndsAlertableWait() {
+  static const bool kChecked = ReadEnvSwitch("REX_APC_WAIT_CHECKS");
+  return !kChecked || KernelThread::GetCallingThread()->HasQueuedAPCs();
+}
 
 rex::platform::WaitResult WaitHostObject(rex::platform::WaitHandle* handle,
                                          std::chrono::milliseconds timeout) {

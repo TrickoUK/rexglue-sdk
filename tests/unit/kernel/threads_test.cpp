@@ -254,6 +254,111 @@ REX_TEST_CASE("threads: a queued user APC runs during an alertable wait",
   });
 }
 
+REX_TEST_CASE("threads: an alertable wait reports an APC only when one ran",
+              "[kernel][threads][apc]") {
+  static std::atomic<u32> g_apc_calls;
+  g_apc_calls = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine =
+        StateOf(c.GetRuntime())
+            .GetFunctionDispatcher()
+            ->AllocateThunk(
+                +[](PPCContext& ctx, u8*) {
+                  ++g_apc_calls;
+                  ctx.r3.u64 = 0;
+                },
+                0);
+    const u32 handles = c.Alloc(12);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles, 0, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles + 4, 0, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtDuplicateObject", {0xFFFFFFFE, handles + 8, 0}) == 0);
+    const u32 idle = c.Load32(handles);
+    const u32 signaled = c.Load32(handles + 4);
+    const u32 self = c.Load32(handles + 8);
+    const u32 poll = c.AllocQuad(0);
+    const u32 short_wait = c.AllocQuad(-200000);  // 20 ms
+
+    struct Form {
+      const char* name;
+      std::function<u32()> wait;
+      u32 without_apc;
+    };
+    const Form forms[] = {
+        {"one object", [&] { return c.Kernel("NtWaitForSingleObjectEx", {idle, 1, 1, short_wait}); },
+         rex::kernel::X_STATUS_TIMEOUT},
+        {"any object",
+         [&] {
+           return c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 1, 1, 1, short_wait});
+         },
+         rex::kernel::X_STATUS_TIMEOUT},
+        {"all objects",
+         [&] {
+           return c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 0, 1, 1, short_wait});
+         },
+         rex::kernel::X_STATUS_TIMEOUT},
+        {"signal and wait",
+         [&] {
+           return c.Kernel("NtSignalAndWaitForSingleObjectEx", {signaled, idle, 1, 1, short_wait});
+         },
+         rex::kernel::X_STATUS_TIMEOUT},
+        {"delay", [&] { return c.Kernel("KeDelayExecutionThread", {1, 1, short_wait}); },
+         rex::kernel::X_STATUS_SUCCESS},
+    };
+    for (const Form& form : forms) {
+      INFO(form.name);
+      c.Kernel("NtClearEvent", {signaled});
+      const u32 before = g_apc_calls.load();
+      c.Kernel("NtQueueApcThread", {self, routine, 0, 0, 0});
+      // Sees the APC in the queue and delivers it, so the wake sent with it is left over.
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {idle, 1, 1, poll}) ==
+            rex::kernel::X_STATUS_USER_APC);
+      REQUIRE(g_apc_calls.load() == before + 1);
+      const auto start = std::chrono::steady_clock::now();
+      CHECK(form.wait() == form.without_apc);
+      CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(19));
+      CHECK(g_apc_calls.load() == before + 1);
+    }
+    for (const u32 handle : {idle, signaled, self}) {
+      c.Kernel("NtClose", {handle});
+    }
+  });
+}
+
+REX_TEST_CASE("threads: an APC ends an alertable wait inside a critical region",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    for (const bool delay : {false, true}) {
+      INFO(delay);
+      auto waiting = std::make_shared<std::atomic<bool>>(false);
+      auto result = std::make_shared<std::atomic<u32>>(0xFFFFFFFF);
+      const u32 thread = c.Spawn([delay, waiting, result](Caller& o) {
+        const u32 event_ptr = o.Alloc(4);
+        o.Kernel("NtCreateEvent", {event_ptr, 0, 0, 0});
+        const u32 long_wait = o.AllocQuad(-50000000);
+        o.Kernel("KeEnterCriticalRegion", {});
+        waiting->store(true);
+        result->store(delay ? o.Kernel("KeDelayExecutionThread", {1, 1, long_wait})
+                            : o.Kernel("NtWaitForSingleObjectEx",
+                                       {o.Load32(event_ptr), 1, 1, long_wait}));
+        o.Kernel("KeLeaveCriticalRegion", {});
+      });
+      while (!waiting->load()) {
+        std::this_thread::yield();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      c.Kernel("NtQueueApcThread", {thread, routine, 0, 0, 0});
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {thread, 1, 0, c.AllocQuad(-100000000)}) == 0);
+      CHECK(result->load() == rex::kernel::X_STATUS_USER_APC);
+      c.Kernel("NtClose", {thread});
+    }
+  });
+}
+
 REX_TEST_CASE("threads: an APC from KeInsertQueueApc ends the alertable wait of its thread",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_apc_calls;
@@ -604,13 +709,15 @@ REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives",
     while (!lost && !sender_stuck && round < 10000 && Clock::now() < rounds_end) {
       asked->store(++round);
       const auto sender_end = Clock::now() + std::chrono::seconds(5);
-      // The wake-up of an APC that an earlier call delivered can end a call too.
+      // A call can time out before the APC of its round is queued.
       while (!lost && !sender_stuck && g_apc_calls.load() < round) {
+        const u32 calls = g_apc_calls.load();
         const u32 status =
             c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 1, 1, long_wait});
         const auto now = Clock::now();
         wrong += status != rex::kernel::X_STATUS_USER_APC &&
                  status != rex::kernel::X_STATUS_TIMEOUT;
+        wrong += status == rex::kernel::X_STATUS_USER_APC && g_apc_calls.load() == calls;
         const bool queued = sent->round.load() == round;
         lost = queued && now - sent->at.load() > kLate;
         sender_stuck = !queued && g_apc_calls.load() < round && now > sender_end;
