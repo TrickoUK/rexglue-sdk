@@ -429,6 +429,8 @@ REX_TEST_CASE("files: a directory query with no match is no such file only when 
       return;
     }
     CHECK(query(full, 0) == 0);
+    // The fixed part and the name of the entry, not the size of the buffer.
+    CHECK(c.Load32(status_block + 4) == 0x40 + c.Load32(info + 0x3C));
     u32 guard = 0;
     while (query(full, 0) == 0 && ++guard < 16) {}
     CHECK(query(full, 0) == rex::kernel::X_STATUS_NO_MORE_FILES);

@@ -42,6 +42,7 @@
 #include <rex/kernel/object/file_object.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/types/status.h>
+#include "base/env_switch.h"
 #include "kernel/argument_check.h"
 #include "kernel/object_lookup.h"
 #include "kernel/path_check.h"
@@ -641,7 +642,11 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
     result =
         file->QueryDirectory(kernel::GetCurrent(), file_info_ptr, length, name, restart_scan != 0);
     if (XSUCCEEDED(result)) {
-      info = length;
+      // The bytes of the one entry written, as NT counts them (WDK).
+      static const bool kCountsEntry = ReadEnvSwitch("REX_DIRECTORY_QUERY_LENGTH");
+      info = kCountsEntry ? static_cast<u32>(offsetof(X_FILE_DIRECTORY_INFORMATION, file_name)) +
+                                file_info_ptr->file_name_length
+                          : length;
     }
   } else {
     result = X_STATUS_INVALID_HANDLE;
