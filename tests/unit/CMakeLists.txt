@@ -175,6 +175,7 @@ add_executable(
   base/socket_test.cpp
   base/socket_wait_test.cpp
   base/thread_start_data_test.cpp
+  base/affinity_mask_test.cpp
   base/thread_priority_test.cpp
   base/thread_time_test.cpp
   base/thread_yield_test.cpp

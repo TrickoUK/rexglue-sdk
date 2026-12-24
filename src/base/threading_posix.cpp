@@ -65,6 +65,9 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <rex/platform/timer.h>
 #include <rex/utility.h>
 
+#if !REX_PLATFORM_MAC
+#include "base/affinity_mask.h"
+#endif
 #include "base/signal_context.h"
 
 #include <sched.h>
@@ -1379,13 +1382,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       REX_ASSERT_ALWAYS();
     }
 #endif
-    u64 result = 0;
-    auto cpu_count = std::min(CPU_SETSIZE, 64);
-    for (int i = 0; i < cpu_count; i++) {
-      auto set = CPU_ISSET(i, &cpu_set);
-      result |= set << i;
-    }
-    return result;
+    return AffinityMaskOf(cpu_set);
 #endif
   }
 
