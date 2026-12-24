@@ -71,6 +71,8 @@ Each guest thread is a host thread. A `KernelThread`, from `rex/kernel/object/ke
 - `RegisterFiber` and `FindFiber` track the host fibers that run the guest fiber routines.
 - `RegisterThreadNotify` registers the address of an `XTHREAD_NOTIFICATION` block of the game, whose routine runs when a thread starts or ends.
 
+A new thread starts with every register at 0 except those the kernel sets, such as r1 and r13. `REX_THREAD_CLEAR_REGISTERS=0` in the environment leaves old host memory in the upper seven bytes of the 64 bit registers, as earlier versions did (diagnostic).
+
 See [Thread List](../appendix/thread-list.md) for every thread of the process.
 
 ### Stopping a Thread
