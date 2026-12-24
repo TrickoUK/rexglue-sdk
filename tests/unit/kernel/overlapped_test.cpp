@@ -14,13 +14,17 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/io.h>
 
 #include "kernel_fixture.h"
+#include "kernel/dispatcher.h"
 #include "kernel/title_state.h"
 
 using rex::kernel::XOVERLAPPED;
@@ -147,5 +151,79 @@ REX_TEST_CASE("XamGetOverlappedResult sees the event set once the result is comp
     Join(c, completer);
     CHECK(wrong == 0);
     CHECK(unset == 0);
+  });
+}
+
+namespace {
+
+/** Notes in which order the dispatch thread runs what a test queues, and when. */
+struct RunLog {
+  void Add(std::string what) {
+    std::lock_guard lock(mutex);
+    entries.push_back(std::move(what));
+    times.push_back(std::chrono::steady_clock::now());
+  }
+  std::vector<std::string> Await(size_t count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;) {
+      {
+        std::lock_guard lock(mutex);
+        if (entries.size() >= count || std::chrono::steady_clock::now() > deadline) {
+          return entries;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+
+  std::mutex mutex;
+  std::vector<std::string> entries;
+  std::vector<std::chrono::steady_clock::time_point> times;
+};
+
+rex::kernel::Dispatcher& DispatcherOf(Caller& c) {
+  return static_cast<rex::kernel::Dispatcher&>(StateOf(c.GetRuntime()).GetDPCQueue());
+}
+
+}  // namespace
+
+REX_TEST_CASE("Deferred completions wait together and hold up no other work", "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr size_t kRequests = 5;
+    bool posted_first = false;
+    bool together = false;
+    // A busy machine can stop this thread for longer than the delay, so one good round will do.
+    for (int round = 0; round < 5 && !(posted_first && together); ++round) {
+      RunLog log;
+      for (size_t i = 0; i < kRequests; ++i) {
+        DispatcherOf(c).CompleteDeferred(
+            c.Alloc(sizeof(XOVERLAPPED)), [&log] { log.Add("complete"); },
+            rex::kernel::CompletionOptions{});
+      }
+      DispatcherOf(c).Post([&log] { log.Add("posted"); });
+      const std::vector<std::string> entries = log.Await(kRequests + 1);
+      REQUIRE(entries.size() == kRequests + 1);
+      posted_first = posted_first || entries.front() == "posted";
+      together = together || log.times.back() - log.times[1] < std::chrono::milliseconds(200);
+    }
+    CHECK(posted_first);
+    CHECK(together);
+  });
+}
+
+REX_TEST_CASE("Deferred completions with pre and post functions run one at a time", "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    RunLog log;
+    for (const char* name : {"1", "2", "3"}) {
+      const auto add = [&log, name](const char* what) {
+        return [&log, entry = std::string(what) + name] { log.Add(entry); };
+      };
+      DispatcherOf(c).CompleteDeferred(c.Alloc(sizeof(XOVERLAPPED)), add("work"),
+                                       rex::kernel::CompletionOptions{}, add("pre"), add("post"));
+    }
+    CHECK(log.Await(9) == std::vector<std::string>{"pre1", "work1", "post1", "pre2", "work2",
+                                                   "post2", "pre3", "work3", "post3"});
   });
 }

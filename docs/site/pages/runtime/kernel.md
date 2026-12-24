@@ -152,7 +152,7 @@ Two services handle work that the console finishes after the call that starts it
 An overlapped operation is a file or XAM call that returns before its work is done. The game passes an `XOVERLAPPED` block in guest memory, and the kernel later writes the result, the extended error and the length into the block and signals the event in it. `IOverlappedDispatcher` completes these operations:
 
 - `Complete` writes the completion on the calling thread.
-- `CompleteDeferred` marks the operation pending and returns. The `Kernel Dispatch` thread then runs the `pre` callback, waits 100 ms, runs the work, writes the completion and runs the `post` callback.
+- `CompleteDeferred` marks the operation pending and returns. The `Kernel Dispatch` thread then runs the `pre` callback, waits 100 ms, runs the work, writes the completion and runs the `post` callback. The thread does other work during the wait, and several operations wait at the same time. Operations with a `pre` or `post` callback, the system dialogs, run one after another. The work of a dialog waits for the answer of the player on that thread, so other deferred completions and timer routines wait until the dialog closes. `REX_DEFERRED_TIMED=0` in the environment makes the thread sleep out each wait, as in earlier versions (diagnostic).
 - `Publish` and `Observe` make the completion of a block atomic for host code. `Publish` writes the result and then sets the event. Code that reads a block through `Observe` sees either none of the completion or all of it.
 - `CompletionOptions` holds the `result`, an `X_RESULT`, and the optional `extended_error` and `length`. The extended error defaults to the result. The length defaults to 0 on success and `0xFFFFFFFF` on failure.
 

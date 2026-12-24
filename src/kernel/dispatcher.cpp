@@ -39,6 +39,7 @@
 #include <rex/kernel/object/object.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/utility.h>
+#include "base/env_switch.h"
 #include "kernel/title_state.h"
 
 namespace rex::kernel {
@@ -52,6 +53,15 @@ constexpr u32 kDPCListEntryOffset = 4;
 
 thread_local u32 t_interrupt_depth = 0;
 thread_local bool t_draining = false;
+
+/**
+ * False when REX_DEFERRED_TIMED=0: the dispatch thread sleeps out the delay of each deferred
+ * completion, and all other work waits behind it, as in earlier versions (kill switch).
+ */
+bool TimesDeferredCompletions() {
+  static const bool kEnabled = ReadEnvSwitch("REX_DEFERRED_TIMED");
+  return kEnabled;
+}
 
 u32 ExtendedError(const CompletionOptions& options) {
   return options.extended_error.value_or(options.result);
@@ -145,6 +155,10 @@ void Dispatcher::CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<Completi
   auto ptr = StateOf(runtime_).GetAddressSpace()->TranslateVirtual(overlapped);
   XOverlappedSetResult(ptr, X_ERROR_IO_PENDING);
   XOverlappedSetContext(ptr, KernelThread::GetCurrentThreadHandle());
+  if (TimesDeferredCompletions()) {
+    QueueDeferred({overlapped, std::move(work), std::move(pre), std::move(post)});
+    return;
+  }
   std::lock_guard lock(dispatch_mutex_);
   dispatch_queue_.push_back([this, work = std::move(work), overlapped, pre = std::move(pre),
                              post = std::move(post)]() mutable {
@@ -165,6 +179,66 @@ void Dispatcher::CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<Completi
       post();
     }
   });
+  dispatch_cond_.notify_all();
+}
+
+void Dispatcher::QueueDeferred(DeferredRequest request) {
+  if (!request.pre && !request.post) {
+    PostDelayed([this, request = std::move(request)]() mutable { FinishDeferred(request); });
+    return;
+  }
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    framed_requests_.push_back(std::move(request));
+    if (framed_requests_.size() > 1) {
+      return;
+    }
+    dispatch_queue_.push_back([this] { StartFramed(); });
+  }
+  dispatch_cond_.notify_all();
+}
+
+void Dispatcher::StartFramed() {
+  DeferredRequest* request = nullptr;
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    // Only this thread takes requests out, and a list keeps their addresses.
+    request = &framed_requests_.front();
+  }
+  if (request->pre) {
+    request->pre();
+  }
+  PostDelayed([this, request] {
+    std::list<DeferredRequest> finished;  // Its functions are destroyed without the lock.
+    const ScopeGuard next([this, &finished] {
+      std::lock_guard lock(dispatch_mutex_);
+      finished.splice(finished.end(), framed_requests_, framed_requests_.begin());
+      if (!framed_requests_.empty()) {
+        dispatch_queue_.push_back([this] { StartFramed(); });
+      }
+    });
+    FinishDeferred(*request);
+  });
+}
+
+void Dispatcher::FinishDeferred(DeferredRequest& request) {
+  const CompletionOptions options = request.work();
+  REXSYS_DEBUG("Deferred overlapped {:08X}: completing with result {:08X}", request.overlapped,
+               options.result);
+  CompleteOverlappedEx(request.overlapped, options.result, ExtendedError(options), Length(options));
+  if (request.post) {
+    request.post();
+  }
+}
+
+void Dispatcher::PostDelayed(rex::MoveOnlyFunction<void()> work) {
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    // Every delay is the same, so the list is in the order of the due times.
+    delayed_queue_.push_back(
+        {std::chrono::steady_clock::now() + std::chrono::milliseconds(kDeferredOverlappedDelayMillis),
+         std::move(work)});
+  }
   dispatch_cond_.notify_all();
 }
 
@@ -323,13 +397,29 @@ void Dispatcher::Start() {
   auto thread = std::make_unique<KernelThread>(runtime_, 128 * 1024, 0, [this]() {
     std::unique_lock lock(dispatch_mutex_);
     for (;;) {
-      dispatch_cond_.wait(lock,
-                          [this] { return !dispatch_queue_.empty() || !dispatch_thread_running_; });
       if (!dispatch_thread_running_) {
         break;
       }
-      auto fn = std::move(dispatch_queue_.front());
-      dispatch_queue_.pop_front();
+      const bool delayed_due = !delayed_queue_.empty() &&
+                               delayed_queue_.front().due <= std::chrono::steady_clock::now();
+      if (!delayed_due && dispatch_queue_.empty()) {
+        if (delayed_queue_.empty()) {
+          dispatch_cond_.wait(lock);
+        } else {
+          // A copy: Stop may clear the list during the wait.
+          const auto due = delayed_queue_.front().due;
+          dispatch_cond_.wait_until(lock, due);
+        }
+        continue;
+      }
+      rex::MoveOnlyFunction<void()> fn;
+      if (delayed_due) {
+        fn = std::move(delayed_queue_.front().work);
+        delayed_queue_.pop_front();
+      } else {
+        fn = std::move(dispatch_queue_.front());
+        dispatch_queue_.pop_front();
+      }
       const size_t remaining = dispatch_queue_.size();
       lock.unlock();
       REXSYS_DEV("Dispatch thread processing queued item ({} remaining)", remaining);
@@ -395,6 +485,8 @@ void Dispatcher::Stop(std::chrono::milliseconds interval) {
     dispatch_thread_ = 0;
     std::lock_guard lock(dispatch_mutex_);
     dispatch_queue_.clear();
+    delayed_queue_.clear();
+    framed_requests_.clear();
   }
 }
 

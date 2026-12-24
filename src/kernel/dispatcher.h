@@ -120,6 +120,19 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
     u32 arg2;
   };
 
+  /** One CompleteDeferred call. */
+  struct DeferredRequest {
+    u32 overlapped = 0;
+    rex::MoveOnlyFunction<CompletionOptions()> work;
+    rex::MoveOnlyFunction<void()> pre;
+    rex::MoveOnlyFunction<void()> post;
+  };
+
+  struct DelayedWork {
+    std::chrono::steady_clock::time_point due;
+    rex::MoveOnlyFunction<void()> work;
+  };
+
   struct DPCImpersonationScope {
     u8 previous_irql;
   };
@@ -128,6 +141,17 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   void EndDPCImpersonation(X_KPCR& pcr, const DPCImpersonationScope& scope);
   std::optional<QueuedDPC> PopDPC();
   void RunQueuedDPCs(ThreadState& state);
+  /**
+   * Completes a request after the delay, with the dispatch thread free meanwhile. Requests with a
+   * pre or post function, the system dialogs, run one at a time, so one dialog's closing notice
+   * comes before the next one's opening notice.
+   */
+  void QueueDeferred(DeferredRequest request);
+  /** Runs pre of the first framed request and queues the rest of it. */
+  void StartFramed();
+  void FinishDeferred(DeferredRequest& request);
+  /** Runs work on the dispatch thread after the delay of a deferred completion. */
+  void PostDelayed(rex::MoveOnlyFunction<void()> work);
   void CompleteOverlappedEx(u32 overlapped, X_RESULT result, u32 extended_error, u32 length);
 
   TitleRuntime& runtime_;
@@ -141,6 +165,8 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   rex::platform::RankedMutex dispatch_mutex_{rex::platform::LockRank::kLeaf};
   std::condition_variable_any dispatch_cond_;
   std::list<rex::MoveOnlyFunction<void()>> dispatch_queue_;
+  std::list<DelayedWork> delayed_queue_;       /**< Protected by dispatch_mutex_. */
+  std::list<DeferredRequest> framed_requests_; /**< Protected by dispatch_mutex_. */
   std::atomic<bool> dispatch_thread_running_{false};
   X_HANDLE dispatch_thread_ = 0;
   rex::platform::RankedMutex expiry_mutex_{rex::platform::LockRank::kLeaf};
