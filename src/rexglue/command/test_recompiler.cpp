@@ -181,7 +181,8 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
     config.vector_math = {
         codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
         codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
-        codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact};
+        codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
+        codegen::VectorMath::kExact, codegen::VectorMath::kExact};
     config.forward_stack_stores = true;
     config.vmx_round_nearest = vmx_round_nearest;
     auto ctx =

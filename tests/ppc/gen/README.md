@@ -50,11 +50,10 @@ Findings of the first run (2026-12-18) and what became of them:
 - Needing a console source, like the NaN rules below: VMX rounding to nearest under a scalar RN (the cases run with
   `vmx_round_nearest` on, the default, and pass, but the rule is the AltiVec PEM's, not a Xenon result).
 - Left out, NaN rules (the rules are the architecture text's; no source we hold states them for Xenon, so they stay
-  "unverified" and the recompiler is unchanged): `vmaxfp`/`vminfp` return the second operand when one is NaN (the
-  AltiVec PEM gives the NaN); an invalid operation gives the host's negative default NaN (Book I 4.5.1: positive
+  "unverified" and the recompiler is unchanged): an invalid operation gives the host's negative default NaN (Book I 4.5.1: positive
   `0x7FF8...` / `0x7FC00000`); `fnmadd`/`fnmsub` negate a NaN result (Book I 4.6.6 text: not negated). Xenia's
   `src/xenia/cpu/ppc/testing/instr__gen_*.s` (commit 54582cc, 2019, "Generated tests from Rick") agree with the model on
-  all three; the repository does not say they were recorded on a console. Priority between two NaN operands (SNaN before
+  these, and on the NaN rule of `vmaxfp`/`vminfp` that the exact form (`[vector_math]`) follows and the cases check; the repository does not say they were recorded on a console. Priority between two NaN operands (SNaN before
   QNaN, A before B before C) is not settled by any source we hold, so the generator emits at most one NaN operand per
   case and no test depends on it. The same goes for the VSCR NJ flush of VMX ops other than the ones
   `seq_vmx_nj_flush.s` pins: not generated as an assertion beyond that rule's analogy, marked unverified in

@@ -64,6 +64,8 @@ constexpr std::array kVectorMathKeys = {
     KeySpec{"vrefp", Type::kString},       KeySpec{"vrsqrtefp", Type::kString},
     KeySpec{"vexptefp", Type::kString},    KeySpec{"fres", Type::kString},
     KeySpec{"frsqrte", Type::kString},
+    KeySpec{"vmaxfp", Type::kString},
+    KeySpec{"vminfp", Type::kString},
 };
 
 constexpr std::array kAnalysisKeys = {

@@ -186,6 +186,8 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
         {"vexptefp", &vm.vexptefp},
         {"fres", &vm.fres},
         {"frsqrte", &vm.frsqrte},
+        {"vmaxfp", &vm.vmaxfp},
+        {"vminfp", &vm.vminfp},
     };
     for (const auto& [key, mode] : keys) {
       auto v = (*vector_math_table)[key].value<std::string>();

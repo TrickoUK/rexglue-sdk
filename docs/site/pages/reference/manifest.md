@@ -246,7 +246,8 @@ Selects fast or exact code for vector instructions whose host results can differ
 
 - With `"fast"`, rounding and denormal results differ from the console.
 - Fast `vexptefp` gives the console's result for infinities and for operands outside its range: 0 from -127 down and +infinity from 128 up. `REX_VEXPTEFP_LIMIT=0` in the environment turns that off (diagnostic: -infinity then gives NaN).
-- With `"exact"`, results match the console bit for bit.
+- With `"exact"`, results match the console bit for bit, except for `vmaxfp` and `vminfp`, whose rule is documented for AltiVec (AltiVec PEM) and unverified on Xenon.
+- Fast `vmaxfp` and `vminfp` return the second operand when either is a NaN or both are zeros. Exact returns the NaN and orders -0 below +0, with several more host instructions at each place. A game built with `REX_COUNT_VMX_MINMAX` defined counts the lanes that exact would change, in the `vmx:` line at exit.
 - The VMX128 form of an instruction follows the same key.
 - `vlogefp` has no key and is always exact.
 - Any other value logs a warning and has no effect.
@@ -268,6 +269,8 @@ fres = "fast"
 | `vexptefp` | Vector base 2 exponent estimate |
 | `fres` | Scalar reciprocal estimate |
 | `frsqrte` | Scalar reciprocal square root estimate |
+| `vmaxfp` | Vector maximum |
+| `vminfp` | Vector minimum |
 
 ### `[shim]`
 

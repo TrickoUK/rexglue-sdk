@@ -109,6 +109,8 @@ struct VectorMathConfig {
   VectorMath vexptefp = VectorMath::kFast;
   VectorMath fres = VectorMath::kFast;
   VectorMath frsqrte = VectorMath::kFast;
+  VectorMath vmaxfp = VectorMath::kFast; /**< Exact returns a NaN operand and orders the zeros. */
+  VectorMath vminfp = VectorMath::kFast; /**< As vmaxfp. */
 };
 
 /** Settings that control how a binary is analyzed and emitted, loaded from TOML. */

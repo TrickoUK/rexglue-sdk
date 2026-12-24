@@ -107,17 +107,30 @@ bool Build<PPC_INST_VNMSUBFP>(BuilderContext& ctx) {
   return true;
 }
 
+namespace {
+
+/** Builds a vmaxfp or vminfp as a call to a function of rex/ppc/fpu.h or its Exact form. */
+void EmitMinMax(BuilderContext& ctx, VectorMath mode, std::string_view function) {
+  ctx.Println(
+      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::{}{}(simde_mm_load_ps({}.f32), "
+      "simde_mm_load_ps({}.f32)));",
+      ctx.V(ctx.insn.operands[0]), function, mode == VectorMath::kExact ? "Exact" : "",
+      ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
+}
+
+}  // namespace
+
 template <>
 bool Build<PPC_INST_VMAXFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  ctx.EmitVecFPBinary("max");
+  EmitMinMax(ctx, ctx.GetConfig().vector_math.vmaxfp, "Maximum");
   return true;
 }
 
 template <>
 bool Build<PPC_INST_VMINFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  ctx.EmitVecFPBinary("min");
+  EmitMinMax(ctx, ctx.GetConfig().vector_math.vminfp, "Minimum");
   return true;
 }
 

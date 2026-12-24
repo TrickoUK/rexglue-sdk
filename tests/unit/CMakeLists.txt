@@ -243,6 +243,7 @@ add_executable(
   base/thread_redirect_test.cpp
   ppc/dot_product_test.cpp
   ppc/estimate_test.cpp
+  ppc/minmax_test.cpp
   ppc/fpscr_flush_test.cpp
   ppc/vscr_register_test.cpp
   ppc/detour_test.cpp

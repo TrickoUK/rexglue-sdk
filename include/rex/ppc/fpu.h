@@ -867,6 +867,76 @@ REX_PPC_API extern const bool kLimitExp2Operand;
   return Exp2Fast(v, kLimitExp2Operand);
 }
 
+namespace detail {
+
+/** Puts the NaN operand, quieted and a before b, into each lane that has one. */
+[[nodiscard]] inline simde__m128 KeepNaN(simde__m128 result, simde__m128 a,
+                                         simde__m128 b) noexcept {
+  const auto operand = simde_mm_blendv_ps(b, a, simde_mm_cmpunord_ps(a, a));
+  const auto quiet = simde_mm_or_ps(operand, simde_mm_castsi128_ps(Set(kQuiet32)));
+  return simde_mm_blendv_ps(result, quiet, simde_mm_cmpunord_ps(a, b));
+}
+
+}  // namespace detail
+
+/**
+ * Computes vmaxfp and vmaxfp128 by the AltiVec rule (AltiVec PEM, unverified on Xenon): a NaN
+ * operand gives that NaN, and +0 is above -0. The SSE instruction returns its second operand in
+ * both cases, so taking it in both orders tells the zeros apart.
+ */
+[[nodiscard]] inline simde__m128 MaximumExact(simde__m128 a, simde__m128 b) noexcept {
+  return detail::KeepNaN(simde_mm_and_ps(simde_mm_max_ps(a, b), simde_mm_max_ps(b, a)), a, b);
+}
+
+/** Computes vminfp and vminfp128 by the rule of MaximumExact, with -0 below +0. */
+[[nodiscard]] inline simde__m128 MinimumExact(simde__m128 a, simde__m128 b) noexcept {
+  return detail::KeepNaN(simde_mm_or_ps(simde_mm_min_ps(a, b), simde_mm_min_ps(b, a)), a, b);
+}
+
+/** Adds the lanes in which two results differ to GetMinMaxDifferences. */
+REX_PPC_API void NoteMinMaxDifference(u32 lanes) noexcept;
+
+/** Returns the lanes that MaximumExact or MinimumExact would have changed, if they are counted. */
+REX_PPC_API u64 GetMinMaxDifferences() noexcept;
+
+/** Marks this process as one that counts, and returns true. */
+REX_PPC_API bool StartMinMaxCount() noexcept;
+
+/** Reports whether any code of this process counts, so that a count of 0 means none. */
+REX_PPC_API bool IsMinMaxCounted() noexcept;
+
+/** Returns the fast result, and notes the lanes in which the exact one differs. */
+[[nodiscard]] inline simde__m128 CountMinMax(simde__m128 fast, simde__m128 exact) noexcept {
+  const auto same =
+      simde_mm_cmpeq_epi32(simde_mm_castps_si128(fast), simde_mm_castps_si128(exact));
+  const u32 different = ~static_cast<u32>(simde_mm_movemask_ps(simde_mm_castsi128_ps(same))) & 0xF;
+  if (different != 0) [[unlikely]] {
+    NoteMinMaxDifference(static_cast<u32>(std::popcount(different)));
+  }
+  return fast;
+}
+
+// The count costs more than the instruction, so only a build that asks for it has it: a game built
+// with REX_COUNT_VMX_MINMAX, or in a configuration with the perf counters.
+#if defined(REX_COUNT_VMX_MINMAX) || defined(REXGLUE_ENABLE_PERF_COUNTERS)
+inline const bool kMinMaxCounted = StartMinMaxCount();
+#define REX_PPC_COUNT_MINMAX(fast, exact) CountMinMax(fast, exact)
+#else
+#define REX_PPC_COUNT_MINMAX(fast, exact) (fast)
+#endif
+
+/** Computes vmaxfp and vmaxfp128 with the SSE instruction. See MaximumExact for what differs. */
+[[nodiscard]] inline simde__m128 Maximum(simde__m128 a, simde__m128 b) noexcept {
+  return REX_PPC_COUNT_MINMAX(simde_mm_max_ps(a, b), MaximumExact(a, b));
+}
+
+/** Computes vminfp and vminfp128 with the SSE instruction. See MaximumExact for what differs. */
+[[nodiscard]] inline simde__m128 Minimum(simde__m128 a, simde__m128 b) noexcept {
+  return REX_PPC_COUNT_MINMAX(simde_mm_min_ps(a, b), MinimumExact(a, b));
+}
+
+#undef REX_PPC_COUNT_MINMAX
+
 }  // namespace simd
 
 }  // namespace rex::ppc

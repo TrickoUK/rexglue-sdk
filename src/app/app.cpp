@@ -40,6 +40,7 @@
 #include <rex/hid/input_system.h>
 #include <rex/ui/ui_system.h>
 #include <rex/ppc/context.h>
+#include <rex/ppc/fpu.h>
 #include <rex/string/text.h>
 #include <rex/utility.h>
 
@@ -845,6 +846,10 @@ int App::Shutdown() {
   REXLOG_INFO("fpscr: {} guest writes changed the rounding mode to one other than round to nearest "
               "(VMX ignores it unless the title opts out of vmx_round_nearest)",
               ppc::GetNonNearestRoundingWrites());
+  if (ppc::simd::IsMinMaxCounted()) {
+    REXLOG_INFO("vmx: vector_math vmaxfp and vminfp = \"exact\" would have changed {} lanes",
+                ppc::simd::GetMinMaxDifferences());
+  }
   ShutdownDeadline deadline(shutdown_deadline_ms.Get(),
                             [&state](std::string_view reason) { state.ExitNow(reason); });
   // A crash report from here on names code in a library unmapped later; pinning keeps them mapped.

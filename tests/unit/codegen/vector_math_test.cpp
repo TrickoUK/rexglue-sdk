@@ -33,9 +33,11 @@ using rex::test::Encode;
 constexpr u32 kBase = 0x82000000;
 constexpr u32 kVexptefp = 0x1080198A;  // vexptefp v4,v3
 constexpr u32 kVexptefp128 = 0x1A80AEB5;  // vexptefp128 v52,v53
+constexpr u32 kVmaxfp = 0x1023240A;  // vmaxfp v1,v3,v4
+constexpr u32 kVminfp = 0x1023244A;  // vminfp v1,v3,v4
 constexpr u32 kBlr = 0x4E800020;
 
-std::string EmitFunction(std::string_view name, u32 word, VectorMath vexptefp) {
+std::string EmitFunction(std::string_view name, u32 word, VectorMath mode) {
   const rex::test::TempFolder folder(std::string("rexglue_vector_math_") + std::string(name) + "_");
   const fs::path& root = folder.path;
   const std::vector<u8> data = Encode({word, kBlr});
@@ -45,7 +47,9 @@ std::string EmitFunction(std::string_view name, u32 word, VectorMath vexptefp) {
   RecompilerConfig config;
   config.project_name = "testproj";
   config.out_directory_path = "generated";
-  config.vector_math.vexptefp = vexptefp;
+  config.vector_math.vexptefp = mode;
+  config.vector_math.vmaxfp = mode;
+  config.vector_math.vminfp = mode;
   CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
   ctx.SetConfigDir(root);
   ctx.GetAnalysisState().format = "xex";
@@ -89,4 +93,20 @@ REX_TEST_CASE("fast vexptefp128 goes through the same form", "[codegen][vector]"
 REX_TEST_CASE("exact vexptefp uses the console's table", "[codegen][vector]") {
   CHECK(Contains(EmitFunction("exp2_exact", kVexptefp, VectorMath::kExact),
                  "rex::ppc::simd::Exp2Estimate("));
+}
+
+REX_TEST_CASE("vmaxfp and vminfp keep a NaN operand only when exact", "[codegen][vector]") {
+  constexpr std::string_view kOperands =
+      "(simde_mm_load_ps(ctx.v3.f32), simde_mm_load_ps(ctx.v4.f32)));";
+  const auto expect = [&](std::string_view name, u32 word, VectorMath mode,
+                          std::string_view function) {
+    const std::string code = EmitFunction(name, word, mode);
+    CAPTURE(code);
+    CHECK(Contains(code, "simde_mm_store_ps(ctx.v1.f32, rex::ppc::simd::" + std::string(function) +
+                             std::string(kOperands)));
+  };
+  expect("max_fast", kVmaxfp, VectorMath::kFast, "Maximum");
+  expect("max_exact", kVmaxfp, VectorMath::kExact, "MaximumExact");
+  expect("min_fast", kVminfp, VectorMath::kFast, "Minimum");
+  expect("min_exact", kVminfp, VectorMath::kExact, "MinimumExact");
 }

@@ -33,25 +33,8 @@ case rand_fpu_round3.s b616553df8f6  # test_fnmsub_rn3_rand_3: fnmadd/fnmsub neg
 case rand_fpu_round3.s bcf7e1c68052  # test_fnmsub_rn3_rand_13: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
 case rand_fpu_round3.s c099df9f38e5  # test_fnmsub_rn3_rand_5: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
 case rand_fpu_round3.s db9dfaca8fb4  # test_fnmadd_rn3_rand_1: fnmadd/fnmsub negate a NaN result; Power ISA Book I 4.6.6 text: a NaN result is not negated (hardware behaviour unverified)
-case rand_vmx_float.s 00a2682270cf  # test_vmaxfp128_ieee_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 020ce2177e09  # test_vmaxfp128_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 1268e503fe8f  # test_vmaxfp_nj_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 41c8e3293e29  # test_vmaxfp_nj_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 46fbb5b4dd47  # test_vminfp128_ieee_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 574ef24ec8e5  # test_vmaxfp_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 5d2149da68d1  # test_vmaxfp_ieee_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
 case rand_vmx_float.s 5f3d3f1799c8  # test_vmulfp128_nj_rand_6: invalid operation (inf-inf, 0*inf, 0/0): host default NaN is negative 0xFFF8.../0xFFC0...; Power ISA Book I 4.5.1 gives 0x7FF8... (Xenon hardware unverified)
-case rand_vmx_float.s 6cd8fd6294b6  # test_vminfp_ieee_rand_0: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 725252509e05  # test_vmaxfp_nj_rand_2: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 7b811fbb248f  # test_vminfp_nj_rand_5: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 7ff01dce54ec  # test_vminfp_nj_rand_2: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s 91f038cb0df5  # test_vminfp128_ieee_rand_6: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s b0803baa16e6  # test_vminfp_nj_rand_4: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s b5764a562fc4  # test_vmaxfp_ieee_rand_3: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s caa1e9905c3d  # test_vmaxfp128_ieee_rand_6: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s e1cc8359ecf8  # test_vmaxfp128_ieee_rand_0: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-case rand_vmx_float.s f54cba8f2ecd  # test_vmaxfp128_nj_rand_1: NaN operand: host max/min returns the second operand; AltiVec PEM vmaxfp/vminfp: a NaN operand gives that NaN (Xenon behaviour unverified)
-expect 45
+expect 28
 
 # Gaps of the opt-out codegen only (vmx_round_nearest = false; the default is on since 2026-12-18): the cases stay in
 # the file with `#_ REQUIRES vmx_round_nearest`; the default set (ppc.*) runs them, the opt-out set (ppc_off.*)
