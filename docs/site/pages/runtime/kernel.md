@@ -73,6 +73,8 @@ Each guest thread is a host thread. A `KernelThread`, from `rex/kernel/object/ke
 
 A new thread starts with every register at 0 except those the kernel sets, such as r1 and r13. `REX_THREAD_CLEAR_REGISTERS=0` in the environment leaves old host memory in the upper seven bytes of the 64 bit registers, as earlier versions did (diagnostic).
 
+With `runtime.ignore_thread_priorities` on, the default, neither the priority flags of `ExCreateThread` nor a later priority call reaches the host thread. On Linux a host priority is a real time one (`SCHED_FIFO`), which only a process with the right to it gets, such as one that runs as root. `REX_CREATE_PRIORITY_SETTING=0` in the environment passes the creation flags on whatever the setting says, as earlier versions did (diagnostic).
+
 See [Thread List](../appendix/thread-list.md) for every thread of the process.
 
 ### Stopping a Thread

@@ -13,11 +13,13 @@
 #include <atomic>
 #include <bit>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
 #include <format>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/chrono.h>
@@ -63,6 +65,18 @@ void FreeAPC(GuestAddressSpace* memory, u32 address) {
   if (!memory->GetPool().Free(address)) {
     memory->SystemHeapFree(address);
   }
+}
+
+/**
+ * False when REX_CREATE_PRIORITY_SETTING=0: a priority creation flag reaches the host whatever
+ * runtime.ignore_thread_priorities says, as earlier versions did (kill switch).
+ */
+bool CreationPriorityFollowsSetting() {
+  static const bool kEnabled = [] {
+    const char* value = std::getenv("REX_CREATE_PRIORITY_SETTING");
+    return !(value && std::string_view(value) == "0");
+  }();
+  return kEnabled;
 }
 
 }  // namespace
@@ -512,7 +526,14 @@ X_STATUS KernelThread::Create() {
   }
 
   if (creation_params_.creation_flags & 0x60) {
-    thread_->SetPriority(creation_params_.creation_flags & 0x20 ? 1 : 0);
+    const bool raised = (creation_params_.creation_flags & 0x20) != 0;
+    if (!CreationPriorityFollowsSetting()) {
+      thread_->SetPriority(raised ? 1 : 0);
+    } else if (raised && !GetRuntimeSettings().ignore_thread_priorities.Get()) {
+      // A new thread already has the normal priority that flag 0x40 alone asks for. On POSIX any
+      // call makes the thread a real time one, ahead of every thread that has no flag.
+      thread_->SetPriority(rex::platform::ThreadPriority::kAboveNormal);
+    }
   }
 
   SetActiveCPU(cpu_index);
