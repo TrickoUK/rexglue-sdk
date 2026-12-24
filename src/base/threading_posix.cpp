@@ -1105,10 +1105,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
   }
 
   void SetOnce(std::chrono::steady_clock::time_point due_time, std::function<void()> opt_callback) {
-    Cancel();
-
-    std::lock_guard<std::mutex> lock(mutex_);
-
+    const std::unique_lock<std::mutex> lock = LockDisarmed();
     callback_ = std::move(opt_callback);
     signal_ = false;
     wait_item_ = QueueTimerOnce(&CompletionRoutine, this, due_time);
@@ -1116,24 +1113,16 @@ class PosixCondition<Timer> : public PosixConditionBase {
 
   void SetRepeating(std::chrono::steady_clock::time_point due_time,
                     std::chrono::milliseconds period, std::function<void()> opt_callback) {
-    Cancel();
-
-    std::lock_guard<std::mutex> lock(mutex_);
-
+    const std::unique_lock<std::mutex> lock = LockDisarmed();
     callback_ = std::move(opt_callback);
     signal_ = false;
     wait_item_ = QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
   }
 
-  void Cancel() {
-    if (auto wait_item = wait_item_.lock()) {
-      wait_item->Disarm();
-    }
-  }
+  void Cancel() { (void)LockDisarmed(); }
 
   void Reset() {
-    Cancel();
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::unique_lock<std::mutex> lock = LockDisarmed();
     callback_ = nullptr;
     signal_ = false;
   }
@@ -1144,6 +1133,25 @@ class PosixCondition<Timer> : public PosixConditionBase {
   }
 
  private:
+  /**
+   * Disarms the queued item, if any, and returns mutex_ locked with no item armed. The item is
+   * disarmed with mutex_ free, as that waits for its callback, which takes mutex_. An item that
+   * another thread queued in between is disarmed too, so none is ever replaced while armed.
+   */
+  std::unique_lock<std::mutex> LockDisarmed() {
+    std::shared_ptr<TimerQueueWaitItem> disarmed;
+    for (;;) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      std::shared_ptr<TimerQueueWaitItem> item = wait_item_.lock();
+      if (!item || item == disarmed) {
+        return lock;
+      }
+      lock.unlock();
+      item->Disarm();
+      disarmed = std::move(item);
+    }
+  }
+
   static void CompletionRoutine(void* userdata) {
     REX_ASSERT(userdata != nullptr);
     auto timer = reinterpret_cast<PosixCondition<Timer>*>(userdata);
@@ -1164,8 +1172,8 @@ class PosixCondition<Timer> : public PosixConditionBase {
       signal_ = false;
     }
   }
-  std::weak_ptr<TimerQueueWaitItem> wait_item_;
-  std::function<void()> callback_;
+  std::weak_ptr<TimerQueueWaitItem> wait_item_; /**< Protected by mutex_. */
+  std::function<void()> callback_;              /**< Protected by mutex_. */
   bool signal_; /**< Protected by mutex_. */
   const bool manual_reset_;
 };
@@ -2234,6 +2242,7 @@ class PosixTimer : public PosixConditionHandle<Timer> {
     handle_.Reset();
     return true;
   }
+  bool SignalNow() override { return handle_.Signal(); }
 };
 
 std::unique_ptr<Timer> Timer::CreateManualResetTimer() {

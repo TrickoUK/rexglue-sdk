@@ -192,6 +192,12 @@ class REX_API Timer : public WaitHandle {
 
   /** Stops the timer, discards pending callbacks and clears the signal. */
   virtual bool Reset() = 0;
+
+  /**
+   * Signals the timer now, as its expiry does. A Cancel that follows leaves it signaled. On Windows
+   * this replaces the due time and the callback of an armed timer.
+   */
+  virtual bool SignalNow() = 0;
 };
 
 namespace detail {

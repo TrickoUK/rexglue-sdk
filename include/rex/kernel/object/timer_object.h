@@ -27,6 +27,7 @@
 #include <rex/kernel/types/thread.h>
 #include <rex/module.h>
 #include <rex/platform.h>
+#include <rex/platform/lock_order.h>
 #include <rex/platform/sync.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/timer.h>
@@ -42,6 +43,11 @@ class TitleRuntime;
 
 namespace rex::kernel {
 
+/**
+ * A timer. Set, SetKTimer, Cancel and CancelKTimer may run on several threads at once: one lock
+ * makes each of them a single step, as the dispatcher lock does on the console. The expiry callback
+ * never takes that lock, since they wait for it with the lock held (see Disarm in the source file).
+ */
 struct TimerObject {
   /**
    * Constructs a timer of a type.
@@ -54,6 +60,8 @@ struct TimerObject {
 
   /** Host timer that signals the object when it expires. */
   PublishedPtr<rex::platform::Timer> timer;
+  /** Makes setting and canceling one step each. Guards the fields below. */
+  rex::platform::RankedMutex mutex{rex::platform::lock_rank::kObjectState};
   /** Pending expiry entry the dispatcher tracks, expired when the timer is canceled. */
   std::weak_ptr<rex::platform::TimerQueueWaitItem> expiry;
   /** ID of the thread that armed the timer, the thread its completion routine runs on. */
@@ -62,17 +70,25 @@ struct TimerObject {
   u32 callback_routine_arg = 0;
 
   /**
-   * Arms a KTIMER that queues its DPC when it expires.
+   * Arms a KTIMER that queues its DPC when it expires, and fills in its fields.
    *
    * @param runtime The runtime that owns the dispatcher.
    * @param ktimer Address of the title's KTIMER.
    * @param due_time A negative relative time in 100 nanosecond ticks, or an absolute file time.
    * @param period_ms The repeat period in milliseconds, 0 for a single shot.
    * @param dpc Address of the title's KDPC, 0 for none.
-   * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
+   * @return True when the timer was set before the call.
    */
-  REX_KERNEL_API X_STATUS SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u32 period_ms,
-                                 u32 dpc);
+  REX_KERNEL_API bool SetKTimer(TitleRuntime& runtime, u32 ktimer, i64 due_time, u32 period_ms,
+                                u32 dpc);
+
+  /**
+   * Cancels a KTIMER. A timer that already expired stays signaled.
+   *
+   * @param ktimer The title's KTIMER.
+   * @return True when the timer was set before the call. It does not expire after that.
+   */
+  REX_KERNEL_API bool CancelKTimer(X_KTIMER& ktimer);
 
   /**
    * Arms a timer. A completion routine runs as an APC on the calling thread.

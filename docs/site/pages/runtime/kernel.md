@@ -164,6 +164,8 @@ A DPC, a deferred procedure call, is a routine that the kernel queues to run lat
 - `Remove` removes a queued DPC and returns whether it was queued.
 - `Drain` runs the queued DPCs one at a time at dispatch IRQL. It does nothing inside an interrupt or a DPC, on a thread without guest thread state, or while another thread drains.
 
+Setting and canceling a timer are one step each, whatever other threads do with the same timer. A cancel that reports a set timer means that it will not expire, and a timer that expired before the cancel stays signaled. `REX_TIMER_LOCK=0` in the environment turns this off for the timers of the game, as in earlier versions; the host timer under them keeps its own lock (diagnostic).
+
 ## Guest Audio
 
 The audio part of `rexkernel` serves the XAudio and XMA kernel exports and passes the frames of the game to the audio system of the app. It does not play sound. See [Guest Audio](../devices/audio.md#guest-audio).

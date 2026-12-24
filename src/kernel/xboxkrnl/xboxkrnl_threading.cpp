@@ -880,18 +880,10 @@ u32 ArmKeTimer(GuestPtrT<X_KTIMER> timer, i64 due_time, u32 period_ms, GuestPtrT
   if (!object) {
     return 0;
   }
-  (void)object->Cancel();
-  const u32 was_set = timer->header.inserted;
-  timer->header.inserted = 1;
-  timer->header.signal_state = 0;
-  timer->due_time = static_cast<u64>(due_time);
-  timer->period = period_ms;
-  timer->dpc = dpc.GetGuestAddress();
-  if (XFAILED(object->SetDPC(runtime, timer.GetGuestAddress(), due_time, period_ms,
-                             dpc.GetGuestAddress()))) {
-    timer->header.inserted = 0;
-  }
-  return was_set ? 1 : 0;
+  return object->SetKTimer(runtime, timer.GetGuestAddress(), due_time, period_ms,
+                           dpc.GetGuestAddress())
+             ? 1
+             : 0;
 }
 
 }  // namespace
@@ -908,7 +900,7 @@ u32 KeSetTimer_entry(GuestPtrT<X_KTIMER> timer, i64 due_time, GuestPtrT<X_KDPC> 
 u32 KeCancelTimer_entry(GuestPtrT<X_KTIMER> timer) {
   auto object = kernel::GetCurrent().GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
   if (object) {
-    (void)object->Cancel();
+    return object->CancelKTimer(*timer) ? 1 : 0;
   }
   const u32 was_set = timer->header.inserted;
   timer->header.inserted = 0;

@@ -515,6 +515,8 @@ class Win32Timer : public Win32Handle<Timer> {
            CancelWaitableTimer(handle_);
   }
 
+  bool SignalNow() override { return SetOnceAfter(rex::HundredNanoseconds(0), nullptr); }
+
  private:
   static void CompletionRoutine(Win32Timer* timer, [[maybe_unused]] DWORD timer_low,
                                 [[maybe_unused]] DWORD timer_high) {
