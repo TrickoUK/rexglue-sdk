@@ -43,6 +43,7 @@
 
 #include <rex/kernel/types/status.h>
 #include <rex/utility.h>
+#include "base/env_switch.h"
 #include "kernel/physical_heap_observer.h"
 #include "kernel/settings_access.h"
 #include "kernel/write_watch_test_hook.h"
@@ -1895,6 +1896,19 @@ bool BaseHeap::CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_pag
   return true;
 }
 
+namespace {
+
+/**
+ * False when REX_PROTECT_OLD_FROM_TABLE=0: Protect reports the protection of the host mapping,
+ * which knows no caching flags and is read only for a write watched page (kill switch).
+ */
+bool ReadsOldProtectFromPageTable() {
+  static const bool kEnabled = ReadEnvSwitch("REX_PROTECT_OLD_FROM_TABLE");
+  return kEnabled;
+}
+
+}  // namespace
+
 bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protect) {
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
@@ -1902,6 +1916,11 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
   u32 end_page_number;
   if (!CheckProtectRangeLocked(address, size, &start_page_number, &end_page_number)) {
     return false;
+  }
+
+  if (old_protect && ReadsOldProtectFromPageTable()) {
+    *old_protect = page_table_[start_page_number].current_protect;
+    old_protect = nullptr;
   }
 
   // Guest pages smaller than host pages are reconciled after the page table update.

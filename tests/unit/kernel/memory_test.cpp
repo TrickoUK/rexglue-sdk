@@ -10,9 +10,13 @@
 
 #include "rex_test.h"
 
+#include <utility>
+
+#include <rex/kernel/heap.h>
 #include <rex/kernel/types/status.h>
 
 #include "kernel_fixture.h"
+#include "kernel/title_state.h"
 
 using rex::test::Caller;
 using rex::test::KernelFixture;
@@ -356,6 +360,41 @@ REX_TEST_CASE("memory: a reserve over an allocation conflicts and a commit keeps
     CHECK(c.Load32(base) == 0);
 
     c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}
+
+REX_TEST_CASE("memory: a protection change returns the page's own old protection",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    using namespace rex::kernel;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, kPageSize);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit | kMemReserve, kPageReadWrite, 0}) == 0);
+    const u32 address = c.Load32(base_ptr);
+    BaseHeap* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeap(address);
+    REQUIRE(heap);
+    constexpr u32 kReadWrite = kMemoryProtectRead | kMemoryProtectWrite;
+    u32 expected = kReadWrite;
+    for (const u32 protect :
+         {kReadWrite | kMemoryProtectNoCache, u32{kMemoryProtectRead},
+          kReadWrite | kMemoryProtectWriteCombine, u32{kMemoryProtectNoAccess}, kReadWrite}) {
+      u32 old_protect = 0xFFFFFFFF;
+      REQUIRE(heap->Protect(address, kPageSize, protect, &old_protect));
+      CHECK(old_protect == expected);
+      expected = protect;
+    }
+    const u32 old_ptr = c.Alloc(4);
+    for (const auto& [protect, old_protect] :
+         {std::pair{kPageReadOnly, kPageReadWrite}, std::pair{kPageReadWrite, kPageReadOnly}}) {
+      CHECK(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, protect, old_ptr, 0}) == 0);
+      CHECK(c.Load32(old_ptr) == old_protect);
+    }
     c.Store32(size_ptr, 0);
     CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
   });
