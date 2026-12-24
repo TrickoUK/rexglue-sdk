@@ -15,7 +15,9 @@
 #include <fstream>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_joystick.h>
 
 #include <rex/driver.h>
@@ -449,4 +451,52 @@ REX_TEST_CASE("sdl3 an empty hid.sdl.only_device opens the virtual pad", "[hid][
 REX_TEST_CASE("sdl3 REXHID_SDL_ONLY_DEVICE=0 ignores hid.sdl.only_device", "[hid][sdl3]") {
   rex::test::ScopedEnv off("REXHID_SDL_ONLY_DEVICE", "0");
   CHECK(VirtualPadListedWithOnlyDevice("/dev/input/rex-test-no-such-pad"));
+}
+
+namespace {
+
+// Refuses the UI thread once stopped, as an app does whose window system ended first.
+class StoppedContext final : public rex::IDriverContext {
+ public:
+  rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
+  rex::ILogger& GetLogger() override { return REX_LOGGER(); }
+  rex::Result<void> RunOnUIThread(rex::MoveOnlyFunction<void()> fn) override {
+    if (stopped) {
+      return rex::Err(rex::ErrorCategory::kRuntime, "the UI system stopped");
+    }
+    fn();
+    return rex::Ok();
+  }
+  void PostToUIThread(rex::MoveOnlyFunction<void()>) override {}
+
+  bool stopped = false;
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 no event reaches the driver after a shutdown without UI thread",
+                     "[hid][sdl3]") {
+  auto driver = Create();
+  REQUIRE(driver);
+  StoppedContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  context.stopped = true;
+  driver->Shutdown();
+  // The subsystems the shutdown could not stop.
+  const rex::ScopeGuard quit([] {
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+  });
+
+  // The driver flushes the queue of SDL every 64 events it sees, so all of them stay without it.
+  constexpr int kEvents = 200;
+  SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
+  for (int i = 0; i < kEvents; ++i) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_JOYSTICK_BALL_MOTION;
+    REQUIRE(SDL_PushEvent(&event));
+  }
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_JOYSTICK_BALL_MOTION,
+                       SDL_EVENT_JOYSTICK_BALL_MOTION) == kEvents);
+  SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
 }

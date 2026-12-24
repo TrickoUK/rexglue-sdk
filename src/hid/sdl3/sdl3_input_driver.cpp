@@ -566,6 +566,11 @@ void SDL3InputDriver::Shutdown() {
   });
   if (!ran) {
     REXHID_WARN("SDL input was not stopped, {}", ran.error().message);
+    // SDL keeps the subsystems, but must not keep the state: it is freed here. SDL takes this call
+    // from any thread, and returns once no watch runs.
+    if (state->events_up) {
+      SDL_RemoveEventWatch(&State::EventWatch, state.get());
+    }
   }
 }
 
