@@ -360,15 +360,17 @@ bool Build<PPC_INST_MTMSRD>(BuilderContext& ctx) {
 // FPSCR fields are numbered from the most significant end: field 0 is FX, FEX, VX, OX (bits 0-3,
 // the 0xF0000000 nibble), field 7 is XE, NI and RN (bits 28-31, the 0xF nibble). The model keeps RN
 // only (fpscr.StoreToHost and LoadFromHost); writes to the other fields change nothing it holds.
-// Writes that set a bit it does not keep (NI, the exception enables and status bits) and the record
-// forms (CR1 from FX, FEX, VX, OX) get a codegen warning, since the generated code drops them.
+// Writes that set a bit it does not keep (NI, the exception enables and status bits) get a codegen
+// warning, since the generated code drops them. So do the record forms, which copy FX, FEX, VX and OX
+// to CR1: it is cleared, as those bits are always 0 in the model.
 
 namespace {
 
-void WarnFpscrRecordForm(BuilderContext& ctx) {
+void EmitFpscrRecordForm(BuilderContext& ctx) {
   if (IsRecordForm(ctx.insn)) {
-    REXCG_WARN("{} at 0x{:08X}: CR1 is not set (FPSCR FX, FEX, VX and OX are not modelled)",
+    REXCG_WARN("{} at 0x{:08X}: CR1 is cleared (FPSCR FX, FEX, VX and OX are not modelled)",
                ctx.insn.opcode->name, ctx.base);
+    ctx.Println("\t{}.SetRaw(0);", ctx.CR(1));
   }
 }
 
@@ -383,7 +385,7 @@ bool Build<PPC_INST_MTFSF>(BuilderContext& ctx) {
     if (fm & (0x80u >> j))
       mask |= 0xF0000000u >> (4 * j);
   }
-  WarnFpscrRecordForm(ctx);
+  EmitFpscrRecordForm(ctx);
   if (mask == 0xFFFFFFFF) {
     ctx.Println("\tctx.fpscr.StoreToHost({}.u32);", ctx.F(ctx.insn.operands[1]));
   } else {
@@ -399,7 +401,7 @@ bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
   u32 bf = ctx.insn.operands[0];
   u32 imm = ctx.insn.operands[1];
   u32 w = ctx.insn.operands[2];
-  WarnFpscrRecordForm(ctx);
+  EmitFpscrRecordForm(ctx);
   // Field 7 holds RN in its low two bits; W = 1 names fields the 32-bit FPSCR does not have
   if (bf == 7 && w == 0) {
     ctx.Println("\tctx.fpscr.StoreToHost({});", imm & 3);
@@ -417,7 +419,7 @@ bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
   u32 bt = ctx.insn.operands[0];
-  WarnFpscrRecordForm(ctx);
+  EmitFpscrRecordForm(ctx);
   // Bits 30 and 31 are RN (2 and 1 in the field value); the other bits are always 0 in the model
   if (bt == 30 || bt == 31)
     ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~{}u);", 1u << (31 - bt));
@@ -427,7 +429,7 @@ bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx) {
   u32 bt = ctx.insn.operands[0];
-  WarnFpscrRecordForm(ctx);
+  EmitFpscrRecordForm(ctx);
   if (bt == 30 || bt == 31) {
     ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | {}u);", 1u << (31 - bt));
   } else {

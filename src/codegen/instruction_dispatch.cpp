@@ -11,6 +11,7 @@
 #include "builder/builder_context.h"
 #include "builder.h"
 
+#include <string_view>
 #include <unordered_map>
 
 #include <rex/logging/log_category.h>
@@ -579,6 +580,20 @@ static const std::unordered_map<int, Builder>& GetDispatchTable() {
   return kTable;
 }
 
+namespace {
+
+/**
+ * Reports a record form of a float instruction, which copies FPSCR status bits into CR1. The
+ * instructions that write FPSCR are left out: their builders clear CR1 and warn.
+ */
+bool SetsUnmodelledCR1(const ppc_insn& insn) {
+  const u32 primary = insn.instruction >> 26;
+  return (primary == 59 || primary == 63) && IsRecordForm(insn) &&
+         !std::string_view(insn.opcode->name).starts_with("mtfs");
+}
+
+}  // namespace
+
 /**
  * Emits the code for an instruction. An opcode with no builder emits REX_UNIMPLEMENTED.
  *
@@ -588,7 +603,16 @@ bool DispatchInstruction(int id, BuilderContext& ctx) {
   const auto& table = GetDispatchTable();
   auto it = table.find(id);
   if (it != table.end()) {
-    return it->second(ctx);
+    const bool built = it->second(ctx);
+    if (SetsUnmodelledCR1(ctx.insn)) {
+      // The four bits are always 0 in the model, as mffs reads them. That is right as long as no
+      // float exception was raised, and never the value an earlier compare left in CR1.
+      REXCG_ERROR("{} at 0x{:08X}: CR1 is cleared, FPSCR FX, FEX, VX and OX are not modelled. A "
+                  "branch on it misses float exceptions",
+                  ctx.insn.opcode->name, ctx.base);
+      ctx.Println("\t{}.SetRaw(0);", ctx.CR(1));
+    }
+    return built;
   }
 
   REXCG_WARN("Unimplemented: {} at 0x{:08X}", ctx.insn.opcode->name, ctx.base);

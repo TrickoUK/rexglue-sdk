@@ -132,3 +132,15 @@ REX_TEST_CASE("A counter branch inside its function stays a goto", "[codegen][br
   const auto tree = Generate({kNop, ConditionalBranch(16, 0, 1, 0), kBlr});
   CHECK(Has(tree, std::format("if (ctx.ctr.u32 != 0) goto loc_{:X};", Address(0))));
 }
+
+namespace {
+
+constexpr u32 kFadd = 0xFC22182A;  // fadd f1,f2,f3
+constexpr u32 kFaddRecord = kFadd | 1;
+
+}  // namespace
+
+REX_TEST_CASE("A float record form leaves no old value in CR1", "[codegen][record]") {
+  CHECK(Has(Generate({kFaddRecord, kBlr, kBlr}), "ctx.cr1.SetRaw(0);"));
+  CHECK_FALSE(Has(Generate({kFadd, kBlr, kBlr}), "cr1"));
+}
