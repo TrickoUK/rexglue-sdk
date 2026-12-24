@@ -242,17 +242,22 @@ REX_SHIM_FN(CreateFiber, u32, u32 dwStackSize, u32 lpStartAddress, MappedVoid lp
   fiber->stack_limit = stack_bottom;
   fiber->sp_save = initial_sp;
 
-  size_t host_stack =
-      std::max(static_cast<size_t>(guest_stack_size), static_cast<size_t>(256u * 1024u));
+  // As much as a guest thread has: recompiled code needs far more host stack than guest stack.
+  constexpr size_t kHostStackSize = size_t{16} * 1024 * 1024;
+  const size_t host_stack = std::max(static_cast<size_t>(guest_stack_size), kHostStackSize);
   auto args_owner = std::make_unique<FiberEntryData>(FiberEntryData{
       start_fn,
       buf_addr,
       &runtime,
   });
   auto* host_fiber = rex::platform::Fiber::Create(host_stack, FiberEntryPoint, args_owner.get());
-  if (host_fiber) {
-    std::ignore = args_owner.release();
+  if (!host_fiber) {
+    mem->SystemHeapFree(buf_addr);
+    FreeGuestStack(*mem, stack->alloc_base);
+    kthread->last_error = 8;
+    return 0;
   }
+  std::ignore = args_owner.release();
 
   runtime.GetThreadRegistry().RegisterFiber(
       buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr,

@@ -309,7 +309,6 @@ std::jthread Spawn(std::string_view name, F&& fn) {
 #endif
 #include <ucontext.h>
 #include <cstdint>
-#include <vector>
 #endif
 
 namespace rex::platform {
@@ -328,6 +327,7 @@ struct REX_API Fiber {
   /**
    * Creates a fiber with its own host stack. The first switch to it calls entry(arg).
    *
+   * @param stack_size The host stack in bytes. It takes memory only as far as it is used.
    * @return The new fiber, or null on failure.
    */
   static Fiber* Create(size_t stack_size, void (*entry)(void*), void* arg);
@@ -352,12 +352,20 @@ struct REX_API Fiber {
   bool is_thread_fiber_ = false;
 #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
   ucontext_t context_{};
-  std::vector<u8> stack_;
+  /** A mapping of its own, its lowest page without access so an overflow faults. */
+  u8* stack_ = nullptr;
+  size_t mapped_size_ = 0;
   void (*entry_)(void*) = nullptr;
   void* arg_ = nullptr;
   bool is_thread_fiber_ = false;
 
   static void Trampoline();
+
+ public:
+  Fiber() = default;
+  Fiber(const Fiber&) = delete;
+  Fiber& operator=(const Fiber&) = delete;
+  ~Fiber();
 #endif
 };
 

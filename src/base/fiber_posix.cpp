@@ -15,6 +15,11 @@
 #include <cassert>
 #include <memory>
 
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <rex/math.h>
+
 namespace rex::platform {
 
 namespace {
@@ -39,16 +44,36 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
   auto f = std::make_unique<Fiber>();
   f->entry_ = entry;
   f->arg_ = arg;
-  f->stack_.resize(stack_size);
+  const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  const size_t mapped_size = RoundUpNonZero(stack_size, page_size) + page_size;
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if defined(MAP_NORESERVE)
+  flags |= MAP_NORESERVE;
+#endif
+  void* const mapping = mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, flags, -1, 0);
+  if (mapping == MAP_FAILED) {
+    return nullptr;
+  }
+  f->stack_ = static_cast<u8*>(mapping);
+  f->mapped_size_ = mapped_size;
+  if (mprotect(mapping, page_size, PROT_NONE) != 0) {
+    return nullptr;
+  }
 
   if (getcontext(&f->context_) == -1) {
     return nullptr;
   }
-  f->context_.uc_stack.ss_sp = f->stack_.data();
-  f->context_.uc_stack.ss_size = f->stack_.size();
+  f->context_.uc_stack.ss_sp = f->stack_ + page_size;
+  f->context_.uc_stack.ss_size = mapped_size - page_size;
   f->context_.uc_link = nullptr;
   makecontext(&f->context_, &Fiber::Trampoline, 0);
   return f.release();
+}
+
+Fiber::~Fiber() {
+  if (stack_) {
+    munmap(stack_, mapped_size_);
+  }
 }
 
 /*static*/ void Fiber::Trampoline() {

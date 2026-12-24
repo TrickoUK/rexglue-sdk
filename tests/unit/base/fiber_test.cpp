@@ -14,6 +14,10 @@
 #include <latch>
 #include <thread>
 
+#if REX_PLATFORM_LINUX
+#include "base/proc_map.h"
+#endif
+
 using rex::platform::Fiber;
 
 // Fiber entry functions cannot capture closures, so these are globals.
@@ -65,3 +69,36 @@ REX_TEST_CASE(
   REQUIRE(current == mine);
   mine->Destroy();
 }
+
+#if REX_PLATFORM_LINUX
+
+static rex::u64 g_stack_address = 0;
+
+static void StackAddressFiber(void*) {
+  volatile char local = 0;
+  g_stack_address = reinterpret_cast<rex::u64>(&local);
+  Fiber::SwitchTo(g_main);
+}
+
+REX_TEST_CASE("rex::platform::Fiber has a page without access below its stack", "[base][fiber]") {
+  constexpr size_t kStackSize = size_t{256} * 1024;
+  g_main = Fiber::ConvertCurrentThread();
+  auto* f = Fiber::Create(kStackSize, StackAddressFiber, nullptr);
+  REQUIRE(f);
+  Fiber::SwitchTo(f);
+
+  rex::memory::ProcMapping stack;
+  REQUIRE(rex::memory::FindMapping(g_stack_address, stack));
+  CHECK(g_stack_address - stack.start > kStackSize / 2);
+  rex::memory::ProcMapping below;
+  REQUIRE(rex::memory::FindMapping(stack.start - 1, below));
+  CHECK(below.end == stack.start);
+  CHECK(below.perms[0] == '-');
+  CHECK(below.perms[1] == '-');
+
+  f->Destroy();
+  g_main->Destroy();
+  g_main = nullptr;
+}
+
+#endif
