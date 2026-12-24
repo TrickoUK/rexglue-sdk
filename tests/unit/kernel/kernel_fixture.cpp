@@ -11,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -96,6 +97,35 @@ std::vector<std::string> g_failures;
 void AddFailure(std::string failure) {
   std::lock_guard lock(g_failure_mutex);
   g_failures.push_back(std::move(failure));
+}
+
+/**
+ * Describes every host thread of the process, one line each: its state, the kernel function it
+ * sleeps in, and its time on a CPU and waiting for one. It tells a body that hangs from one that
+ * got too little CPU time. Empty on a system without /proc.
+ */
+std::string DescribeHostThreads() {
+  std::string text;
+  std::error_code error;
+  for (const auto& task : std::filesystem::directory_iterator("/proc/self/task", error)) {
+    const auto read_line = [&](const char* file) {
+      std::string line;
+      std::getline(std::ifstream(task.path() / file), line);
+      return line;
+    };
+    const std::string stat = read_line("stat");
+    const size_t name_end = stat.rfind(')');
+    const char state =
+        name_end != std::string::npos && name_end + 2 < stat.size() ? stat[name_end + 2] : '?';
+    unsigned long long on_cpu_ns = 0;
+    unsigned long long queued_ns = 0;
+    std::ifstream(task.path() / "schedstat") >> on_cpu_ns >> queued_ns;
+    text += "\n  " + task.path().filename().string() + " '" + read_line("comm") + "' state " +
+            state + " in " + read_line("wchan") + ", on a CPU " +
+            std::to_string(on_cpu_ns / 1000000) + " ms, waiting for one " +
+            std::to_string(queued_ns / 1000000) + " ms";
+  }
+  return text;
 }
 
 void CheckNoFailures() {
@@ -392,6 +422,9 @@ void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
   });
 
   const bool finished_in_time = finished.wait_for(timeout) == std::future_status::ready;
+  if (!finished_in_time) {
+    UNSCOPED_INFO("the body still runs, host threads:" << DescribeHostThreads());
+  }
   CHECK(finished_in_time);
   CheckNoFailures();
   if (finished_in_time) {
