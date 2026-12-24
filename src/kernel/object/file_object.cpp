@@ -24,7 +24,9 @@
 #include <rex/kernel/object/file_object.h>
 #include <rex/platform/sync.h>
 
+#include <algorithm>
 #include <span>
+#include "base/env_switch.h"
 #include "kernel/title_state.h"
 
 namespace rex::kernel {
@@ -46,6 +48,41 @@ void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file,
       pin->Queue(notification);
     }
   }
+}
+
+/** Returns how many bytes a read reaches in the file, which may end before the buffer does. */
+u32 ReachedLength(const filesystem::IFile& file, u64 offset, u32 length) {
+  const u64 size = file.GetInfo().size;
+  return offset >= size ? 0 : static_cast<u32>(std::min<u64>(length, size - offset));
+}
+
+/**
+ * True when every page of a buffer outside the physical heaps is committed and writable. The host
+ * read would fail there, or fault where a mount copies from memory. NT names the case
+ * STATUS_ACCESS_VIOLATION (NtReadFile in the WDK), as the check of the physical heaps does; that
+ * the console's kernel does too is not verified. Always true with REX_READ_BUFFER_CHECK=0 (kill
+ * switch).
+ *
+ * @param address The first byte, with length bytes that do not pass the end of the address space.
+ */
+bool IsWritableBuffer(GuestAddressSpace& memory, u32 address, u32 length) {
+  static const bool kChecked = ReadEnvSwitch("REX_READ_BUFFER_CHECK");
+  if (!kChecked) {
+    return true;
+  }
+  const u64 end = u64{address} + length;
+  for (u64 at = address; at < end;) {
+    BaseHeap* heap = memory.LookupHeap(static_cast<u32>(at));
+    u32 protect = 0;
+    u32 state = 0;
+    if (!heap || !heap->QueryProtect(static_cast<u32>(at), &protect, &state) ||
+        !(state & kMemoryAllocationCommit) ||
+        !(protect & (kMemoryProtectWrite | kMemoryProtectWriteCombine))) {
+      return false;
+    }
+    at += heap->GetPageSize() - (at - heap->GetHeapBase()) % heap->GetPageSize();
+  }
+  return true;
 }
 
 /** True for a file opened to append and not to write, whose every write goes to its end. */
@@ -89,6 +126,11 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
         if (buffer_physical_heap &&
             buffer_physical_heap->QueryRangeAccess(buffer_address, buffer_guest_high_address) !=
                 memory::PageAccess::kReadWrite) {
+          result = X_STATUS_ACCESS_VIOLATION;
+        } else if (!buffer_physical_heap &&
+                   !IsWritableBuffer(*memory, buffer_address, buffer_length) &&
+                   !IsWritableBuffer(*memory, buffer_address,
+                                     ReachedLength(*file, byte_offset, buffer_length))) {
           result = X_STATUS_ACCESS_VIOLATION;
         } else {
           auto read = file->Read(
