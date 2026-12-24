@@ -465,9 +465,10 @@ REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arriv
     const u32 short_wait = c.AllocQuad(-1000);
     int wrong = 0;
     int ended_by_apc = 0;
-    // A wait that no APC ends takes a millisecond, so a sender that gets little CPU time makes 10000
-    // rounds longer than the fixture waits. The rounds end early then, and the checks below tell a
-    // slow sender from one that no longer runs. A call that never returns still fails the fixture.
+    // A wait that no APC ends takes a millisecond, so a sender that gets little CPU time makes
+    // 10000 rounds longer than the fixture waits. The rounds end early then, and the checks below
+    // tell a slow sender from one that no longer runs. A call that never returns still fails the
+    // fixture.
     const auto rounds_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     int round = 0;
     for (; round < 10000 && std::chrono::steady_clock::now() < rounds_end; ++round) {
@@ -481,12 +482,14 @@ REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arriv
       wrong += c.Kernel("NtReleaseMutant", {mutant, 0}) != rex::kernel::X_STATUS_MUTANT_NOT_OWNED;
       wrong += c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, poll}) != 0;
     }
-    CAPTURE(round, ended_by_apc);
     const u32 sent_in_rounds = sent->load();
     const auto sender_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (sent->load() == sent_in_rounds && std::chrono::steady_clock::now() < sender_end) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while ((sent->load() == sent_in_rounds || ended_by_apc == 0) &&
+           std::chrono::steady_clock::now() < sender_end) {
+      ended_by_apc += c.Kernel("NtWaitForSingleObjectEx", {idle, 1, 1, short_wait}) ==
+                      rex::kernel::X_STATUS_USER_APC;
     }
+    CAPTURE(round, ended_by_apc);
     CHECK(sent->load() != sent_in_rounds);
     stop->store(true);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {sender, 1, 0, c.AllocQuad(-50000000)}) == 0);
@@ -504,7 +507,8 @@ REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arriv
   });
 }
 
-REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives", "[kernel][threads][apc]") {
+REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives",
+              "[kernel][threads][apc]") {
   static std::atomic<u32> g_apc_calls;
   g_apc_calls = 0;
   KernelFixture fixture;
@@ -525,9 +529,15 @@ REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives", "[k
     const u32 idle = c.Load32(handles + 4);
     const u32 waiter = c.Load32(handles + 8);
     // The sender queues a single APC per round, so no later one hides a wake-up that got lost.
+    using Clock = std::chrono::steady_clock;
+    struct Sent {
+      std::atomic<Clock::time_point> at{}; /**< Written before round. */
+      std::atomic<u32> round{0};           /**< The last round whose APC is queued. */
+    };
     auto asked = std::make_shared<std::atomic<u32>>(0);
+    auto sent = std::make_shared<Sent>();
     auto stop = std::make_shared<std::atomic<bool>>(false);
-    const u32 sender = c.Spawn([asked, stop, waiter, routine](Caller& s) {
+    const u32 sender = c.Spawn([asked, sent, stop, waiter, routine](Caller& s) {
       for (u32 round = 1;; ++round) {
         while (asked->load() < round) {
           if (stop->load()) {
@@ -536,26 +546,41 @@ REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives", "[k
           std::this_thread::yield();
         }
         // Moves the APC across the call, from before the look at the queue to inside the wait.
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::nanoseconds((round % 200) * 50);
-        while (std::chrono::steady_clock::now() < until) {
+        const auto until = Clock::now() + std::chrono::nanoseconds((round % 200) * 50);
+        while (Clock::now() < until) {
         }
         s.Kernel("NtQueueApcThread", {waiter, routine, 0, 0, 0});
+        sent->at.store(Clock::now());
+        sent->round.store(round);
       }
     });
-    const u32 long_wait = c.AllocQuad(-50000000);
-    const auto rounds_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    // A wait that slept through its APC still finds it when it times out, and then reports it as if
+    // it had been woken. Only the time since the APC was queued shows the lost wake-up.
+    const u32 long_wait = c.AllocQuad(-30000000);
+    constexpr auto kLate = std::chrono::milliseconds(1500);
+    const auto rounds_end = Clock::now() + std::chrono::seconds(5);
     u32 round = 0;
+    int wrong = 0;
     bool lost = false;
-    while (!lost && round < 10000 && std::chrono::steady_clock::now() < rounds_end) {
+    bool sender_stuck = false;
+    while (!lost && !sender_stuck && round < 10000 && Clock::now() < rounds_end) {
       asked->store(++round);
+      const auto sender_end = Clock::now() + std::chrono::seconds(5);
       // The wake-up of an APC that an earlier call delivered can end a call too.
-      while (!lost && g_apc_calls.load() < round) {
-        lost = c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 1, 1, long_wait}) !=
-               rex::kernel::X_STATUS_USER_APC;
+      while (!lost && !sender_stuck && g_apc_calls.load() < round) {
+        const u32 status =
+            c.Kernel("NtSignalAndWaitForSingleObjectEx", {event, idle, 1, 1, long_wait});
+        const auto now = Clock::now();
+        wrong += status != rex::kernel::X_STATUS_USER_APC &&
+                 status != rex::kernel::X_STATUS_TIMEOUT;
+        const bool queued = sent->round.load() == round;
+        lost = queued && now - sent->at.load() > kLate;
+        sender_stuck = !queued && g_apc_calls.load() < round && now > sender_end;
       }
     }
     CAPTURE(round);
+    CHECK(wrong == 0);
+    CHECK_FALSE(sender_stuck);
     CHECK_FALSE(lost);
     CHECK(g_apc_calls.load() == round);
     stop->store(true);
