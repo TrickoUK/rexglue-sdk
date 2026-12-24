@@ -72,6 +72,7 @@ struct XMAContextStats {
   u64 no_input_stops = 0;    /**< error_status 4, a split frame with no next packet */
   u64 stalls = 0;            /**< Kicks that ended because decoding made no progress */
   u64 codec_reinits = 0;
+  u64 refused_kicks = 0;     /**< Kicks with an output offset outside the buffer */
   u32 sample_rate = 0;
   u32 channels = 0;
   u32 subframe_decode_count = 0;

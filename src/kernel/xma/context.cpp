@@ -19,6 +19,7 @@
 #include <format>
 
 #include "kernel/xma/context.h"
+#include "base/env_switch.h"
 #include "apu/wav_writer.h"
 #include "kernel/xma/decoder.h"
 #include "kernel/xma/packet.h"
@@ -122,12 +123,17 @@ bool XMAContext::Work() {
     return true;
   }
 
-  if (data.output_buffer_write_offset > data.output_buffer_block_count ||
-      data.output_buffer_read_offset > data.output_buffer_block_count) {
-    // The ring would copy outside the buffer. The title set this up wrong, so nothing is written.
-    REXAPU_ERROR("XMAContext {}: output offsets {} (write) and {} (read) are outside {} blocks",
-                 GetID(), u32{data.output_buffer_write_offset},
-                 u32{data.output_buffer_read_offset}, u32{data.output_buffer_block_count});
+  // With REX_XMA_OUTPUT_BOUNDS=0 the ring copies outside the buffer (kill switch).
+  static const bool kChecksOffsets = ReadEnvSwitch("REX_XMA_OUTPUT_BOUNDS");
+  if (kChecksOffsets && (data.output_buffer_write_offset > data.output_buffer_block_count ||
+                         data.output_buffer_read_offset > data.output_buffer_block_count)) {
+    // The title set this up wrong, so nothing is written.
+    if (++stats_.refused_kicks == 1) {
+      REXAPU_ERROR("XMAContext {}: output offsets {} (write) and {} (read) are outside {} blocks, "
+                   "later ones are only counted",
+                   GetID(), u32{data.output_buffer_write_offset},
+                   u32{data.output_buffer_read_offset}, u32{data.output_buffer_block_count});
+    }
     return true;
   }
 
@@ -383,6 +389,15 @@ PacketFrame XMAContext::GetPacketInfo(u8* packet, u32 frame_offset) {
   return ParsePacketFrames(packet, frame_offset, Options().split_header);
 }
 
+/**
+ * Returns the size from which a frame counts as one, that of its own header. It is 1 with
+ * REX_XMA_SHORT_FRAMES=0 (kill switch).
+ */
+static u64 SmallestFrameSize() {
+  static const bool kRefusesShort = ReadEnvSwitch("REX_XMA_SHORT_FRAMES");
+  return kRefusesShort ? XMAContext::kBitsPerFrameHeader : 1;
+}
+
 PacketFrame XMAContext::ParsePacketFrames(const u8* packet, u32 frame_offset, bool split_header) {
   PacketFrame packet_info = {};
 
@@ -413,7 +428,7 @@ PacketFrame XMAContext::ParsePacketFrames(const u8* packet, u32 frame_offset, bo
 
     const u64 frame_size = stream.Peek(kBitsPerFrameHeader);
     // A size counts its own header, so a smaller one is no frame, like 0.
-    if (frame_size < kBitsPerFrameHeader || frame_size == xma::kMaxFrameLength) {
+    if (frame_size < SmallestFrameSize() || frame_size == xma::kMaxFrameLength) {
       break;
     }
 
@@ -474,6 +489,12 @@ void XMAContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
 u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
   if (!current_frame_remaining_subframes_) {
     return 0;
+  }
+
+  // With REX_XMA_FRAME_CHANNELS=0 the rest of a frame has the channels set now (kill switch).
+  static const bool kKeepsChannels = ReadEnvSwitch("REX_XMA_FRAME_CHANNELS");
+  if (!kKeepsChannels) {
+    raw_frame_is_stereo_ = static_cast<u8>(data->is_stereo);
   }
 
   if (loop_frame_output_limit_ > 0) {
@@ -711,7 +732,7 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
       return;
     }
     packet_info.current_frame_size =
-        frame_size < kBitsPerFrameHeader ? 0 : static_cast<u32>(frame_size);
+        frame_size < SmallestFrameSize() ? 0 : static_cast<u32>(frame_size);
   }
 
   memory::BitStream stream(current_input_buffer,
@@ -968,13 +989,13 @@ void XMAContext::LogStatsLocked(const char* reason) {
   REXAPU_INFO(
       "XMA ctx {} [{}] {} Hz {}ch sdc {} pad {} out_blocks {} loop {} | kicks {} frames {} "
       "fail {} blocks {} loops {} swaps {} skipFF {} substream {} xma2 {} xma1 {} nodata {} "
-      "stalls {} reinit {} | output {:.0f}% of real time since the last line | ch0 rms {:.1f} "
+      "stalls {} reinit {} refused {} | output {:.0f}% of real time since the last line | ch0 rms {:.1f} "
       "dBFS peak {:.3f} zcr {:.3f}",
       GetID(), reason, t.sample_rate, t.channels, t.subframe_decode_count, t.output_padding,
       t.output_blocks, t.loop_count, t.kicks, t.frames_decoded, t.decode_failures,
       t.blocks_written, t.loop_jumps, t.buffer_swaps, t.full_skip_packets, t.substream_packets,
-      t.xma2_packets, t.xma1_packets, t.no_input_stops, t.stalls, t.codec_reinits, realtime,
-      rms_db, signal_peak_, zcr);
+      t.xma2_packets, t.xma1_packets, t.no_input_stops, t.stalls, t.codec_reinits,
+      t.refused_kicks, realtime, rms_db, signal_peak_, zcr);
   logged_stats_ = stats_;
   logged_time_ = now;
 }
