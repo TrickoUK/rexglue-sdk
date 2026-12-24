@@ -29,12 +29,34 @@ u64 ToFileTime(time_t seconds) {
       WinSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
 }
 
-HostFileStat FromStat(std::filesystem::path name, const struct stat& st) {
+/**
+ * Returns the creation time of a file, or the time of its last status change where the file system
+ * keeps none. A write, a rename or a new mode moves the latter. Always the latter with
+ * REX_FILE_BIRTH_TIME=0 (kill switch).
+ */
+u64 CreateTime([[maybe_unused]] const std::filesystem::path& path, const struct stat& st) {
+  static const bool kReadsBirthTime = ReadEnvSwitch("REX_FILE_BIRTH_TIME");
+  if (kReadsBirthTime) {
+#if defined(__APPLE__)
+    return ToFileTime(st.st_birthtimespec.tv_sec);
+#elif defined(STATX_BTIME)
+    struct statx extended{};
+    if (statx(AT_FDCWD, path.c_str(), AT_STATX_DONT_SYNC, STATX_BTIME, &extended) == 0 &&
+        (extended.stx_mask & STATX_BTIME) != 0) {
+      return ToFileTime(static_cast<time_t>(extended.stx_btime.tv_sec));
+    }
+#endif
+  }
+  return ToFileTime(st.st_ctime);
+}
+
+HostFileStat FromStat(std::filesystem::path name, const std::filesystem::path& path,
+                      const struct stat& st) {
   HostFileStat info;
   info.name = std::move(name);
   info.directory = S_ISDIR(st.st_mode);
   info.size = info.directory ? 0 : static_cast<u64>(st.st_size);
-  info.create_time = ToFileTime(st.st_ctime);
+  info.create_time = CreateTime(path, st);
   info.access_time = ToFileTime(st.st_atime);
   info.write_time = ToFileTime(st.st_mtime);
   info.device = static_cast<u64>(st.st_dev);
@@ -239,10 +261,10 @@ std::optional<HostFileStat> HostStat(const std::filesystem::path& path) {
   // canonical returns the name as the folder stores it, which path.filename() does not on macOS.
   std::error_code ec;
   if (const std::filesystem::path stored = std::filesystem::canonical(path, ec); !ec) {
-    return FromStat(stored.filename(), st);
+    return FromStat(stored.filename(), path, st);
   }
 #endif
-  return FromStat(path.filename(), st);
+  return FromStat(path.filename(), path, st);
 }
 
 std::vector<HostFileStat> HostList(const std::filesystem::path& path) {
@@ -255,11 +277,12 @@ std::vector<HostFileStat> HostList(const std::filesystem::path& path) {
     if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
       continue;
     }
+    const std::filesystem::path child = path / entry->d_name;
     struct stat st{};
-    if (stat((path / entry->d_name).c_str(), &st) != 0) {
+    if (stat(child.c_str(), &st) != 0) {
       continue;
     }
-    result.push_back(FromStat(entry->d_name, st));
+    result.push_back(FromStat(entry->d_name, child, st));
   }
   closedir(dir);
   return result;

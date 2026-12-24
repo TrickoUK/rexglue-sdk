@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <optional>
 #include <string_view>
@@ -25,7 +26,10 @@
 #include <share.h>
 #else
 #include <csignal>
+
+#include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 #include "filesystem/full_transfer.h"
 #endif
@@ -275,6 +279,29 @@ REX_TEST_CASE("a write the host cannot finish is an error", "[filesystem][host]"
   CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
   std::signal(SIGXFSZ, old_handler);
   CHECK_FALSE(written);
+}
+
+REX_TEST_CASE("a later change of a file leaves its creation time", "[filesystem][host]") {
+  TempFolder temp;
+  const auto path = WritePayload(temp);
+#if defined(__linux__)
+  struct statx extended{};
+  if (statx(AT_FDCWD, path.c_str(), 0, STATX_BTIME, &extended) != 0 ||
+      (extended.stx_mask & STATX_BTIME) == 0) {
+    SKIP("this file system keeps no creation time");
+  }
+#endif
+  const auto before = HostStat(path);
+  REQUIRE(before);
+  // The times hold whole seconds.
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  const auto after = HostStat(path);
+  REQUIRE(after);
+  CHECK(after->create_time == before->create_time);
+  const auto listed = HostList(temp.path);
+  REQUIRE(listed.size() == 1);
+  CHECK(listed[0].create_time == before->create_time);
 }
 
 #endif
