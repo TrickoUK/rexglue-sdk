@@ -14,6 +14,7 @@
 #include <rex/string/text.h>
 #include <rex/string/path.h>
 
+#include "base/env_switch.h"
 #include "filesystem/layer.h"
 #include "filesystem/provider.h"
 #include "filesystem/wildcard.h"
@@ -148,6 +149,11 @@ Node::Node(Provider& provider, Node* parent, std::string path, const FileStat& i
 }
 
 Node::~Node() = default;
+
+bool RefusesFullFolderDelete() {
+  static const bool kRefuses = ReadEnvSwitch("REX_DIRECTORY_NOT_EMPTY");
+  return kRefuses;
+}
 
 bool Node::IsReadOnly() const {
   return provider_->IsReadOnly();
@@ -308,6 +314,18 @@ Result<void> Node::DeleteChild(Node& child) {
   if (child.open_count_ != 0) {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("'{}' is open", child.info_.absolute_path)));
+  }
+  if (RefusesFullFolderDelete()) {
+    for (size_t index = child.children_.size(); index-- > 0;) {
+      Node& entry = *child.children_[index];
+      if (child.HasChildVanished(entry)) {
+        child.RemoveChild(entry);
+      }
+    }
+    if (!child.children_.empty()) {
+      return Err(BuildError(FileSystemError::kNotEmpty,
+                            std::format("'{}' is not empty", child.info_.absolute_path)));
+    }
   }
   const u32 write = provider_->GetWriteLayer();
   if (const Backing* backing = child.FindBacking(write)) {

@@ -1057,6 +1057,22 @@ u32 IoSynchronousDeviceIoControlRequest_entry(u32 ioctl, [[maybe_unused]] Mapped
   return X_STATUS_SUCCESS;
 }
 
+/** Deletes an entry with everything below it, as a format does. */
+static Result<void> RemoveTree(filesystem::IFileSystem& file_system, const std::string& path) {
+  std::vector<std::string> children;
+  if (auto listed = file_system.List(path, "")) {
+    while (auto child = (*listed)->Next()) {
+      children.push_back(rex::string::utf8_join_guest_paths(path, child->name));
+    }
+  } else if (filesystem::CodeOf(listed.error()) != filesystem::FileSystemError::kNotDirectory) {
+    return Err(listed.error());
+  }
+  for (const std::string& child : children) {
+    REX_TRY_VOID(RemoveTree(file_system, child));
+  }
+  return file_system.Remove(path);
+}
+
 /**
  * Creates an STFS device over a cache partition. The device name is a memory mount flagged kSTFS,
  * separate from the files of the partition, and no STFS structure is written to the raw bytes. A
@@ -1164,7 +1180,7 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
       }
     }
     for (const std::string& child : children) {
-      if (auto removed = file_system->Remove(child); !removed) {
+      if (auto removed = RemoveTree(*file_system, child); !removed) {
         return ToXStatus(removed.error());
       }
     }

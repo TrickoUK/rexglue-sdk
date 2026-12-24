@@ -31,6 +31,10 @@ namespace rex::filesystem {
 class Layer;
 class Node;
 class Provider;
+
+/** False when REX_DIRECTORY_NOT_EMPTY=0: deleting a folder deletes what it holds (kill switch). */
+[[nodiscard]] bool RefusesFullFolderDelete();
+
 class WildcardMatcher;
 
 /**

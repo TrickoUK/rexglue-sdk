@@ -26,6 +26,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/object/object_table.h>
+#include "base/env_switch.h"
 #include "kernel/object_lookup.h"
 #include "kernel/path_check.h"
 #include "kernel/stub_log.h"
@@ -174,6 +175,20 @@ u32 GetSetFileMinimumLength(u32 info_class) {
   }
 }
 
+/**
+ * True for a folder that holds entries, which NT does not mark for deletion
+ * (STATUS_DIRECTORY_NOT_EMPTY). Always false with REX_DIRECTORY_NOT_EMPTY=0 (kill switch).
+ */
+static bool RefusesFolderDelete(filesystem::IFile& file) {
+  static const bool kChecked = ReadEnvSwitch("REX_DIRECTORY_NOT_EMPTY");
+  if (!kChecked ||
+      !filesystem::HasFlags(file.GetInfo().attributes, filesystem::FileAttributes::kDirectory)) {
+    return false;
+  }
+  auto listed = file.List("");
+  return listed && (*listed)->Next().has_value();
+}
+
 u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block,
                                MappedVoid info_ptr, u32 info_length, u32 info_class) {
   u32 minimum_length = GetSetFileMinimumLength(info_class);
@@ -225,6 +240,10 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     case XFileDispositionInformation: {
       auto info = info_ptr.As<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
+      if (delete_on_close && RefusesFolderDelete(*file->file)) {
+        result = X_STATUS_DIRECTORY_NOT_EMPTY;
+        break;
+      }
       file->file->SetDeleteOnClose(delete_on_close);
       out_length = 0;
       REXKRNL_WARN("NtSetInformationFile set the delete on close flag of {} to {}",

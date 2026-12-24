@@ -113,6 +113,7 @@ add_executable(
   kernel/timer_threads_test.cpp
   kernel/content_name_test.cpp
   kernel/file_position_test.cpp
+  kernel/folder_delete_test.cpp
   kernel/threads_test.cpp
   kernel/wait_spin_test.cpp
   kernel/critical_section_benchmark_test.cpp

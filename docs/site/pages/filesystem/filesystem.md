@@ -217,6 +217,10 @@ A file entry reports its `size` and its `allocation_size`, the space it takes on
 
 `IFileSystem::List` walks the children of a directory and filters them with a wildcard pattern. Patterns follow the Windows NT rules and ignore case. They accept the DOS wildcards `<`, `>` and `"`, and `*.*` matches every name.
 
+## Deleting Folders
+
+A folder that holds entries cannot be deleted: marking it for deletion fails with `X_STATUS_DIRECTORY_NOT_EMPTY`, and so does the delete itself, also when only the host folder holds a file. `REX_DIRECTORY_NOT_EMPTY=0` in the environment deletes the folder with everything in it, as earlier versions did (diagnostic).
+
 ## IO Completion
 
 On the console a read or write can finish after the call returns. The game then gets the result through the IO status block, a guest structure that receives the status and the byte count, through an event that it waits on, or through an APC, a function queued to run on its thread.

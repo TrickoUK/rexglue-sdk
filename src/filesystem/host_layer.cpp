@@ -225,7 +225,20 @@ Result<void> HostLayer::Remove(std::string_view path) {
                           std::format("cannot delete '{}'", string::PathToUTF8(full_path))));
   };
   std::error_code ec;
-  if (std::filesystem::is_directory(full_path, ec)) {
+  if (RefusesFullFolderDelete() && std::filesystem::is_directory(full_path, ec)) {
+    for (const HostFileStat& info : HostList(full_path)) {
+      if (IsHidden(string::utf8_join_guest_paths(path, string::PathToUTF8(info.name)))) {
+        std::filesystem::remove(full_path / info.name, ec);
+      }
+    }
+    if (!std::filesystem::remove(full_path, ec)) {
+      if (ec == std::errc::directory_not_empty) {
+        return Err(BuildError(FileSystemError::kNotEmpty,
+                              std::format("'{}' is not empty", string::PathToUTF8(full_path))));
+      }
+      return refuse();
+    }
+  } else if (std::filesystem::is_directory(full_path, ec)) {
     const std::uintmax_t removed = std::filesystem::remove_all(full_path, ec);
     if (removed < 1 || removed == static_cast<std::uintmax_t>(-1)) {
       return refuse();
