@@ -14,6 +14,8 @@
 #include <memory>
 #include <span>
 
+#include <optional>
+
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/file_system.h>
@@ -116,15 +118,23 @@ REX_XAM_SHIM_FN(ReadFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfByte
     return 0;
   }
 
-  u64 offset = static_cast<u64>(-1);
+  std::optional<u64> offset = kernel::kFilePositionCurrent;
   if (lpOverlapped) {
     auto* ov = lpOverlapped.AsArray<u32>();
-    offset = (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]);
+    offset = kernel::DecodeByteOffset(
+        (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]), false);
+  }
+  if (!offset) {
+    REXXAM_WARN("rexshim_ReadFile: a negative offset is refused, handle {:#x}",
+                static_cast<u32>(hFile));
+    if (lpNumberOfBytesRead)
+      *lpNumberOfBytesRead = 0;
+    return 0;
   }
 
   u32 bytes_read = 0;
   X_STATUS status =
-      file->Read(lpBuffer.GetGuestAddress(), nNumberOfBytesToRead, offset, &bytes_read, 0);
+      file->Read(lpBuffer.GetGuestAddress(), nNumberOfBytesToRead, *offset, &bytes_read, 0);
 
   if (lpOverlapped) {
     auto* ov = lpOverlapped.AsArray<u32>();
@@ -146,15 +156,23 @@ REX_XAM_SHIM_FN(WriteFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfByt
     return 0;
   }
 
-  u64 offset = static_cast<u64>(-1);
+  std::optional<u64> offset = kernel::kFilePositionCurrent;
   if (lpOverlapped) {
     auto* ov = lpOverlapped.AsArray<u32>();
-    offset = (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]);
+    offset = kernel::DecodeByteOffset(
+        (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]), true);
+  }
+  if (!offset) {
+    REXXAM_WARN("rexshim_WriteFile: a negative offset is refused, handle {:#x}",
+                static_cast<u32>(hFile));
+    if (lpNumberOfBytesWritten)
+      *lpNumberOfBytesWritten = 0;
+    return 0;
   }
 
   u32 bytes_written = 0;
   X_STATUS status =
-      file->Write(lpBuffer.GetGuestAddress(), nNumberOfBytesToWrite, offset, &bytes_written, 0);
+      file->Write(lpBuffer.GetGuestAddress(), nNumberOfBytesToWrite, *offset, &bytes_written, 0);
 
   if (lpOverlapped) {
     auto* ov = lpOverlapped.AsArray<u32>();

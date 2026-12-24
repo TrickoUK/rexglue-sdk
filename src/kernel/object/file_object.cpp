@@ -48,13 +48,21 @@ void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file,
   }
 }
 
+/** True for a file opened to append and not to write, whose every write goes to its end. */
+bool OnlyAppends(const filesystem::IFile& file) {
+  using filesystem::Access;
+  return (file.GetAccess() & (Access::kAppendData | Access::kWriteData | Access::kWriteAccess)) ==
+         Access::kAppendData;
+}
+
 }  // namespace
 
 X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                   u64 byte_offset, u32* out_bytes_read, u32 apc_context,
                                   bool notify_completion) {
   auto* memory = StateOf(runtime).GetAddressSpace();
-  if (byte_offset == static_cast<u64>(-1)) {
+  const bool at_position = byte_offset == kFilePositionCurrent;
+  if (at_position) {
     byte_offset = position_;
   }
 
@@ -100,10 +108,16 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
               buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
             }
 
-            if (byte_offset) {
-              position_ = byte_offset;
+            if (UsesConsoleFilePositions()) {
+              if (at_position || is_synchronous) {
+                position_ = byte_offset + bytes_read;
+              }
+            } else {
+              if (byte_offset) {
+                position_ = byte_offset;
+              }
+              position_ += bytes_read;
             }
-            position_ += bytes_read;
           }
         }
       }
@@ -221,13 +235,21 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
       segments++;
     }
 
+    // A segment at the current position moves it on to the next one.
+    u64 segment_offset = byte_offset;
+    if (UsesConsoleFilePositions()) {
+      if (byte_offset != kFilePositionCurrent) {
+        segment_offset += read_total;
+      }
+    } else if (!byte_offset) {
+      segment_offset = kFilePositionCurrent;
+    } else if (byte_offset != ~u64{0} && byte_offset != ~u64{1}) {
+      segment_offset += read_total;
+    }
+
     u32 bytes_read = 0;
-    result = ReadInternal(
-        runtime, read_buffer, read_length,
-        byte_offset ? ((byte_offset != ~u64{0} && byte_offset != ~u64{1}) ? byte_offset + read_total
-                                                                          : byte_offset)
-                    : -1,
-        &bytes_read, apc_context, false);
+    result = ReadInternal(runtime, read_buffer, read_length, segment_offset, &bytes_read,
+                          apc_context, false);
 
     if (result != X_STATUS_SUCCESS) {
       break;
@@ -256,8 +278,13 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
   std::lock_guard<std::mutex> lock(file_lock);
-  if (byte_offset == static_cast<u64>(-1)) {
+  const bool at_position = byte_offset == kFilePositionCurrent;
+  if (at_position) {
     byte_offset = position_;
+  }
+  if (UsesConsoleFilePositions() && (byte_offset == kFilePositionEnd || OnlyAppends(*file))) {
+    file->Refresh();
+    byte_offset = file->GetInfo().size;
   }
 
   size_t bytes_written = 0;
@@ -272,7 +299,11 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
     result = ToXStatus(written.error());
   }
   if (XSUCCEEDED(result)) {
-    position_ += bytes_written;
+    if (!UsesConsoleFilePositions()) {
+      position_ += bytes_written;
+    } else if (buffer_length && (at_position || is_synchronous)) {
+      position_ = byte_offset + bytes_written;
+    }
   }
 
   IONotification notify;

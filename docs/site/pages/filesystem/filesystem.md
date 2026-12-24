@@ -221,6 +221,8 @@ A file entry reports its `size` and its `allocation_size`, the space it takes on
 
 On the console a read or write can finish after the call returns. The game then gets the result through the IO status block, a guest structure that receives the status and the byte count, through an event that it waits on, or through an APC, a function queued to run on its thread.
 
+A read or write without an offset, or with the offset -2, runs at the current position of the file and moves the position past the bytes. One with an offset does the same on a handle opened for synchronous IO, and leaves the position alone on any other handle. The offset -1 of a write means the end of the file, where every write goes on a handle opened with append access and no write access. Any other negative offset fails with `X_STATUS_INVALID_PARAMETER`. `REX_FILE_POSITION_RULES=0` in the environment brings back the rules of earlier versions (diagnostic).
+
 The SDK runs every read and write on the calling thread and finishes the work before the export returns. Even so, `NtReadFile`, `NtReadFileScatter` and `NtWriteFile` return `X_STATUS_PENDING` in two cases, both on a handle opened for asynchronous IO. The status block, the event and the APC are then complete when the export returns.
 
 | Device | Returns pending |

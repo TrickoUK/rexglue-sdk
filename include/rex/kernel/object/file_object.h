@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -53,6 +54,45 @@ enum class SeekOrigin : u8 {
   kCurrent = 1,
   kEnd = 2,
 };
+
+/** Offset of a read or write at the current position of the file. */
+inline constexpr u64 kFilePositionCurrent = ~u64{0};
+/** Offset of a write at the end of the file. */
+inline constexpr u64 kFilePositionEnd = u64{1} << 63;
+
+/** False when REX_FILE_POSITION_RULES=0: positions move as in earlier versions (kill switch). */
+inline bool UsesConsoleFilePositions() {
+  static const bool kEnabled = [] {
+    const char* value = std::getenv("REX_FILE_POSITION_RULES");
+    return !(value && std::string_view(value) == "0");
+  }();
+  return kEnabled;
+}
+
+/**
+ * Turns the ByteOffset a title passes to a read or write into the offset IOpenedFile takes. As in
+ * the NT I/O manager (NtReadFile and NtWriteFile in the WDK), -2 (FILE_USE_FILE_POINTER_POSITION)
+ * is the current position and, for a write, -1 (FILE_WRITE_TO_END_OF_FILE) the end of the file.
+ * Every value passes through unchanged when UsesConsoleFilePositions is false. NT refuses the
+ * current position on an asynchronous handle; here it is used and moved on purpose, as in earlier
+ * versions.
+ *
+ * @param byte_offset The value the title passed.
+ * @param write True for a write.
+ * @return The offset, or empty for a negative value with no meaning, an invalid parameter.
+ */
+inline std::optional<u64> DecodeByteOffset(u64 byte_offset, bool write) {
+  if (!UsesConsoleFilePositions() || static_cast<i64>(byte_offset) >= 0) {
+    return byte_offset;
+  }
+  if (byte_offset == ~u64{1}) {
+    return kFilePositionCurrent;
+  }
+  if (byte_offset == ~u64{0} && write) {
+    return kFilePositionEnd;
+  }
+  return std::nullopt;
+}
 
 /** Guest layout of one entry of a directory listing, chained through next_entry_offset. */
 class X_FILE_DIRECTORY_INFORMATION {
@@ -108,7 +148,7 @@ class IOpenedFile {
   /**
    * Reads into guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or kFilePositionCurrent.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @param notify_completion False to skip the completion ports and the async event.
@@ -119,7 +159,7 @@ class IOpenedFile {
   /**
    * Writes from guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, kFilePositionCurrent or kFilePositionEnd.
    * @param out_bytes_written Receives the bytes written, may be null.
    * @param apc_context The context reported to the completion ports.
    */
@@ -192,7 +232,7 @@ struct FileObject : IOpenedFile {
    * Reads into the page sized segments of a guest segment array.
    *
    * @param segments_address The guest address of the segment array.
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or kFilePositionCurrent.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @return The status of the first failed read, otherwise X_STATUS_SUCCESS.
@@ -201,9 +241,11 @@ struct FileObject : IOpenedFile {
                                       u64 byte_offset, u32* out_bytes_read, u32 apc_context);
 
   /**
-   * Reads into guest memory and notifies the IO completion ports of the file.
+   * Reads into guest memory and notifies the IO completion ports of the file. A read at the current
+   * position moves it past the bytes read, and so does one with an offset on a synchronous file. On
+   * an asynchronous file an offset leaves the position alone.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset, or kFilePositionCurrent.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports.
    * @param notify_completion False to skip the completion ports and the async event.
@@ -219,9 +261,10 @@ struct FileObject : IOpenedFile {
   }
 
   /**
-   * Writes from guest memory and notifies the IO completion ports of the file.
+   * Writes from guest memory and notifies the IO completion ports of the file. Moves the position
+   * as Read does. A file opened with append access and no write access is written at its end.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, kFilePositionCurrent or kFilePositionEnd.
    * @param out_bytes_written Receives the bytes written, may be null.
    * @param apc_context The context reported to the completion ports.
    */

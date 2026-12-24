@@ -1,0 +1,235 @@
+/**
+ * @file        tests/unit/kernel/file_position_test.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include <rex/filesystem/file_system.h>
+#include <rex/filesystem/mount.h>
+#include <rex/kernel/object/file_object.h>
+#include <rex/kernel/object/object_table.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/kernel/types/status.h>
+#include <rex/types.h>
+
+#include "kernel_fixture.h"
+#include "kernel/title_state.h"
+
+using rex::i64;
+using rex::u32;
+using rex::u64;
+using rex::test::Caller;
+using rex::test::KernelFixture;
+
+namespace {
+
+constexpr u32 kSynchronous = 0x20;
+constexpr i64 kUseFilePosition = -2;
+constexpr i64 kEndOfFile = -1;
+
+/** Makes scratch:\p.bin with byte i holding the value i, and mounts the folder it is in. */
+struct ScratchFile {
+  explicit ScratchFile(int size)
+      : fixture([size](const std::filesystem::path& root) {
+          std::filesystem::create_directories(root / "scratch");
+          std::ofstream out(root / "scratch" / "p.bin", std::ios::binary);
+          for (int i = 0; i < size; ++i) {
+            out.put(static_cast<char>(i));
+          }
+        }) {
+    namespace fs = rex::filesystem;
+    auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+    REQUIRE(file_system);
+    REQUIRE(file_system->Mount({"\\Device\\Scratch",
+                                fs::ProviderType::kHostDirectory,
+                                fixture.GetRoot() / "scratch",
+                                fs::MountFlags::kWritable,
+                                {},
+                                {},
+                                {},
+                                {}}));
+    REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
+  }
+
+  std::string Contents() const {
+    std::ifstream in(fixture.GetRoot() / "scratch" / "p.bin", std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+  }
+
+  KernelFixture fixture;
+};
+
+u32 Open(Caller& c, u32 create_options, u32 access = 0xC0100000) {
+  const u32 handle_ptr = c.Alloc(4);
+  REQUIRE(c.Kernel("NtCreateFile", {handle_ptr, access, c.AllocAttributes("scratch:\\p.bin"),
+                                    c.Alloc(8), 0, 0, 3, 1, create_options}) == 0);
+  return c.Load32(handle_ptr);
+}
+
+u64 Position(Caller& c, u32 handle) {
+  return c.GetRuntime().GetObjectTable().Get<rex::kernel::FileObject>(handle)->GetPosition();
+}
+
+/** Reads bytes, at the current position when offset_ptr is 0, and returns the first one. */
+u32 ReadFirst(Caller& c, u32 handle, u32 length, u32 offset_ptr) {
+  const u32 buffer = c.Alloc(length);
+  CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, c.Alloc(8), buffer, length, offset_ptr}) == 0);
+  return c.Load8(buffer);
+}
+
+u32 WriteText(Caller& c, u32 handle, const char* text, u32 offset_ptr) {
+  const u32 length = static_cast<u32>(std::char_traits<char>::length(text));
+  return c.Kernel("NtWriteFile",
+                  {handle, 0, 0, 0, c.Alloc(8), c.AllocString(text), length, offset_ptr});
+}
+
+}  // namespace
+
+REX_TEST_CASE("file position: a read with an offset leaves it after the bytes read",
+              "[kernel][files]") {
+  ScratchFile file(32);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous);
+    CHECK(ReadFirst(c, handle, 4, 0) == 0);
+    CHECK(ReadFirst(c, handle, 4, 0) == 4);
+    CHECK(ReadFirst(c, handle, 2, c.AllocQuad(0)) == 0);
+    CHECK(Position(c, handle) == 2);
+    CHECK(ReadFirst(c, handle, 2, 0) == 2);
+    CHECK(ReadFirst(c, handle, 3, c.AllocQuad(20)) == 20);
+    CHECK(ReadFirst(c, handle, 1, 0) == 23);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("file position: a write with an offset leaves it after the bytes written",
+              "[kernel][files]") {
+  ScratchFile file(4);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous);
+    CHECK(WriteText(c, handle, "abcdefghij", c.AllocQuad(0)) == 0);
+    CHECK(WriteText(c, handle, "XY", c.AllocQuad(4)) == 0);
+    CHECK(Position(c, handle) == 6);
+    CHECK(WriteText(c, handle, "Z", 0) == 0);
+    CHECK(WriteText(c, handle, "Q", c.AllocQuad(0)) == 0);
+    CHECK(WriteText(c, handle, "R", 0) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  CHECK(file.Contents() == "QRcdXYZhij");
+}
+
+REX_TEST_CASE("file position: the special offsets name the position and the end of the file",
+              "[kernel][files]") {
+  ScratchFile file(8);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous);
+    CHECK(ReadFirst(c, handle, 2, 0) == 0);
+    CHECK(ReadFirst(c, handle, 1, c.AllocQuad(kUseFilePosition)) == 2);
+    CHECK(WriteText(c, handle, "D", c.AllocQuad(kUseFilePosition)) == 0);
+    CHECK(Position(c, handle) == 4);
+    CHECK(WriteText(c, handle, "end", c.AllocQuad(kEndOfFile)) == 0);
+    CHECK(Position(c, handle) == 11);
+    CHECK(WriteText(c, handle, "!", 0) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  CHECK(file.Contents() == std::string("\0\1\2D\4\5\6\7end!", 12));
+}
+
+REX_TEST_CASE("file position: other negative offsets are an invalid parameter", "[kernel][files]") {
+  ScratchFile file(8);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kInvalid = rex::kernel::X_STATUS_INVALID_PARAMETER;
+    const u32 handle = Open(c, kSynchronous);
+    const u32 buffer = c.Alloc(4);
+    const u32 segments = c.Alloc(8);
+    c.Store32(segments, buffer);
+    for (const i64 offset : {i64{-1}, i64{-3}, i64{-0x100000000}}) {
+      const u32 offset_ptr = c.AllocQuad(offset);
+      CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, c.Alloc(8), buffer, 4, offset_ptr}) ==
+            kInvalid);
+      CHECK(c.Kernel("NtReadFileScatter",
+                     {handle, 0, 0, 0, c.Alloc(8), segments, 4, offset_ptr}) == kInvalid);
+    }
+    CHECK(WriteText(c, handle, "x", c.AllocQuad(-3)) == kInvalid);
+    CHECK(Position(c, handle) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("file position: an offset on an asynchronous handle leaves it alone",
+              "[kernel][files]") {
+  ScratchFile file(32);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, 0);
+    CHECK(ReadFirst(c, handle, 4, c.AllocQuad(8)) == 8);
+    CHECK(Position(c, handle) == 0);
+    CHECK(WriteText(c, handle, "ab", c.AllocQuad(4)) == 0);
+    CHECK(Position(c, handle) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("file position: a scatter read starts at its offset and moves the position",
+              "[kernel][files]") {
+  ScratchFile file(32);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous);
+    const u32 buffer = c.Alloc(8);
+    const u32 segments = c.Alloc(8);
+    c.Store32(segments, buffer);
+    const auto scatter = [&](u32 offset_ptr) {
+      CHECK(c.Kernel("NtReadFileScatter",
+                     {handle, 0, 0, 0, c.Alloc(8), segments, 4, offset_ptr}) == 0);
+      return c.Load8(buffer);
+    };
+    CHECK(ReadFirst(c, handle, 8, 0) == 0);
+    CHECK(scatter(c.AllocQuad(0)) == 0);
+    CHECK(Position(c, handle) == 4);
+    CHECK(scatter(0) == 4);
+    CHECK(scatter(c.AllocQuad(16)) == 16);
+    CHECK(scatter(c.AllocQuad(kUseFilePosition)) == 20);
+    CHECK(Position(c, handle) == 24);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("file position: a handle that may only append writes at the end", "[kernel][files]") {
+  ScratchFile file(4);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous, 0x00100004);
+    CHECK(WriteText(c, handle, "ab", 0) == 0);
+    CHECK(WriteText(c, handle, "cd", c.AllocQuad(1)) == 0);
+    CHECK(Position(c, handle) == 8);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  CHECK(file.Contents() == std::string("\0\1\2\3abcd", 8));
+}
+
+REX_TEST_CASE("file position: a scatter read of several pages reads them in order",
+              "[kernel][files]") {
+  ScratchFile file(0x4000);
+  file.fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = Open(c, kSynchronous);
+    const u32 buffer = c.Alloc(0x2800);
+    const u32 segments = c.Alloc(16);
+    // Pages in reverse, so an offset taken twice or skipped shows.
+    c.Store32(segments, buffer + 0x1800);
+    c.Store32(segments + 4, buffer);
+    CHECK(c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, c.Alloc(8), segments, 0x1800,
+                                         c.AllocQuad(0x11)}) == 0);
+    CHECK(c.Load8(buffer + 0x1800) == 0x11);
+    CHECK(c.Load8(buffer + 0x7FF) == 0x10);
+    CHECK(Position(c, handle) == 0x1811);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}

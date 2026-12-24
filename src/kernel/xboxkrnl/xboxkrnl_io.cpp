@@ -121,6 +121,26 @@ static bool CompletesPending(const FileObject& file, X_STATUS result) {
 }
 
 /**
+ * Reads the offset of a read or write.
+ *
+ * @param byte_offset_ptr The ByteOffset argument, null for the current position.
+ * @param write True for a write.
+ * @return The offset for the file object, or empty for an invalid parameter.
+ */
+static std::optional<u64> OffsetArgument(MappedU64 byte_offset_ptr, bool write) {
+  if (!byte_offset_ptr) {
+    return kFilePositionCurrent;
+  }
+  const u64 value = *byte_offset_ptr;
+  const std::optional<u64> offset = DecodeByteOffset(value, write);
+  if (!offset) {
+    REXKRNL_WARN("a {} at offset {} is refused, REX_FILE_POSITION_RULES=0 allows it",
+                 write ? "write" : "read", static_cast<i64>(value));
+  }
+  return offset;
+}
+
+/**
  * True when the handle was opened with one of the data access bits a read or a write needs.
  *
  * @param file The file the request was made on.
@@ -304,11 +324,15 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
     result = X_STATUS_ACCESS_DENIED;
   }
 
+  const std::optional<u64> offset = OffsetArgument(byte_offset_ptr, false);
+  if (XSUCCEEDED(result) && !offset) {
+    result = X_STATUS_INVALID_PARAMETER;
+  }
+
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
     result = file->Read(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
-                        byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_read,
-                        apc_context.GetGuestAddress());
+                        *offset, &bytes_read, apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -370,11 +394,15 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
     result = X_STATUS_ACCESS_DENIED;
   }
 
+  const std::optional<u64> offset = OffsetArgument(byte_offset_ptr, false);
+  if (XSUCCEEDED(result) && !offset) {
+    result = X_STATUS_INVALID_PARAMETER;
+  }
+
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
     result = file->ReadScatter(kernel::GetCurrent(), segment_array.GetGuestAddress(), length,
-                               byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1,
-                               &bytes_read, apc_context.GetGuestAddress());
+                               *offset, &bytes_read, apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -422,11 +450,15 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
     result = X_STATUS_ACCESS_DENIED;
   }
 
+  const std::optional<u64> offset = OffsetArgument(byte_offset_ptr, true);
+  if (XSUCCEEDED(result) && !offset) {
+    result = X_STATUS_INVALID_PARAMETER;
+  }
+
   if (XSUCCEEDED(result)) {
     u32 bytes_written = 0;
     result = file->Write(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
-                         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_written,
-                         apc_context.GetGuestAddress());
+                         *offset, &bytes_written, apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
