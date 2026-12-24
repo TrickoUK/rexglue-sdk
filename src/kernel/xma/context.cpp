@@ -477,7 +477,7 @@ u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* da
   }
 
   if (loop_frame_output_limit_ > 0) {
-    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
+    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << raw_frame_is_stereo_;
     const u8 consumed = total_subframes - current_frame_remaining_subframes_;
     if (consumed >= loop_frame_output_limit_) {
       remaining_subframe_blocks_in_output_buffer_ -= data->output_buffer_padding;
@@ -492,7 +492,7 @@ u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* da
                                    static_cast<i8>(subframe_decode_count_min));
 
   if (loop_frame_output_limit_ > 0) {
-    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
+    const u8 total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock) << raw_frame_is_stereo_;
     const u8 consumed = total_subframes - current_frame_remaining_subframes_;
     const i8 remaining_until_limit = static_cast<i8>(loop_frame_output_limit_ - consumed);
     if (subframes_to_write > remaining_until_limit) {
@@ -501,7 +501,7 @@ u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* da
   }
 
   const i8 raw_frame_read_offset = static_cast<i8>(
-      static_cast<i32>((kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo) -
+      static_cast<i32>((kBytesPerFrameChannel / kOutputBytesPerBlock) << raw_frame_is_stereo_) -
       current_frame_remaining_subframes_);
   REX_ASSERT(raw_frame_read_offset >= 0);
 
@@ -780,6 +780,7 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
       std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
       std::memcpy(raw_frame_.data() + carry_bytes, decoded_frame_.data(), pad_bytes);
 
+      raw_frame_is_stereo_ = static_cast<u8>(data->is_stereo);
       current_frame_remaining_subframes_ = 4 << data->is_stereo;
       loop_frame_output_limit_ = pending_output_limit_;
       current_frame_remaining_subframes_ -=

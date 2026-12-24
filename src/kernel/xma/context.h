@@ -417,6 +417,8 @@ class XMAContext {
 
   i32 remaining_subframe_blocks_in_output_buffer_ = 0;
   u8 current_frame_remaining_subframes_ = 0;
+  /** Channels of raw_frame_ less one. The title can change is_stereo before the rest is output. */
+  u8 raw_frame_is_stereo_ = 0;
 
   u8 loop_frame_output_limit_ = 0;
   bool loop_start_skip_pending_ = false;

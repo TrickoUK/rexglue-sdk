@@ -1014,3 +1014,40 @@ REX_TEST_CASE("An XMA kick with an output offset outside the buffer writes nothi
     CHECK(output == std::vector<rex::u8>(kBytes, 0x5A));
   }
 }
+
+REX_TEST_CASE("An XMA frame keeps its channels when the title changes them before its last output",
+              "[kernel][xma]") {
+  using rex::kernel::XMAContext;
+  SingleBuffer run(2);
+  // Two stereo frames of silence. The second is long and ends in set bits, which stay in the
+  // decoder's copy of the frame, the memory in front of its output.
+  constexpr rex::u32 kShortFrame = 128;
+  constexpr rex::u32 kLongFrame = 32560;
+  constexpr rex::u32 kSetBits = 8000;
+  constexpr rex::u32 kPacketDataBits = XMAContext::kBytesPerPacketData * 8;
+  // Writes at a position in the data of the packets, which their headers interrupt.
+  const auto put = [&](rex::u32 position, rex::u32 value, rex::u32 width) {
+    WriteBits(run.Input() + position / kPacketDataBits * XMAContext::kBytesPerPacket,
+              XMAContext::kBitsPerPacketHeader + position % kPacketDataBits, value, width);
+  };
+  // The bit after the size says that both channels have the same subframes.
+  put(0, kShortFrame << 1 | 1, XMAContext::kBitsPerFrameHeader + 1);
+  put(kShortFrame - 1, 1, 1);
+  put(kShortFrame, kLongFrame << 1 | 1, XMAContext::kBitsPerFrameHeader + 1);
+  for (rex::u32 i = 2; i < kSetBits; ++i) {
+    put(kShortFrame + kLongFrame - i, 1, 1);
+  }
+  run.init.is_stereo = 1;
+  run.init.output_buffer_block_count = 2;
+  rex::kernel::XMA_CONTEXT_DATA after = run.Kick();
+  REQUIRE(after.output_buffer_valid == 0);
+
+  // Two of the eight blocks are out. The title goes on in mono with the rest of the frame.
+  run.init = after;
+  run.init.is_stereo = 0;
+  run.init.output_buffer_valid = 1;
+  std::memset(run.Output(), 0x5A, 4096);
+  after = run.Kick();
+  const std::vector<rex::u8> output(run.Output(), run.Output() + 512);
+  CHECK(output == std::vector<rex::u8>(512, 0));
+}
