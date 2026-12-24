@@ -233,3 +233,30 @@ REX_TEST_CASE("file position: a scatter read of several pages reads them in orde
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
+
+REX_TEST_CASE("file position: a scatter read across the end of the file returns what is there",
+              "[kernel][files]") {
+  // One file ends inside the second page of the read, the other exactly between the two.
+  for (const int size : {0x1100, 0x1000}) {
+    INFO(size);
+    ScratchFile file(size);
+    file.fixture.RunOnGuestThread([size](Caller& c) {
+      const u32 handle = Open(c, kSynchronous);
+      const u32 buffer = c.Alloc(0x3000);
+      const u32 segments = c.Alloc(16);
+      for (u32 i = 0; i < 3; ++i) {
+        c.Store32(segments + 4 * i, buffer + 0x1000 * i);
+      }
+      const u32 status_block = c.Alloc(8);
+      const auto scatter = [&](i64 offset) {
+        return c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, status_block, segments, 0x3000,
+                                              c.AllocQuad(offset)});
+      };
+      CHECK(scatter(0) == 0);
+      CHECK(c.Load32(status_block + 4) == static_cast<u32>(size));
+      CHECK(Position(c, handle) == static_cast<u32>(size));
+      CHECK(scatter(size) == rex::kernel::X_STATUS_END_OF_FILE);
+      CHECK(c.Kernel("NtClose", {handle}) == 0);
+    });
+  }
+}

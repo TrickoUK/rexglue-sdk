@@ -293,11 +293,19 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
     result = ReadInternal(runtime, read_buffer, read_length, segment_offset, &bytes_read,
                           apc_context, false);
 
+    if (UsesConsoleFilePositions() && result == X_STATUS_END_OF_FILE && read_total != 0) {
+      // The file ended with the segment before: a read that got bytes succeeds with those.
+      result = X_STATUS_SUCCESS;
+      break;
+    }
     if (result != X_STATUS_SUCCESS) {
       break;
     }
 
     read_total += bytes_read;
+    if (UsesConsoleFilePositions() && bytes_read < read_length) {
+      break;
+    }
     read_remain -= read_length;
   }
 
