@@ -19,6 +19,7 @@ add_executable(
   apu/frame_repeat_test.cpp
   hid/input_system_test.cpp
   hid/sdl3_input_test.cpp
+  hid/sdl3_pending_events_test.cpp
   hid/bindings_test.cpp
   hid/input_source_test.cpp
   hid/key_capture_test.cpp

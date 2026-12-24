@@ -11,6 +11,7 @@
 
 #include "hid/sdl3/sdl3_input_driver.h"
 #include "hid/sdl3/pad_path.h"
+#include "hid/sdl3/pending_events.h"
 
 #include <algorithm>
 #include <array>
@@ -296,7 +297,7 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
   }
   {
     std::lock_guard<std::mutex> guard(event_mutex);
-    pending.push_back(event);
+    sdl3::AddPendingEvent(pending, event);
   }
   // After the event is queued: a reader that sees the new revision enumerates once, and must find
   // the pad then.
