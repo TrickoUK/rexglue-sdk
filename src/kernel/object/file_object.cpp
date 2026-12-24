@@ -332,21 +332,28 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
   if (at_position) {
     byte_offset = position_;
   }
-  if (UsesConsoleFilePositions() && (byte_offset == kFilePositionEnd || OnlyAppends(*file))) {
-    file->Refresh();
-    byte_offset = file->GetInfo().size;
-  }
+  const bool appends =
+      UsesConsoleFilePositions() && (byte_offset == kFilePositionEnd || OnlyAppends(*file));
 
   size_t bytes_written = 0;
   X_STATUS result = X_STATUS_SUCCESS;
-  auto written = file->Write(
-      std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
-                          buffer_length),
-      byte_offset);
-  if (written) {
-    bytes_written = *written;
+  const std::span<const u8> bytes(
+      StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address), buffer_length);
+  if (appends) {
+    const Result<u64> end = file->Append(bytes);
+    if (end) {
+      bytes_written = buffer_length;
+      byte_offset = *end - bytes_written;
+    } else {
+      result = ToXStatus(end.error());
+    }
   } else {
-    result = ToXStatus(written.error());
+    auto written = file->Write(bytes, byte_offset);
+    if (written) {
+      bytes_written = *written;
+    } else {
+      result = ToXStatus(written.error());
+    }
   }
   if (XSUCCEEDED(result)) {
     if (!UsesConsoleFilePositions()) {

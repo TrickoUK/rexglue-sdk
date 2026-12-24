@@ -1,6 +1,7 @@
 #include "filesystem/node_file.h"
 
 #include <format>
+#include <mutex>
 #include <shared_mutex>
 
 #include <rex/filesystem/file_system_error.h>
@@ -47,11 +48,25 @@ Result<size_t> NodeFile::Read(std::span<u8> buffer, u64 offset) {
 
 Result<size_t> NodeFile::Write(std::span<const u8> buffer, u64 offset) {
   const std::shared_lock operation(*provider_);
+  const std::shared_lock order(node_->GetAppendMutex());
   return stream_->Write(buffer, offset);
+}
+
+Result<u64> NodeFile::Append(std::span<const u8> buffer) {
+  const std::shared_lock operation(*provider_);
+  const std::unique_lock order(node_->GetAppendMutex());
+  node_->Refresh();
+  const u64 end = node_->GetInfo().size;
+  const Result<size_t> written = stream_->Write(buffer, end);
+  if (!written) {
+    return Err<u64>(written.error());
+  }
+  return end + *written;
 }
 
 Result<void> NodeFile::SetLength(u64 length) {
   const std::shared_lock operation(*provider_);
+  const std::shared_lock order(node_->GetAppendMutex());
   return stream_->SetLength(length);
 }
 

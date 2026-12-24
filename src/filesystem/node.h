@@ -15,6 +15,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -138,6 +139,9 @@ class Node final : public NonCopyable {
 
   /** Returns the parent directory, null for the root. */
   [[nodiscard]] Node* GetParent() const { return parent_; }
+
+  /** Returns the mutex an append takes alone, and any other write or length change shared. */
+  [[nodiscard]] std::shared_mutex& GetAppendMutex() { return append_mutex_; }
 
   /** Returns the last path component, empty for the root. */
   [[nodiscard]] const std::string& GetName() const { return info_.name; }
@@ -322,6 +326,7 @@ class Node final : public NonCopyable {
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
   std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
   std::atomic<u32> generation_{0}; /**< Raised when the top backing changes. */
+  std::shared_mutex append_mutex_; /**< See GetAppendMutex. */
   Provider* provider_;
   Node* parent_;
   u32 open_count_ = 0;

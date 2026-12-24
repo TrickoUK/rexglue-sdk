@@ -86,6 +86,14 @@ class IFile : public NonCopyable {
 
   /** Returns the whole file as bytes without a copy, or kUnsupported. */
   [[nodiscard]] virtual Result<std::span<const u8>> View() = 0;
+
+  /**
+   * Writes bytes at the end of the file. No other write through the same mount comes between
+   * finding the end and writing there.
+   *
+   * @return The offset in the file after the bytes written, or kAccessDenied without write access.
+   */
+  [[nodiscard]] virtual Result<u64> Append(std::span<const u8> buffer) = 0;
 };
 
 struct Opened {

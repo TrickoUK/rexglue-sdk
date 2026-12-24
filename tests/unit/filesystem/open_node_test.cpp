@@ -8,10 +8,14 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 #include "rex_test.h"
 
@@ -144,4 +148,32 @@ REX_TEST_CASE_METHOD(OpenRoot, "A write keeps the node size current across reope
   CHECK(sized.file->GetInfo().size == 4);
   REQUIRE(sized.file->SetLength(20));
   CHECK(sized.file->GetInfo().size == 20);
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "Appends of two handles at once lose no bytes",
+                     "[filesystem][open_node]") {
+  constexpr size_t kAppends = 2000;
+  constexpr size_t kLength = 16;
+  const auto append = [this](u8 fill) {
+    auto writer = Open(kPath, {.disposition = Disposition::kOpen, .access = Access::kWriteAccess});
+    return std::thread([file = std::move(writer.file), fill] {
+      std::array<u8, kLength> bytes;
+      bytes.fill(fill);
+      for (size_t i = 0; i < kAppends; ++i) {
+        const auto end = file->Append(bytes);
+        if (!end || *end % kLength != 4) {
+          return;  // The size check below fails.
+        }
+      }
+    });
+  };
+  std::thread first = append('a');
+  std::thread second = append('b');
+  first.join();
+  second.join();
+
+  auto reader = Open(kPath, {.disposition = Disposition::kOpen, .access = Access::kReadAccess});
+  const std::string text = ReadText(*reader.file);
+  CHECK(text.size() == 4 + 2 * kAppends * kLength);
+  CHECK(std::ranges::count(text, 'a') == static_cast<std::ptrdiff_t>(kAppends * kLength));
 }

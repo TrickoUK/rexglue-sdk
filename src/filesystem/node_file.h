@@ -56,6 +56,7 @@ class NodeFile final : public IFile {
   void SetDeleteOnClose(bool delete_on_close) override;
   [[nodiscard]] Result<std::unique_ptr<IDirectory>> List(std::string_view pattern) override;
   [[nodiscard]] Result<std::span<const u8>> View() override;
+  [[nodiscard]] Result<u64> Append(std::span<const u8> buffer) override;
 
  private:
   std::shared_ptr<Provider> provider_;
