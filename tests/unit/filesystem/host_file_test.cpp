@@ -8,18 +8,26 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <optional>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "rex_test.h"
 
 #if defined(_WIN32)
 #include <share.h>
+#else
+#include <csignal>
+#include <sys/resource.h>
+
+#include "filesystem/full_transfer.h"
 #endif
 
 #include "filesystem/fixture.h"
@@ -225,3 +233,48 @@ REX_TEST_CASE("OpenExisting of a missing file is kNotFound", "[filesystem][host]
   REQUIRE_FALSE(handle);
   CHECK(rex::filesystem::CodeOf(handle.error()) == rex::filesystem::FileSystemError::kNotFound);
 }
+
+#if !defined(_WIN32)
+
+REX_TEST_CASE("a transfer the host cuts short goes on until every byte is moved",
+              "[filesystem][host]") {
+  std::vector<std::pair<size_t, size_t>> calls;
+  const auto moved = rex::filesystem::TransferAll(10, [&](size_t done, size_t left) -> ssize_t {
+    calls.emplace_back(done, left);
+    if (calls.size() == 2) {
+      errno = EINTR;
+      return -1;
+    }
+    return static_cast<ssize_t>(std::min<size_t>(left, 4));
+  });
+  CHECK(moved == size_t{10});
+  CHECK(calls == std::vector<std::pair<size_t, size_t>>{{0, 10}, {4, 6}, {4, 6}, {8, 2}});
+
+  CHECK(rex::filesystem::TransferAll(10, [](size_t done, size_t) -> ssize_t {
+          return done == 0 ? 3 : 0;
+        }) == size_t{3});
+  CHECK_FALSE(rex::filesystem::TransferAll(10, [](size_t done, size_t) -> ssize_t {
+    errno = ENOSPC;
+    return done == 0 ? 3 : -1;
+  }));
+}
+
+REX_TEST_CASE("a write the host cannot finish is an error", "[filesystem][host]") {
+  TempFolder temp;
+  auto handle = HostFile::OpenExisting(WritePayload(temp), Access::kWriteAccess);
+  REQUIRE(handle);
+  // At the file size limit the host writes up to it and reports success, as at a full disk.
+  constexpr rlim_t kLimit = 64 << 20;
+  const std::array<u8, 16> bytes{};
+  rlimit old{};
+  REQUIRE(getrlimit(RLIMIT_FSIZE, &old) == 0);
+  const auto old_handler = std::signal(SIGXFSZ, SIG_IGN);
+  const rlimit limit{kLimit, old.rlim_max};
+  REQUIRE(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+  const auto written = (*handle)->Write(kLimit - 8, bytes);
+  CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+  std::signal(SIGXFSZ, old_handler);
+  CHECK_FALSE(written);
+}
+
+#endif

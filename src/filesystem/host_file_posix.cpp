@@ -1,10 +1,13 @@
 #include "filesystem/host_file.h"
+#include "base/env_switch.h"
+#include "filesystem/full_transfer.h"
 
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <optional>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -39,9 +42,19 @@ HostFileStat FromStat(std::filesystem::path name, const struct stat& st) {
   return info;
 }
 
+/**
+ * False when REX_FILE_FULL_TRANSFERS=0: a read or write is one host call, whose short count passes
+ * for the whole result, and a full disk is an unnamed error (kill switch).
+ */
+bool MovesAllBytes() {
+  static const bool kEnabled = ReadEnvSwitch("REX_FILE_FULL_TRANSFERS");
+  return kEnabled;
+}
+
 rex::Error HostError(std::string_view what, const std::filesystem::path& path) {
+  const bool full = errno == ENOSPC || errno == EDQUOT;
   return BuildError(
-      FileSystemError::kIO,
+      full && MovesAllBytes() ? FileSystemError::kDiskFull : FileSystemError::kIO,
       std::format("{} '{}' failed, {}", what, string::PathToUTF8(path), std::strerror(errno)));
 }
 
@@ -133,6 +146,16 @@ Result<std::unique_ptr<HostFile>> HostFile::OpenExisting(const std::filesystem::
 }
 
 Result<size_t> HostFile::Read(u64 offset, std::span<u8> buffer) {
+  if (MovesAllBytes()) {
+    const std::optional<size_t> moved =
+        TransferAll(buffer.size(), [&](size_t done, size_t left) {
+          return pread(native_, buffer.data() + done, left, static_cast<off_t>(offset + done));
+        });
+    if (!moved) {
+      return Err<size_t>(HostError("read", path_));
+    }
+    return *moved;
+  }
   const ssize_t count = pread(native_, buffer.data(), buffer.size(), static_cast<off_t>(offset));
   if (count < 0) {
     return Err<size_t>(HostError("read", path_));
@@ -141,6 +164,16 @@ Result<size_t> HostFile::Read(u64 offset, std::span<u8> buffer) {
 }
 
 Result<size_t> HostFile::Write(u64 offset, std::span<const u8> buffer) {
+  if (MovesAllBytes()) {
+    const std::optional<size_t> moved =
+        TransferAll(buffer.size(), [&](size_t done, size_t left) {
+          return pwrite(native_, buffer.data() + done, left, static_cast<off_t>(offset + done));
+        });
+    if (!moved) {
+      return Err<size_t>(HostError("write", path_));
+    }
+    return *moved;
+  }
   const ssize_t count = pwrite(native_, buffer.data(), buffer.size(), static_cast<off_t>(offset));
   if (count < 0) {
     return Err<size_t>(HostError("write", path_));
