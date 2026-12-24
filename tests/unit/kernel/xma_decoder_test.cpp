@@ -995,3 +995,22 @@ REX_TEST_CASE("An XMA frame smaller than its own header ends the input like an e
     CHECK(info.frame_count == 0);
   }
 }
+
+REX_TEST_CASE("An XMA kick with an output offset outside the buffer writes nothing",
+              "[kernel][xma]") {
+  for (const bool write_side : {true, false}) {
+    INFO(write_side);
+    SingleBuffer run(1);
+    WriteSilentFrames(run.Input(), 3);
+    constexpr std::size_t kBytes = 4096;
+    std::memset(run.Output(), 0x5A, kBytes);
+    run.init.output_buffer_block_count = 2;
+    run.init.output_buffer_write_offset = write_side ? 9 : 0;
+    run.init.output_buffer_read_offset = write_side ? 0 : 9;
+    const rex::kernel::XMA_CONTEXT_DATA after = run.Kick();
+    CHECK(after.output_buffer_write_offset == run.init.output_buffer_write_offset);
+    CHECK(after.input_buffer_0_valid == 1);
+    const std::vector<rex::u8> output(run.Output(), run.Output() + kBytes);
+    CHECK(output == std::vector<rex::u8>(kBytes, 0x5A));
+  }
+}

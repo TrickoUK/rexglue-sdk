@@ -122,6 +122,15 @@ bool XMAContext::Work() {
     return true;
   }
 
+  if (data.output_buffer_write_offset > data.output_buffer_block_count ||
+      data.output_buffer_read_offset > data.output_buffer_block_count) {
+    // The ring would copy outside the buffer. The title set this up wrong, so nothing is written.
+    REXAPU_ERROR("XMAContext {}: output offsets {} (write) and {} (read) are outside {} blocks",
+                 GetID(), u32{data.output_buffer_write_offset},
+                 u32{data.output_buffer_read_offset}, u32{data.output_buffer_block_count});
+    return true;
+  }
+
   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
 
   if (data.IsConsumeOnlyContext()) {
