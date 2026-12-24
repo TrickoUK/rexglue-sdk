@@ -162,6 +162,18 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
   auto run = [content_manager, xuid, root_name = std::string(root_name.GetValue()), flags,
               content_data, disposition_ptr,
               license_mask_ptr](u32& extended_error, u32& length) -> kernel::X_RESULT {
+    // Refused before CREATE_ALWAYS closes what the root name has open. The status is likely the
+    // console's, not confirmed: STATUS_OBJECT_NAME_INVALID, which its file system gives for an
+    // illegal name, as a Win32 error.
+    if (!detail::IsContentName(content_data.GetFileName())) {
+      if (disposition_ptr) {
+        *disposition_ptr = 0;
+      }
+      extended_error = kernel::XHRESULTFromWin32(kernel::X_ERROR_INVALID_NAME);
+      length = 0;
+      return kernel::X_ERROR_INVALID_NAME;
+    }
+
     kernel::X_RESULT result = kernel::X_ERROR_INVALID_PARAMETER;
     DispositionState disposition = DispositionState::kUnknown;
     switch (flags & 0xF) {
@@ -352,9 +364,13 @@ u32 XamContentGetCreator_entry([[maybe_unused]] u32 user_index, MappedVoid conte
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
   kernel::XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.As<kernel::XCONTENT_DATA*>();
 
-  bool content_exists = CurrentXAM().GetContentManager().HasContent(xuid, content_data);
+  const bool valid_name = detail::IsContentName(content_data.GetFileName());
+  const bool content_exists =
+      valid_name && CurrentXAM().GetContentManager().HasContent(xuid, content_data);
 
-  if (content_exists) {
+  if (!valid_name) {
+    result = kernel::X_ERROR_INVALID_NAME;
+  } else if (content_exists) {
     if (content_data.content_type == rex::kernel::XContentType::kSavedGame) {
       *is_creator_ptr = 1;
       if (creator_xuid_ptr) {

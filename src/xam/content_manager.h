@@ -71,6 +71,13 @@ constexpr u32 GrantedContentLicense(u32 package_mask, kernel::XContentType conte
                                                                    : package_mask;
 }
 
+/**
+ * True when a content name is one file name: not empty, "." or "..", and without "/", "\" or ":".
+ * Any other name would make the package path the folder of all packages, or one outside it. Always
+ * true with REX_CONTENT_NAME_CHECK=0 (kill switch).
+ */
+bool IsContentName(std::string_view name);
+
 }  // namespace detail
 
 class ContentPackage {

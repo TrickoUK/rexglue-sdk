@@ -11,11 +11,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #include <format>
@@ -117,6 +119,19 @@ constexpr std::string_view kGameUserContentDirName = "profile";
 constexpr std::string_view kGameUserContentProfileName = "User";
 
 }  // namespace
+
+bool detail::IsContentName(std::string_view name) {
+  static const bool kChecked = [] {
+    const char* value = std::getenv("REX_CONTENT_NAME_CHECK");
+    return !(value && std::string_view(value) == "0");
+  }();
+  if (!kChecked || (!name.empty() && name != "." && name != ".." &&
+                    name.find_first_of("/\\:") == std::string_view::npos)) {
+    return true;
+  }
+  REXSYS_WARN("content name '{}' is refused, it is not a file name", name);
+  return false;
+}
 
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
     : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {}
@@ -252,6 +267,9 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 }
 
 bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return false;
+  }
   WaitForInstall(ResolvePackagePath(xuid, data));
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
@@ -271,6 +289,9 @@ bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA&
 
 Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_AGGREGATE_DATA data,
                                                     u32 license_mask) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   if (data.title_id == static_cast<u32>(-1)) {
     data.title_id = this->GetTitleID();
   }
@@ -333,6 +354,9 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
 
 Result<void> ContentManager::CreateContent(const std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
@@ -368,6 +392,9 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
 Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xuid,
                                         const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err<u32>(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
@@ -418,6 +445,9 @@ Result<void> ContentManager::CloseContent(const std::string_view root_name) {
 
 Result<std::vector<u8>> ContentManager::GetContentThumbnail(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err<std::vector<u8>>(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / detail::kThumbnailFileName;
   std::unique_lock lock(mutex_);
@@ -433,6 +463,9 @@ Result<std::vector<u8>> ContentManager::GetContentThumbnail(
 Result<void> ContentManager::SetContentThumbnail(u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                  std::vector<u8> buffer) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
@@ -453,6 +486,9 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
 }
 
 Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   u64 used_xuid =
       (data.xuid != static_cast<u64>(-1) && data.xuid != 0) ? static_cast<u64>(data.xuid) : xuid;

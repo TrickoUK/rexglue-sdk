@@ -214,6 +214,10 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
         ErrorCategory::kValidation,
         std::format("the name '{}' is longer than a content file name", options.file_name));
   }
+  if (!detail::IsContentName(tree_name)) {
+    return Err<kernel::XCONTENT_AGGREGATE_DATA>(
+        ErrorCategory::kValidation, std::format("'{}' is not a content file name", tree_name));
+  }
 
   if (options.require_running_title) {
     const std::optional<u32> running = FindRunningTitleID();
@@ -673,6 +677,9 @@ std::vector<FolderInstallEntry> ContentManager::InstallContentFolder(
 
 Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                bool enabled, std::optional<u64> xuid) {
+  if (!detail::IsContentName(data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_NAME));
+  }
   kernel::XCONTENT_AGGREGATE_DATA resolved = data;
   if (resolved.title_id == kernel::kRunningTitleID) {
     const std::optional<u32> running = FindRunningTitleID();

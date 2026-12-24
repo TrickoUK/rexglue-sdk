@@ -111,6 +111,7 @@ add_executable(
   kernel/thread_state_clear_test.cpp
   kernel/thread_create_priority_test.cpp
   kernel/timer_threads_test.cpp
+  kernel/content_name_test.cpp
   kernel/threads_test.cpp
   kernel/wait_spin_test.cpp
   kernel/critical_section_benchmark_test.cpp

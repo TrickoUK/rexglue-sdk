@@ -185,6 +185,7 @@ Host code, such as a menu in your program, installs and manages downloadable con
 - A flag for a profile overrides the flag for all profiles. A package with neither flag is enabled.
 - A disabled package is absent from `ListContent`, `HasContent` and `OpenContent`. The change applies the next time the game lists or opens content.
 - The flags are saved in `content_state.toml` under `app.user_root`.
+- A content name must be one file name. An empty name, `.`, `..` or a name with `/`, `\` or `:` fails with `X_ERROR_INVALID_NAME`, and `HasContent` returns false for it. `REX_CONTENT_NAME_CHECK=0` in the environment turns the check off (diagnostic).
 - An SVOD package cannot be installed with `extract` false. The call fails with `kUnsupported`.
 
 ## Title Workspace
