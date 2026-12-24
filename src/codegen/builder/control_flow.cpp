@@ -23,16 +23,28 @@ namespace rex::codegen {
 
 namespace {
 
-/** Emits a goto when the target is inside the function, otherwise a warning and a return. */
-void EmitBranchWithBoundsCheck(BuilderContext& ctx, u32 target, std::string_view condition,
-                               std::string_view instr_name) {
-  if (target < ctx.fn.GetBase() || target >= ctx.fn.GetEnd()) {
-    REXCG_WARN("{} at {:X} branches outside function to {:X}", instr_name, ctx.base, target);
-    ctx.Println("\tif ({}) {{ /* branch to 0x{:X} outside function */ return; }}", condition,
+/**
+ * Emits the branch of a bdnz family instruction, taken when a condition holds: a goto inside the
+ * function, a call and a return to another function. A target that is neither, as when the function
+ * was found too short, is a codegen error and stops the game there.
+ */
+void EmitCounterBranch(BuilderContext& ctx, u32 target, std::string_view condition) {
+  const auto type = ctx.GetGraph().ClassifyTarget(target, ctx.base, false);
+  if (type == TargetType::kInternalLabel ||
+      (target >= ctx.fn.GetBase() && target < ctx.fn.GetEnd())) {
+    ctx.Println("\tif ({}) goto loc_{:X};", condition, target);
+    return;
+  }
+  ctx.Println("\tif ({}) {{", condition);
+  if (type == TargetType::kUnknown) {
+    REXCG_ERROR("Unresolved {} to 0x{:08X} from 0x{:08X}", ctx.insn.opcode->name, target, ctx.base);
+    ctx.Println("\tREXCPU_FATAL(\"Unresolved branch from 0x{:08X} to 0x{:08X}\");", ctx.base,
                 target);
   } else {
-    ctx.Println("\tif ({}) goto loc_{:X};", condition, target);
+    ctx.EmitFunctionCall(target);
   }
+  ctx.Println("\treturn;");
+  ctx.Println("\t}}");
 }
 
 }  // namespace
@@ -212,8 +224,7 @@ bool Build<PPC_INST_BNECTR>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_BDZ>(BuilderContext& ctx) {
   ctx.Println("\t--{}.u64;", ctx.CTR());
-  EmitBranchWithBoundsCheck(ctx, ctx.insn.operands[0], std::format("{}.u32 == 0", ctx.CTR()),
-                            "bdz");
+  EmitCounterBranch(ctx, ctx.insn.operands[0], std::format("{}.u32 == 0", ctx.CTR()));
   return true;
 }
 
@@ -234,8 +245,7 @@ bool Build<PPC_INST_BDNZLR>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_BDNZ>(BuilderContext& ctx) {
   ctx.Println("\t--{}.u64;", ctx.CTR());
-  EmitBranchWithBoundsCheck(ctx, ctx.insn.operands[0], std::format("{}.u32 != 0", ctx.CTR()),
-                            "bdnz");
+  EmitCounterBranch(ctx, ctx.insn.operands[0], std::format("{}.u32 != 0", ctx.CTR()));
   return true;
 }
 
@@ -243,10 +253,9 @@ template <>
 bool Build<PPC_INST_BDNZF>(BuilderContext& ctx) {
   auto bit = GetCRBitName(ctx.insn.operands[0]);
   ctx.Println("\t--{}.u64;", ctx.CTR());
-  EmitBranchWithBoundsCheck(
-      ctx, ctx.insn.operands[1],
-      std::format("{}.u32 != 0 && !{}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4), bit),
-      "bdnzf");
+  EmitCounterBranch(ctx, ctx.insn.operands[1],
+                    std::format("{}.u32 != 0 && !{}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4),
+                                bit));
   return true;
 }
 
@@ -254,10 +263,9 @@ template <>
 bool Build<PPC_INST_BDNZT>(BuilderContext& ctx) {
   auto bit = GetCRBitName(ctx.insn.operands[0]);
   ctx.Println("\t--{}.u64;", ctx.CTR());
-  EmitBranchWithBoundsCheck(
-      ctx, ctx.insn.operands[1],
-      std::format("{}.u32 != 0 && {}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4), bit),
-      "bdnzt");
+  EmitCounterBranch(ctx, ctx.insn.operands[1],
+                    std::format("{}.u32 != 0 && {}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4),
+                                bit));
   return true;
 }
 
@@ -265,10 +273,9 @@ template <>
 bool Build<PPC_INST_BDZF>(BuilderContext& ctx) {
   auto bit = GetCRBitName(ctx.insn.operands[0]);
   ctx.Println("\t--{}.u64;", ctx.CTR());
-  EmitBranchWithBoundsCheck(
-      ctx, ctx.insn.operands[1],
-      std::format("{}.u32 == 0 && !{}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4), bit),
-      "bdzf");
+  EmitCounterBranch(ctx, ctx.insn.operands[1],
+                    std::format("{}.u32 == 0 && !{}.{}", ctx.CTR(), ctx.CR(ctx.insn.operands[0] / 4),
+                                bit));
   return true;
 }
 

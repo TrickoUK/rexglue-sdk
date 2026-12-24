@@ -90,3 +90,45 @@ REX_TEST_CASE("A hook after an indirect jump keeps the call and return form",
   CHECK_FALSE(Has(tree, "REX_TAIL_INDIRECT_FUNC("));
   CHECK(Has(tree, "REX_CALL_INDIRECT_FUNC("));
 }
+
+namespace {
+
+/** One conditional branch with the BO and BI fields given, to another word. */
+constexpr u32 ConditionalBranch(u32 bo, u32 bi, u32 from_index, u32 to_index) {
+  return 0x40000000 | (bo << 21) | (bi << 16) |
+         ((static_cast<i32>(to_index) - static_cast<i32>(from_index)) * 4 & 0xFFFC);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A counter branch to another function calls it and returns", "[codegen][branch]") {
+  struct Form {
+    const char* name;
+    u32 bo;
+    const char* condition;
+  };
+  for (const Form& form : {Form{"bdnz", 16, "ctx.ctr.u32 != 0"}, Form{"bdz", 18, "ctx.ctr.u32 == 0"},
+                           Form{"bdnzf", 0, "ctx.ctr.u32 != 0 && !ctx.cr0.lt"},
+                           Form{"bdnzt", 8, "ctx.ctr.u32 != 0 && ctx.cr0.lt"},
+                           Form{"bdzf", 2, "ctx.ctr.u32 == 0 && !ctx.cr0.lt"}}) {
+    INFO(form.name);
+    const auto tree = Generate({ConditionalBranch(form.bo, 0, 0, kCalleeIndex), kBlr, kBlr});
+    INFO(tree);
+    CHECK(Has(tree, std::format("\tif ({}) {{\n\t{}(ctx, base);\n\treturn;\n\t}}", form.condition,
+                                CalleeName())));
+  }
+}
+
+REX_TEST_CASE("A counter branch to no function stops the game there", "[codegen][branch]") {
+  constexpr u32 kOutside = 0x1FFC;  // Words after the branch, past the end of the code.
+  const auto tree = Generate({ConditionalBranch(16, 0, 0, kOutside), kBlr, kBlr});
+  INFO(tree);
+  CHECK(Has(tree, std::format("\tif (ctx.ctr.u32 != 0) {{\n\tREXCPU_FATAL(\"Unresolved branch from "
+                              "0x{:08X} to 0x{:08X}\");\n\treturn;\n\t}}",
+                              Address(0), Address(kOutside))));
+}
+
+REX_TEST_CASE("A counter branch inside its function stays a goto", "[codegen][branch]") {
+  const auto tree = Generate({kNop, ConditionalBranch(16, 0, 1, 0), kBlr});
+  CHECK(Has(tree, std::format("if (ctx.ctr.u32 != 0) goto loc_{:X};", Address(0))));
+}
