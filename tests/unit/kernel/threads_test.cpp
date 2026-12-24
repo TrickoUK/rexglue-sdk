@@ -254,6 +254,44 @@ REX_TEST_CASE("threads: a queued user APC runs during an alertable wait",
   });
 }
 
+REX_TEST_CASE("threads: an APC from KeInsertQueueApc ends the alertable wait of its thread",
+              "[kernel][threads][apc]") {
+  static std::atomic<u32> g_apc_calls;
+  g_apc_calls = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine =
+        StateOf(c.GetRuntime())
+            .GetFunctionDispatcher()
+            ->AllocateThunk(
+                +[](PPCContext& ctx, u8*) {
+                  ++g_apc_calls;
+                  ctx.r3.u64 = 0;
+                },
+                0);
+    auto wait_result = std::make_shared<std::atomic<u32>>(0xFFFFFFFF);
+    auto kthread = std::make_shared<std::atomic<u32>>(0);
+    const u32 thread = c.Spawn([wait_result, kthread](Caller& o) {
+      const u32 event_ptr = o.Alloc(4);
+      o.Kernel("NtCreateEvent", {event_ptr, 0, 0, 0});
+      kthread->store(KThread(o));
+      wait_result->store(o.Kernel("NtWaitForSingleObjectEx",
+                                  {o.Load32(event_ptr), 1, 1, o.AllocQuad(-50000000)}));
+    });
+    while (kthread->load() == 0) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const u32 apc = c.Alloc(rex::kernel::XAPC::kSize);
+    c.Kernel("KeInitializeApc", {apc, kthread->load(), routine, 0, routine, 1, 0});
+    REQUIRE(c.Kernel("KeInsertQueueApc", {apc, 0, 0, 0}) == 1);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {thread, 1, 0, c.AllocQuad(-100000000)}) == 0);
+    CHECK(wait_result->load() == rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_apc_calls == 2);  // the kernel routine, then the normal routine
+    c.Kernel("NtClose", {thread});
+  });
+}
+
 REX_TEST_CASE("threads: a guest APC with a kernel routine is delivered without freeing its memory",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_sequence;

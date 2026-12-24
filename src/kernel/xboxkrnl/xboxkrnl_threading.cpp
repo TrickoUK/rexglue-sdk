@@ -42,6 +42,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/sync.h>
 #include <rex/kernel/types/list.h>
+#include "base/env_switch.h"
 #include "kernel/argument_check.h"
 #include "kernel/object_lookup.h"
 #include "kernel/title_state.h"
@@ -1296,9 +1297,35 @@ void KeInitializeApc_entry(GuestPtrT<XAPC> apc, MappedVoid thread_ptr, MappedVoi
 
 u32 KeInsertQueueApc_entry(GuestPtrT<XAPC> apc, MappedVoid arg1, MappedVoid arg2,
                            u32 priority_increment) {
-  return KeInsertQueueApc(*kernel::GetCurrentState().GetAddressSpace(), apc.GetHostPtr(),
-                          arg1.GetGuestAddress(), arg2.GetGuestAddress(), priority_increment,
-                          ThreadState::Get()->GetContext());
+  // The target can deliver and free the APC as soon as it is queued.
+  const u32 thread_ptr = apc->thread_ptr;
+  const bool user_mode = apc->apc_mode == 1;
+  const u32 queued = KeInsertQueueApc(*kernel::GetCurrentState().GetAddressSpace(),
+                                      apc.GetHostPtr(), arg1.GetGuestAddress(),
+                                      arg2.GetGuestAddress(), priority_increment,
+                                      ThreadState::Get()->GetContext());
+  if (!queued) {
+    return 0;
+  }
+  if (!user_mode) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+      REXKRNL_WARN("KeInsertQueueApc: a kernel mode APC was queued (first time). They are not "
+                   "delivered, only run down when the thread exits");
+    }
+    return queued;
+  }
+  // False when REX_KE_APC_WAKES=0: the APC waits until the thread wakes for another reason (kill
+  // switch).
+  static const bool kWakes = ReadEnvSwitch("REX_KE_APC_WAKES");
+  if (kWakes) {
+    // A thread that queues to itself is not waiting, and sees the APC at its next alertable wait.
+    const auto thread = FindThread(thread_ptr);
+    if (thread && thread.GetThread() != KernelThread::GetCallingThread()) {
+      thread->GetThread()->QueueUserCallback([]() {});
+    }
+  }
+  return queued;
 }
 
 u32 KeRemoveQueueApc_entry(GuestPtrT<XAPC> apc) {
