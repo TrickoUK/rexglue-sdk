@@ -460,3 +460,44 @@ REX_TEST_CASE("rtl strings: RtlUpperChar maps every byte like the console", "[ke
     }
   });
 }
+
+REX_TEST_CASE("rtl strings: the memory compares measure the match from the start",
+              "[kernel][rtl]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 left = CopyToGuest(c, std::array<u8, 8>{1, 2, 3, 4, 5, 6, 7, 8});
+    const u32 right = CopyToGuest(c, std::array<u8, 8>{1, 2, 3, 0, 5, 6, 7, 8});
+    CHECK(c.Kernel("RtlCompareMemory", {left, right, 8}) == 3);
+    CHECK(c.Kernel("RtlCompareMemory", {left, left, 8}) == 8);
+    CHECK(c.Kernel("RtlCompareMemory", {left, right, 0}) == 0);
+
+    const u32 words = PutFilled(c, 16);
+    constexpr u32 kPattern = 0xDEADBEEF;
+    CHECK(c.Kernel("RtlCompareMemoryUlong", {words, 16, kPattern}) == 16);
+    c.Store32(words + 8, 0);
+    CHECK(c.Kernel("RtlCompareMemoryUlong", {words, 16, kPattern}) == 8);
+    CHECK(c.Kernel("RtlCompareMemoryUlong", {words + 8, 8, kPattern}) == 0);
+    CHECK(c.Kernel("RtlCompareMemoryUlong", {words + 2, 8, kPattern}) == 0);
+  });
+}
+
+REX_TEST_CASE("rtl strings: RtlCompareString compares counted strings", "[kernel][rtl]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto make = [&c](const char* text, u32 length) {
+      return MakeString(c, length, length, c.AllocString(text));
+    };
+    const auto compare = [&c](u32 left, u32 right, u32 ignore_case) {
+      return static_cast<rex::i32>(c.Kernel("RtlCompareString", {left, right, ignore_case}));
+    };
+    const u32 abc = make("abcX", 3);
+    CHECK(compare(abc, make("abcY", 3), 0) == 0);
+    CHECK(compare(abc, make("abd", 3), 0) < 0);
+    CHECK(compare(make("abd", 3), abc, 0) > 0);
+    CHECK(compare(abc, make("ab", 2), 0) > 0);
+    CHECK(compare(abc, make("ABC", 3), 0) > 0);
+    CHECK(compare(abc, make("ABC", 3), 1) == 0);
+    // Characters above 0x7F order as unsigned values.
+    CHECK(compare(make("\xE9", 1), make("a", 1), 0) > 0);
+  });
+}

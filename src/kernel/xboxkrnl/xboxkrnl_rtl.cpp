@@ -32,6 +32,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
+#include "base/env_switch.h"
 #include "kernel/thread_wait.h"
 #include "kernel/stub_log.h"
 #include "kernel/title_state.h"
@@ -58,11 +59,25 @@ constexpr u32 kStringTag = 0x67727453;
 constexpr u32 kDosNewHeaderOffset = 0x3C;
 constexpr u32 kMaxNtHeaderOffset = 0x10000000;
 
+/**
+ * False when REX_RTL_COMPARE_RULES=0: RtlCompareMemory and RtlCompareMemoryUlong count every match
+ * in the range, and RtlCompareString compares the bytes of the string structures (kill switch).
+ */
+bool UsesNTCompareRules() {
+  static const bool kEnabled = ReadEnvSwitch("REX_RTL_COMPARE_RULES");
+  return kEnabled;
+}
+
 }  // namespace
 
 u32 RtlCompareMemory_entry(MappedVoid source1, MappedVoid source2, u32 length) {
   u8* p1 = source1;
   u8* p2 = source2;
+
+  if (UsesNTCompareRules()) {
+    // The length of the equal start, as the WDK documents.
+    return static_cast<u32>(std::mismatch(p1, p1 + length, p2).first - p1);
+  }
 
   // Counts the matching bytes at every position, so memcmp does not apply.
   u32 c = 0;
@@ -78,6 +93,16 @@ u32 RtlCompareMemory_entry(MappedVoid source1, MappedVoid source2, u32 length) {
 u32 RtlCompareMemoryUlong_entry(MappedVoid source, u32 length, u32 pattern) {
   if (source.GetGuestAddress() % 4 || length % 4) {
     return 0;
+  }
+
+  if (UsesNTCompareRules()) {
+    // The bytes that match from the start, as the WDK documents.
+    const auto* words = source.As<be_u32*>();
+    u32 matching = 0;
+    while (matching < length && words[matching / 4] == pattern) {
+      matching += 4;
+    }
+    return matching;
   }
 
   u32 n = 0;
@@ -120,7 +145,37 @@ u32 RtlLowerChar_entry(u32 in) {
   return c;
 }
 
+namespace {
+
+/** Compares the text of two counted strings byte by byte, then their lengths, as NT does. */
+i32 CompareCounted(const X_ANSI_STRING& left, const X_ANSI_STRING& right, bool ignore_case) {
+  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+  const u16 left_length = left.length;
+  const u16 right_length = right.length;
+  const u8* left_text = memory->TranslateVirtual<const u8*>(left.pointer);
+  const u8* right_text = memory->TranslateVirtual<const u8*>(right.pointer);
+  for (u32 i = 0; i < std::min(left_length, right_length); ++i) {
+    const u32 a = ignore_case ? RtlUpperChar_entry(left_text[i]) : left_text[i];
+    const u32 b = ignore_case ? RtlUpperChar_entry(right_text[i]) : right_text[i];
+    if (a != b) {
+      return static_cast<i32>(a) - static_cast<i32>(b);
+    }
+  }
+  return i32{left_length} - i32{right_length};
+}
+
+}  // namespace
+
 u32 RtlCompareString_entry(MappedString string_1, MappedString string_2, u32 case_insensitive) {
+  if (UsesNTCompareRules()) {
+    // Both arguments are STRING structures (WDK), unlike those of RtlCompareStringN.
+    auto* memory = kernel::GetCurrentState().GetAddressSpace();
+    return static_cast<u32>(CompareCounted(
+        *memory->TranslateVirtual<const X_ANSI_STRING*>(string_1.GetGuestAddress()),
+        *memory->TranslateVirtual<const X_ANSI_STRING*>(string_2.GetGuestAddress()),
+        (case_insensitive & 0xFF) != 0));
+  }
+
   int ret = case_insensitive ? rex::string::CompareIgnoreCase(string_1, string_2)
                              : std::strcmp(string_1, string_2);
 
