@@ -259,7 +259,9 @@ bool Build<PPC_INST_MFOCRF>(BuilderContext& ctx) {
     }
   }
   u32 base_shift = 28 - 4 * cr_field;
-  ctx.Println("\t{}.u64 = ({}.lt << {}) | ({}.gt << {}) | ({}.eq << {}) | ({}.so << {});",
+  // lt goes to bit 31 for CR0, where an int would sign extend into the high word
+  ctx.Println(
+      "\t{}.u64 = (static_cast<u32>({}.lt) << {}) | ({}.gt << {}) | ({}.eq << {}) | ({}.so << {});",
               ctx.R(ctx.insn.operands[0]), ctx.CR(cr_field), base_shift + 3, ctx.CR(cr_field),
               base_shift + 2, ctx.CR(cr_field), base_shift + 1, ctx.CR(cr_field), base_shift);
   return true;
