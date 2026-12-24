@@ -403,7 +403,8 @@ PacketFrame XMAContext::ParsePacketFrames(const u8* packet, u32 frame_offset, bo
     }
 
     const u64 frame_size = stream.Peek(kBitsPerFrameHeader);
-    if (frame_size == 0 || frame_size == xma::kMaxFrameLength) {
+    // A size counts its own header, so a smaller one is no frame, like 0.
+    if (frame_size < kBitsPerFrameHeader || frame_size == xma::kMaxFrameLength) {
       break;
     }
 
@@ -700,7 +701,8 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
       data->error_status = 4;
       return;
     }
-    packet_info.current_frame_size = static_cast<u32>(frame_size);
+    packet_info.current_frame_size =
+        frame_size < kBitsPerFrameHeader ? 0 : static_cast<u32>(frame_size);
   }
 
   memory::BitStream stream(current_input_buffer,

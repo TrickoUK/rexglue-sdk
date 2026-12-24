@@ -934,3 +934,64 @@ REX_TEST_CASE("XMAContext::Work continues in the second input buffer after the f
   CHECK(after.current_buffer == 1);
   CHECK(after.output_buffer_write_offset == 2);
 }
+
+namespace {
+
+/** A context with one input buffer of up to two packets, and an output ring. */
+struct SingleBuffer {
+  explicit SingleBuffer(rex::u32 packets)
+      : memory(StateOf(fixture.GetRuntime()).GetAddressSpace()),
+        context(AllocPhysicalZero(memory, 64)),
+        input(AllocPhysicalZero(memory, packets * rex::kernel::XMAContext::kBytesPerPacket)),
+        output(AllocPhysicalZero(memory, 4096)),
+        init(memory->TranslateVirtual(context)) {
+    REQUIRE(decoder.Setup(0, memory, context) == 0);
+    decoder.SetAllocated(true);
+    init.input_buffer_0_ptr = memory->GetPhysicalAddress(input);
+    init.input_buffer_0_packet_count = packets;
+    init.input_buffer_0_valid = 1;
+    init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
+    init.output_buffer_ptr = memory->GetPhysicalAddress(output);
+    init.output_buffer_block_count = 8;
+    init.output_buffer_valid = 1;
+    init.subframe_decode_count = 1;
+    init.sample_rate = 3;
+  }
+
+  rex::u8* Input() const { return memory->TranslateVirtual<rex::u8*>(input); }
+  rex::u8* Output() const { return memory->TranslateVirtual<rex::u8*>(output); }
+
+  rex::kernel::XMA_CONTEXT_DATA Kick() {
+    init.Store(memory->TranslateVirtual(context));
+    decoder.Enable();
+    REQUIRE(decoder.Work());
+    return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(context));
+  }
+
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace* memory;
+  rex::u32 context;
+  rex::u32 input;
+  rex::u32 output;
+  rex::kernel::XMAContext decoder;
+  rex::kernel::XMA_CONTEXT_DATA init;
+};
+
+}  // namespace
+
+REX_TEST_CASE("An XMA frame smaller than its own header ends the input like an empty one",
+              "[kernel][xma]") {
+  for (rex::u32 size = 0; size < rex::kernel::XMAContext::kBitsPerFrameHeader; ++size) {
+    INFO(size);
+    SingleBuffer run(1);
+    // Three bits into a byte, so the copy of the frame starts inside one.
+    const rex::u32 offset = rex::kernel::XMAContext::kBitsPerPacketHeader + 3;
+    WriteBits(run.Input(), offset, size, rex::kernel::XMAContext::kBitsPerFrameHeader);
+    run.init.input_buffer_read_offset = offset;
+    const rex::kernel::XMA_CONTEXT_DATA after = run.Kick();
+    CHECK(after.input_buffer_0_valid == 0);
+    CHECK(after.output_buffer_write_offset == 0);
+    const auto info = rex::kernel::XMAContext::ParsePacketFrames(run.Input(), offset, true);
+    CHECK(info.frame_count == 0);
+  }
+}

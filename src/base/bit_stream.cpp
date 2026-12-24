@@ -90,6 +90,15 @@ size_t memory::BitStream::Copy(u8* dest_buffer, size_t num_bits) {
   size_t bits_left = num_bits;
   size_t out_offset_bytes = 0;
 
+  if (rel_offset_bits && num_bits < 8 - rel_offset_bits) {
+    // All of it is inside the first byte.
+    const size_t shift = 8 - rel_offset_bits - num_bits;
+    const u8 mask = static_cast<u8>(((1u << num_bits) - 1) << shift);
+    dest_buffer[0] = static_cast<u8>((dest_buffer[0] & ~mask) | (Peek(num_bits) << shift));
+    Advance(num_bits);
+    return rel_offset_bits;
+  }
+
   if (rel_offset_bits) {
     u64 bits = Peek(8 - rel_offset_bits);
     u8 clear_mask = ~((static_cast<u8>(1) << rel_offset_bits) - 1);

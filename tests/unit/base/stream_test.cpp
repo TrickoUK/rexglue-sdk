@@ -329,3 +329,19 @@ REX_TEST_CASE("BitStream GetBitsRemaining decreases", "[base][stream][bitstream]
   stream.Read(32);
   CHECK(stream.GetBitsRemaining() == 16);
 }
+
+REX_TEST_CASE("BitStream Copy of bits inside one byte leaves the rest alone",
+              "[base][stream][bitstream]") {
+  std::array<u8, 16> buffer = {0b0001'0110};
+  for (const size_t count : {size_t{0}, size_t{1}, size_t{3}, size_t{4}}) {
+    INFO(count);
+    rex::memory::BitStream stream(buffer.data(), buffer.size() * 8);
+    stream.SetOffset(3);
+    std::array<u8, 4> dest = {0xFF, 0xFF, 0xFF, 0xFF};
+    CHECK(stream.Copy(dest.data(), count) == 3);
+    CHECK(stream.GetOffsetBits() == 3 + count);
+    const u8 taken = static_cast<u8>(0b0001'1111 & ~((1u << (5 - count)) - 1));
+    CHECK(dest[0] == static_cast<u8>(0xFF & ~(taken & ~buffer[0])));
+    CHECK(dest[1] == 0xFF);
+  }
+}
