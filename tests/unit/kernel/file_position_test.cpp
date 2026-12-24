@@ -13,14 +13,21 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 
+#include <rex/filesystem/directory.h>
+#include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system.h>
+#include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/mount.h>
 #include <rex/kernel/object/file_object.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/status.h>
+#include <rex/result.h>
 #include <rex/types.h>
 
 #include "kernel_fixture.h"
@@ -94,7 +101,53 @@ u32 WriteText(Caller& c, u32 handle, const char* text, u32 offset_ptr) {
                   {handle, 0, 0, 0, c.Alloc(8), c.AllocString(text), length, offset_ptr});
 }
 
+/** A file opened to append only, whose host moves three bytes of any write. */
+class ShortFile final : public rex::filesystem::IFile {
+ public:
+  rex::filesystem::FileStat GetInfo() const override { return {}; }
+  void Refresh() override {}
+  rex::filesystem::Access GetAccess() const override {
+    return rex::filesystem::Access::kAppendData;
+  }
+  rex::filesystem::VolumeStat GetVolume() const override { return {}; }
+  rex::Result<size_t> Read(std::span<rex::u8>, u64) override { return size_t{0}; }
+  rex::Result<size_t> Write(std::span<const rex::u8>, u64) override { return size_t{3}; }
+  rex::Result<rex::filesystem::Appended> Append(std::span<const rex::u8>) override {
+    return rex::filesystem::Appended{100, 3};
+  }
+  rex::Result<void> SetLength(u64) override { return rex::Ok(); }
+  rex::Result<void> Flush() override { return rex::Ok(); }
+  rex::Result<void> SetAttributes(rex::filesystem::FileAttributes) override { return rex::Ok(); }
+  rex::Result<void> SetTimes(const rex::filesystem::FileTimes&) override { return rex::Ok(); }
+  void SetDeleteOnClose(bool) override {}
+  rex::Result<std::unique_ptr<rex::filesystem::IDirectory>> List(std::string_view) override {
+    return Unsupported<std::unique_ptr<rex::filesystem::IDirectory>>();
+  }
+  rex::Result<std::span<const rex::u8>> View() override {
+    return Unsupported<std::span<const rex::u8>>();
+  }
+
+ private:
+  template <typename T>
+  static rex::Result<T> Unsupported() {
+    return rex::Err<T>(
+        rex::filesystem::BuildError(rex::filesystem::FileSystemError::kUnsupported, "no such call"));
+  }
+};
+
 }  // namespace
+
+REX_TEST_CASE("file position: an append the host cuts short reports the bytes it wrote",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    rex::kernel::FileObject file(std::make_unique<ShortFile>(), true, false);
+    u32 written = 0;
+    CHECK(file.Write(c.GetRuntime(), c.AllocString("abcdefgh"), 8, 0, &written, 0) == 0);
+    CHECK(written == 3);
+    CHECK(file.GetPosition() == 103);
+  });
+}
 
 REX_TEST_CASE("file position: a read with an offset leaves it after the bytes read",
               "[kernel][files]") {

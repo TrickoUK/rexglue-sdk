@@ -23,6 +23,12 @@
 
 namespace rex::filesystem {
 
+/** The bytes an append wrote. */
+struct Appended {
+  u64 offset = 0;   /**< The end of the file before the append. */
+  size_t count = 0; /**< The bytes written. */
+};
+
 /** An open file or directory. Handles on one path share a node. */
 class IFile : public NonCopyable {
  public:
@@ -88,12 +94,12 @@ class IFile : public NonCopyable {
   [[nodiscard]] virtual Result<std::span<const u8>> View() = 0;
 
   /**
-   * Writes bytes at the end of the file. No other write through the same mount comes between
-   * finding the end and writing there.
+   * Writes bytes at the end of the file. No write or length change through another handle of the
+   * same mount comes between finding the end and writing there. An open that empties the file can.
    *
-   * @return The offset in the file after the bytes written, or kAccessDenied without write access.
+   * @return Where the bytes went and how many, or kAccessDenied without write access.
    */
-  [[nodiscard]] virtual Result<u64> Append(std::span<const u8> buffer) = 0;
+  [[nodiscard]] virtual Result<Appended> Append(std::span<const u8> buffer) = 0;
 };
 
 struct Opened {

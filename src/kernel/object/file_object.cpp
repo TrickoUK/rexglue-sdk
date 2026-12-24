@@ -77,6 +77,7 @@ bool IsWritableBuffer(GuestAddressSpace& memory, u32 address, u32 length) {
     u32 state = 0;
     if (!heap || !heap->QueryProtect(static_cast<u32>(at), &protect, &state) ||
         !(state & kMemoryAllocationCommit) ||
+        !(protect & kMemoryProtectRead) ||
         !(protect & (kMemoryProtectWrite | kMemoryProtectWriteCombine))) {
       return false;
     }
@@ -340,12 +341,12 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
   const std::span<const u8> bytes(
       StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address), buffer_length);
   if (appends) {
-    const Result<u64> end = file->Append(bytes);
-    if (end) {
-      bytes_written = buffer_length;
-      byte_offset = *end - bytes_written;
+    const Result<filesystem::Appended> appended = file->Append(bytes);
+    if (appended) {
+      bytes_written = appended->count;
+      byte_offset = appended->offset;
     } else {
-      result = ToXStatus(end.error());
+      result = ToXStatus(appended.error());
     }
   } else {
     auto written = file->Write(bytes, byte_offset);

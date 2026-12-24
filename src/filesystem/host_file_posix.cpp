@@ -12,6 +12,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/sysmacros.h>
+#endif
 #include <unistd.h>
 
 #include <rex/chrono.h>
@@ -29,34 +32,62 @@ u64 ToFileTime(time_t seconds) {
       WinSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
 }
 
+/** What the host says of a file, and the time it was created. */
+struct HostStatus {
+  struct stat st{};
+  time_t created = 0;
+};
+
 /**
- * Returns the creation time of a file, or the time of its last status change where the file system
- * keeps none. A write, a rename or a new mode moves the latter. Always the latter with
+ * Reads what the host says of a file. The creation time is the time of its last status change where
+ * the file system keeps none, which a write, a rename or a new mode moves. It is always that with
  * REX_FILE_BIRTH_TIME=0 (kill switch).
+ *
+ * @return Empty when the host has no such file.
  */
-u64 CreateTime([[maybe_unused]] const std::filesystem::path& path, const struct stat& st) {
+std::optional<HostStatus> ReadStat(const std::filesystem::path& path) {
   static const bool kReadsBirthTime = ReadEnvSwitch("REX_FILE_BIRTH_TIME");
-  if (kReadsBirthTime) {
-#if defined(__APPLE__)
-    return ToFileTime(st.st_birthtimespec.tv_sec);
-#elif defined(STATX_BTIME)
-    struct statx extended{};
-    if (statx(AT_FDCWD, path.c_str(), AT_STATX_DONT_SYNC, STATX_BTIME, &extended) == 0 &&
-        (extended.stx_mask & STATX_BTIME) != 0) {
-      return ToFileTime(static_cast<time_t>(extended.stx_btime.tv_sec));
-    }
-#endif
+  HostStatus result;
+#if defined(__linux__) && defined(STATX_BTIME)
+  struct statx extended{};
+  const bool read = kReadsBirthTime && statx(AT_FDCWD, path.c_str(), 0,
+                                             STATX_BASIC_STATS | STATX_BTIME, &extended) == 0;
+  // A sandbox can refuse the call itself with EPERM.
+  if (kReadsBirthTime && !read && errno != ENOSYS && errno != EPERM) {
+    return std::nullopt;
   }
-  return ToFileTime(st.st_ctime);
+  if (read) {
+    result.st.st_mode = extended.stx_mode;
+    result.st.st_size = static_cast<off_t>(extended.stx_size);
+    result.st.st_atime = static_cast<time_t>(extended.stx_atime.tv_sec);
+    result.st.st_mtime = static_cast<time_t>(extended.stx_mtime.tv_sec);
+    result.st.st_dev = makedev(extended.stx_dev_major, extended.stx_dev_minor);
+    result.st.st_ino = extended.stx_ino;
+    const bool has_birth_time = (extended.stx_mask & STATX_BTIME) != 0;
+    result.created = static_cast<time_t>(has_birth_time ? extended.stx_btime.tv_sec
+                                                        : extended.stx_ctime.tv_sec);
+    return result;
+  }
+#endif
+  if (stat(path.c_str(), &result.st) != 0) {
+    return std::nullopt;
+  }
+  result.created = result.st.st_ctime;
+#if defined(__APPLE__)
+  if (kReadsBirthTime) {
+    result.created = result.st.st_birthtimespec.tv_sec;
+  }
+#endif
+  return result;
 }
 
-HostFileStat FromStat(std::filesystem::path name, const std::filesystem::path& path,
-                      const struct stat& st) {
+HostFileStat FromStat(std::filesystem::path name, const HostStatus& host) {
+  const struct stat& st = host.st;
   HostFileStat info;
   info.name = std::move(name);
   info.directory = S_ISDIR(st.st_mode);
   info.size = info.directory ? 0 : static_cast<u64>(st.st_size);
-  info.create_time = CreateTime(path, st);
+  info.create_time = ToFileTime(host.created);
   info.access_time = ToFileTime(st.st_atime);
   info.write_time = ToFileTime(st.st_mtime);
   info.device = static_cast<u64>(st.st_dev);
@@ -187,14 +218,12 @@ Result<size_t> HostFile::Read(u64 offset, std::span<u8> buffer) {
 
 Result<size_t> HostFile::Write(u64 offset, std::span<const u8> buffer) {
   if (MovesAllBytes()) {
-    const std::optional<size_t> moved =
-        TransferAll(buffer.size(), [&](size_t done, size_t left) {
+    if (!WriteAll(buffer.size(), [&](size_t done, size_t left) {
           return pwrite(native_, buffer.data() + done, left, static_cast<off_t>(offset + done));
-        });
-    if (!moved) {
+        })) {
       return Err<size_t>(HostError("write", path_));
     }
-    return *moved;
+    return buffer.size();
   }
   const ssize_t count = pwrite(native_, buffer.data(), buffer.size(), static_cast<off_t>(offset));
   if (count < 0) {
@@ -253,18 +282,18 @@ Result<void> HostFile::Flush() const {
 }
 
 std::optional<HostFileStat> HostStat(const std::filesystem::path& path) {
-  struct stat st{};
-  if (stat(path.c_str(), &st) != 0) {
+  const std::optional<HostStatus> host = ReadStat(path);
+  if (!host) {
     return std::nullopt;
   }
 #if REX_PLATFORM_MAC
   // canonical returns the name as the folder stores it, which path.filename() does not on macOS.
   std::error_code ec;
   if (const std::filesystem::path stored = std::filesystem::canonical(path, ec); !ec) {
-    return FromStat(stored.filename(), path, st);
+    return FromStat(stored.filename(), *host);
   }
 #endif
-  return FromStat(path.filename(), path, st);
+  return FromStat(path.filename(), *host);
 }
 
 std::vector<HostFileStat> HostList(const std::filesystem::path& path) {
@@ -277,12 +306,9 @@ std::vector<HostFileStat> HostList(const std::filesystem::path& path) {
     if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
       continue;
     }
-    const std::filesystem::path child = path / entry->d_name;
-    struct stat st{};
-    if (stat(child.c_str(), &st) != 0) {
-      continue;
+    if (const auto host = ReadStat(path / entry->d_name)) {
+      result.push_back(FromStat(entry->d_name, *host));
     }
-    result.push_back(FromStat(entry->d_name, child, st));
   }
   closedir(dir);
   return result;

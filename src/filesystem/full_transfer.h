@@ -47,4 +47,19 @@ std::optional<size_t> TransferAll(size_t size, Transfer transfer) {
   return done;
 }
 
+/**
+ * TransferAll for a write, which has no end of the file to stop at: a call that moves nothing is a
+ * failure too, with ENOSPC in errno.
+ *
+ * @return True when every byte is written.
+ */
+template <typename Transfer>
+bool WriteAll(size_t size, Transfer transfer) {
+  const std::optional<size_t> moved = TransferAll(size, transfer);
+  if (moved && *moved < size) {
+    errno = ENOSPC;
+  }
+  return moved == size;
+}
+
 }  // namespace rex::filesystem

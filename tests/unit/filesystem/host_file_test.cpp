@@ -263,6 +263,16 @@ REX_TEST_CASE("a transfer the host cuts short goes on until every byte is moved"
   }));
 }
 
+REX_TEST_CASE("a host write that stops moving bytes is a full disk", "[filesystem][host]") {
+  errno = 0;
+  CHECK_FALSE(rex::filesystem::WriteAll(
+      10, [](size_t done, size_t) -> ssize_t { return done == 0 ? 3 : 0; }));
+  CHECK(errno == ENOSPC);
+  CHECK(rex::filesystem::WriteAll(
+      10, [](size_t, size_t left) -> ssize_t { return static_cast<ssize_t>(left); }));
+  CHECK(rex::filesystem::WriteAll(0, [](size_t, size_t) -> ssize_t { return 0; }));
+}
+
 REX_TEST_CASE("a write the host cannot finish is an error", "[filesystem][host]") {
   TempFolder temp;
   auto handle = HostFile::OpenExisting(WritePayload(temp), Access::kWriteAccess);

@@ -140,7 +140,10 @@ class Node final : public NonCopyable {
   /** Returns the parent directory, null for the root. */
   [[nodiscard]] Node* GetParent() const { return parent_; }
 
-  /** Returns the mutex an append takes alone, and any other write or length change shared. */
+  /**
+   * Returns the mutex an append takes alone, and any other write or length change of an open file
+   * shared. Taken before the provider mutex, so Truncate, called with that one held, can't take it.
+   */
   [[nodiscard]] std::shared_mutex& GetAppendMutex() { return append_mutex_; }
 
   /** Returns the last path component, empty for the root. */

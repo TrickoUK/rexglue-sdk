@@ -52,16 +52,16 @@ Result<size_t> NodeFile::Write(std::span<const u8> buffer, u64 offset) {
   return stream_->Write(buffer, offset);
 }
 
-Result<u64> NodeFile::Append(std::span<const u8> buffer) {
+Result<Appended> NodeFile::Append(std::span<const u8> buffer) {
   const std::shared_lock operation(*provider_);
   const std::unique_lock order(node_->GetAppendMutex());
   node_->Refresh();
   const u64 end = node_->GetInfo().size;
   const Result<size_t> written = stream_->Write(buffer, end);
   if (!written) {
-    return Err<u64>(written.error());
+    return Err<Appended>(written.error());
   }
-  return end + *written;
+  return Appended{end, *written};
 }
 
 Result<void> NodeFile::SetLength(u64 length) {

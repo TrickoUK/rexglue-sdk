@@ -160,8 +160,8 @@ REX_TEST_CASE_METHOD(OpenRoot, "Appends of two handles at once lose no bytes",
       std::array<u8, kLength> bytes;
       bytes.fill(fill);
       for (size_t i = 0; i < kAppends; ++i) {
-        const auto end = file->Append(bytes);
-        if (!end || *end % kLength != 4) {
+        const auto appended = file->Append(bytes);
+        if (!appended || appended->count != kLength || appended->offset % kLength != 4) {
           return;  // The size check below fails.
         }
       }
