@@ -218,7 +218,11 @@ class KernelFixture {
  private:
   struct Impl;
 
+  /** Keeps the runtime for the thread of a body that did not return in time. */
+  void AbandonBody();
+
   std::unique_ptr<Impl> impl_;
+  bool body_abandoned_ = false; /**< A body did not return in time, and its thread still runs. */
 };
 
 /** Copies bytes into new guest memory padded by 8 zero bytes and returns its guest address. */

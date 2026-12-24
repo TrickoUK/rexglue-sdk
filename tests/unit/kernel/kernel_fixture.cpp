@@ -8,11 +8,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -398,6 +400,23 @@ KernelFixture::~KernelFixture() {
   } catch (const std::exception& error) {
     std::fprintf(stderr, "KernelFixture teardown failed with %s\n", error.what());
   }
+  if (body_abandoned_) {
+    (void)impl_.release();  // The thread of the body still uses it.
+  }
+}
+
+void KernelFixture::AbandonBody() {
+  body_abandoned_ = true;
+  // Its thread would also run into the end of the process, which destroys what it uses. The
+  // failed check of the caller makes the result 1 in any case.
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::atexit([] {
+      std::cout.flush();
+      std::fflush(nullptr);
+      std::_Exit(EXIT_FAILURE);
+    });
+  });
 }
 
 void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
@@ -424,6 +443,7 @@ void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
   const bool finished_in_time = finished.wait_for(timeout) == std::future_status::ready;
   if (!finished_in_time) {
     UNSCOPED_INFO("the body still runs, host threads:" << DescribeHostThreads());
+    AbandonBody();
   }
   CHECK(finished_in_time);
   CheckNoFailures();
@@ -453,6 +473,9 @@ void KernelFixture::RunUntilGuestThreadEnds(const std::function<void(Caller&)>& 
   const bool ended =
       main_caller.Kernel("NtWaitForSingleObjectEx",
                          {handle, 1, 0, main_caller.AllocQuad(-kTwentySeconds)}) == 0;
+  if (!ended) {
+    AbandonBody();
+  }
   CHECK(ended);
   CheckNoFailures();
   if (ended) {
