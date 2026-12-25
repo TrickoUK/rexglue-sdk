@@ -575,6 +575,7 @@ class Model {
     std::vector<u64> seen;
     bool suspended = false;
     bool gone = false;
+    u64 ticket = 0; /**< Of a signal and wait: lower for one that began earlier. */
     std::deque<bool> callbacks; /**< True for one that stops the thread. */
     int hits = 0;
     std::optional<Outcome> outcome; /**< Set by the operation that ended the wait. */
@@ -622,6 +623,7 @@ class Model {
     }
     Worker& worker = workers[w];
     worker.wait = call;
+    worker.ticket = ++tickets_;
     worker.seen.clear();
     for (const size_t o : call.objects) {
       worker.seen.push_back(objects[o].sets);
@@ -725,7 +727,20 @@ class Model {
       return wait && wait->signal != kNobody && wait->objects[0] == o;
     };
     if (holds_ticket(static_cast<size_t>(w))) {
-      return true;
+      int ahead = 0;
+      for (size_t t = 0; t < workers.size(); ++t) {
+        ahead += holds_ticket(t) && workers[t].ticket < workers[w].ticket &&
+                 SignaledFor(o, static_cast<int>(t)) &&
+                 !std::ranges::count(objects[o].grants, static_cast<int>(t));
+      }
+      switch (kKinds[o]) {
+        case Kind::kManual:
+          return true;
+        case Kind::kSemaphore:
+          return ahead < objects[o].count;
+        default:
+          return ahead == 0;
+      }
     }
     for (size_t t = 0; t < workers.size(); ++t) {
       if (holds_ticket(t) && SignaledFor(o, static_cast<int>(t))) {
@@ -826,8 +841,10 @@ class Model {
       }
     }
     // As in WaitMultiple: an alertable wait on one object looks at its state only, so it does not
-    // see a manual reset event that was set and reset again before it could run.
-    if (call.all || (call.alertable && call.objects.size() == 1)) {
+    // see a manual reset event that was set and reset again before it could run. A signal and wait
+    // sees it.
+    if (call.all ||
+        (call.alertable && call.objects.size() == 1 && call.signal == kNobody)) {
       if (!std::ranges::all_of(call.objects, [&](size_t o) { return CanTake(o, w); })) {
         return false;
       }
@@ -850,6 +867,8 @@ class Model {
     }
     return false;
   }
+
+  u64 tickets_ = 0;
 };
 
 /** A thread that runs one command after another. */

@@ -471,6 +471,18 @@ bool SkipsNeedlessWakes() {
   return kEnabled;
 }
 
+/**
+ * True unless REX_SIGNAL_WAIT_ORDER=0: a signal and wait is in the queue of the object it waits on
+ * before it signals, and of 2 of them the one that signaled first takes a signal first.
+ */
+bool SignalAndWaitKeepsOrder() {
+  static const bool kEnabled = [] {
+    const char* value = std::getenv("REX_SIGNAL_WAIT_ORDER");
+    return !(value && std::string_view(value) == "0");
+  }();
+  return kEnabled;
+}
+
 class PosixConditionBase {
  public:
   /**
@@ -548,6 +560,21 @@ class PosixConditionBase {
     std::ranges::sort(order, std::less<>{});
     order.erase(std::ranges::unique(order).begin(), order.end());
     WaitRegistration registration(waiter, order, !wait_all || order.size() == 1);
+    return WaitRegistered(registration, handles, order, wait_all, alertable, deadline);
+  }
+
+  /**
+   * The wait of WaitMultiple, for a waiter that is registered already.
+   *
+   * @param registration The registration of the calling thread's waiter on every object of order.
+   * @param handles The objects to wait on.
+   * @param order The same objects, each listed once, in address order.
+   */
+  static std::pair<WaitResult, size_t> WaitRegistered(
+      WaitRegistration& registration, std::span<PosixConditionBase* const> handles,
+      std::span<PosixConditionBase* const> order, bool wait_all, bool alertable,
+      Deadline deadline) {
+    Waiter& waiter = registration.GetWaiter();
     while (true) {
       const u64 seen = waiter.GetSequence();
       if (alertable && CurrentThreadHasUserCallback()) {
@@ -581,17 +608,22 @@ class PosixConditionBase {
     return set_count_;
   }
 
-  /** Reserves a signal of this object for the calling thread until RemoveTicket. */
-  void AddTicket() {
+  /**
+   * Reserves a signal of this object for the calling thread until RemoveTicket.
+   *
+   * @param waiter The waiter that the thread waits with.
+   */
+  void AddTicket(const Waiter& waiter) {
     std::lock_guard<std::mutex> lock(mutex_);
-    tickets_.push_back(pthread_self());
+    tickets_.push_back({pthread_self(), &waiter});
   }
 
   void RemoveTicket() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (auto it = std::ranges::find_if(
-            tickets_, [](pthread_t thread) { return pthread_equal(thread, pthread_self()); });
-        it != tickets_.end()) {
+    const auto is_own = [](const Ticket& ticket) {
+      return pthread_equal(ticket.thread, pthread_self()) != 0;
+    };
+    if (auto it = std::ranges::find_if(tickets_, is_own); it != tickets_.end()) {
       tickets_.erase(it);
       // A ticket only holds back a signal that is up.
       if (!wake_grantee_only_ || GetSignaled()) {
@@ -623,7 +655,15 @@ class PosixConditionBase {
     bool plain; /**< True in Wait, false when registered through Register. */
   };
 
+  /** A signal and wait that has not ended. */
+  struct Ticket {
+    pthread_t thread;
+    const Waiter* waiter;
+  };
+
   inline virtual bool GetSignaled() const = 0;
+  /** Returns how many waits the state of a signaled object lets go on. Callers hold mutex_. */
+  virtual size_t GetTakers() const { return std::numeric_limits<size_t>::max(); }
   inline virtual void PostExecution() = 0;
   virtual bool TakeAbandoned() { return false; }
 
@@ -697,7 +737,8 @@ class PosixConditionBase {
 
   /**
    * True when the calling thread may take the object. A thread without a ticket leaves a signal to
-   * the ticket holders. Callers hold mutex_.
+   * the ticket holders, and a ticket holder leaves it to those whose ticket is older. Callers hold
+   * mutex_.
    *
    * @return True when the object is signaled and not reserved for another thread.
    */
@@ -705,13 +746,23 @@ class PosixConditionBase {
     if (!GetSignaled()) {
       return false;
     }
-    const pthread_t self = pthread_self();
-    if (std::ranges::any_of(tickets_,
-                            [self](pthread_t thread) { return pthread_equal(thread, self); })) {
+    if (tickets_.empty()) {
       return true;
     }
-    return std::ranges::none_of(tickets_,
-                                [this](pthread_t thread) { return IsSignaledFor(thread); });
+    const pthread_t self = pthread_self();
+    size_t ahead = 0;
+    bool reserved = false;
+    for (const Ticket& ticket : tickets_) {
+      if (pthread_equal(ticket.thread, self)) {
+        return !SignalAndWaitKeepsOrder() || ahead < GetTakers();
+      }
+      if (IsSignaledFor(ticket.thread)) {
+        reserved = true;
+        // One that was handed a signal has what it waits for, and does not take another.
+        ahead += HasGrant(*ticket.waiter) ? 0 : 1;
+      }
+    }
+    return !reserved;
   }
 
   /** Wakes everything blocked on this object. Callers hold mutex_. */
@@ -736,7 +787,7 @@ class PosixConditionBase {
   std::vector<Waiter*> waiters_;           /**< Protected by mutex_. */
   std::vector<GrantableWaiter> grantable_; /**< In registration order. Protected by mutex_. */
   std::vector<Waiter*> grants_;            /**< Protected by mutex_. */
-  std::vector<pthread_t> tickets_;         /**< Protected by mutex_. */
+  std::vector<Ticket> tickets_;            /**< Oldest first. Protected by mutex_. */
   u64 set_count_ = 0;                      /**< Protected by mutex_. */
   const bool wake_grantee_only_;
 
@@ -909,6 +960,9 @@ class PosixCondition<Event> : public PosixConditionBase {
 
  private:
   bool GetSignaled() const override { return signal_; }
+  size_t GetTakers() const override {
+    return manual_reset_ ? PosixConditionBase::GetTakers() : 1;
+  }
   void PostExecution() override {
     if (!manual_reset_) {
       Lower();
@@ -982,6 +1036,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
 
  private:
   bool GetSignaled() const override { return count_ > 0; }
+  size_t GetTakers() const override { return static_cast<size_t>(count_); }
   void PostExecution() override {
     count_--;
     // A lower count lets nobody go on: whoever could was woken when it went up.
@@ -1059,6 +1114,7 @@ class PosixCondition<Mutant> : public PosixConditionBase {
   }
 
   bool GetSignaled() const override { return IsSignaledFor(pthread_self()); }
+  size_t GetTakers() const override { return 1; }
   bool IsSignaledFor(pthread_t thread) const override {
     return count_ == 0 || pthread_equal(owner_, thread);
   }
@@ -1170,6 +1226,9 @@ class PosixCondition<Timer> : public PosixConditionBase {
   }
 
   bool GetSignaled() const override { return signal_; }
+  size_t GetTakers() const override {
+    return manual_reset_ ? PosixConditionBase::GetTakers() : 1;
+  }
   void PostExecution() override {
     if (!manual_reset_) {
       signal_ = false;
@@ -2111,12 +2170,27 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal, WaitHandle* wait_han
     return WaitResult::kFailed;
   }
   PosixConditionBase& wait_on = posix_wait_handle_to_wait_on->GetCondition();
-  wait_on.AddTicket();
+  Waiter& waiter = CurrentWaiter(is_alertable);
+  wait_on.AddTicket(waiter);
   const ScopeGuard ticket([&wait_on] { wait_on.RemoveTicket(); });
+  if (!SignalAndWaitKeepsOrder()) {
+    if (!posix_wait_handle_to_signal->GetCondition().Signal()) {
+      return WaitResult::kFailed;
+    }
+    return Wait(wait_handle_to_wait_on, is_alertable, timeout);
+  }
+  // In the queue before the signal: whoever that wakes can set the object and wait on it too before
+  // this thread runs again, and must not get the set that was meant for this one.
+  PosixConditionBase* const condition = &wait_on;
+  const std::span<PosixConditionBase* const> conditions(&condition, 1);
+  WaitRegistration registration(waiter, conditions, true);
   if (!posix_wait_handle_to_signal->GetCondition().Signal()) {
     return WaitResult::kFailed;
   }
-  return Wait(wait_handle_to_wait_on, is_alertable, timeout);
+  ScopedAlertableState alertable_state_guard(is_alertable);
+  return PosixConditionBase::WaitRegistered(registration, conditions, conditions, false,
+                                            is_alertable, MakeDeadline(timeout))
+      .first;
 }
 
 std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[], size_t wait_handle_count,

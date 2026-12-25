@@ -60,6 +60,8 @@ When the game calls a `KeInitialize` function on the body of an object that an `
 
 On Linux, setting an auto reset event hands the signal to the thread that has waited longest, and wakes only that thread. When no waiting thread can take the signal alone, the event stays set and every waiting thread wakes to look. A thread that takes a count of a semaphore wakes no other, as a lower count helps nobody. `REX_EVENT_WAKE_GRANTEE=0` in the environment wakes every waiting thread in both cases, as earlier versions did (diagnostic). Setting a manual reset event or a timer, releasing a semaphore, and the release that frees a mutant wake every waiting thread.
 
+A signal and wait is one step on the console. The host signals first and waits after that, so the thread it wakes can set the object to wait on, and wait on it as well, before the first thread sleeps. The first thread is therefore in the queue of the object before it signals, and of 2 signal and waits on one object the one that began first takes the signal first. `REX_SIGNAL_WAIT_ORDER=0` in the environment turns both off (diagnostic).
+
 ## Threads
 
 Each guest thread is a host thread. A `KernelThread`, from `rex/kernel/object/kernel_thread.h`, holds the host thread, the guest register state, the guest `X_KTHREAD` block, the guest stack and a PCR, the processor control region that guest code reads through register r13. A `KernelThread` built with a host function instead of a guest start address is a host worker of the runtime, such as `Kernel Dispatch`.

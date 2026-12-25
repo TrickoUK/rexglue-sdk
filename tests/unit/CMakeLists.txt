@@ -631,6 +631,13 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "unit.env: waits and events with REX_EVENT_WAKE_GRANTEE=0"
     PROPERTIES ENVIRONMENT "REX_EVENT_WAKE_GRANTEE=0;SDL_ASSERT=always_ignore" TIMEOUT 120
   )
+  add_test(NAME "unit.env: waits with REX_SIGNAL_WAIT_ORDER=0"
+           COMMAND unit_tests "[posix_wait]~[signal_wait_order]" --warn UnmatchedTestSpec
+  )
+  set_tests_properties(
+    "unit.env: waits with REX_SIGNAL_WAIT_ORDER=0"
+    PROPERTIES ENVIRONMENT "REX_SIGNAL_WAIT_ORDER=0;SDL_ASSERT=always_ignore" TIMEOUT 120
+  )
 endif ()
 add_test(NAME "unit.raw memory audit lists current sites"
          COMMAND ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR} -P

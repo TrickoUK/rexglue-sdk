@@ -373,6 +373,125 @@ REX_TEST_CASE("A signal and wait keeps a signal that the thread it wakes sets be
 #endif
 
 #if defined(__linux__)
+namespace {
+
+/** A value behind a mutant, with one event that says it changed, for 2 threads that wait on it. */
+class Baton {
+ public:
+  void Set(int value) {
+    rex::platform::Wait(mutant_.get(), true);
+    value_ = value;
+    mutant_->Release();
+    changed_->Set();
+  }
+
+  /** Returns false when the change to the value was not seen in time. */
+  bool WaitFor(int value, bool alertable) {
+    while (true) {
+      rex::platform::Wait(mutant_.get(), true);
+      if (value_ == value) {
+        mutant_->Release();
+        return true;
+      }
+      if (rex::platform::SignalAndWait(mutant_.get(), changed_.get(), alertable, 2s) !=
+          WaitResult::kSuccess) {
+        return false;
+      }
+    }
+  }
+
+ private:
+  std::unique_ptr<rex::platform::Mutant> mutant_ = rex::platform::Mutant::Create(false);
+  std::unique_ptr<Event> changed_ = Event::CreateAutoResetEvent(false);
+  int value_ = 0; /**< Protected by mutant_. */
+};
+
+}  // namespace
+
+// A thread that loses its processor between the signal and the wait of its call lets the other one
+// set the event and begin a signal and wait on it too. When that one got its own signal back, both
+// slept for good.
+REX_TEST_CASE("2 threads that signal and wait on one event do not take each other's signal",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    Baton baton;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> failed{false};
+    std::atomic<int> rounds{0};
+    const auto run = [&](int own, int other) {
+      while (!stop && !failed) {
+        if (!baton.WaitFor(own, alertable)) {
+          failed = !stop;
+          return;
+        }
+        ++rounds;
+        baton.Set(other);
+      }
+    };
+    std::array<std::unique_ptr<Thread>, 2> threads = {Thread::Create({}, [&] { run(0, 1); }),
+                                                      Thread::Create({}, [&] { run(1, 0); })};
+    // Stops each thread at arbitrary points, for long enough that the other one goes to sleep.
+    int stops = 0;
+    for (const auto end = Clock::now() + 3s; Clock::now() < end && !failed; ++stops) {
+      Thread& thread = *threads[static_cast<size_t>(stops) % 2];
+      if (thread.Suspend()) {
+        std::this_thread::sleep_for(100us);
+        thread.Resume();
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(stops % 7));
+    }
+    stop = true;
+    bool ended = true;
+    for (const auto& thread : threads) {
+      ended = rex::platform::Wait(thread.get(), false, 10s) == WaitResult::kSuccess && ended;
+    }
+    CAPTURE(stops, rounds.load());
+    CHECK(!failed);
+    CHECK(ended);
+    CHECK(rounds > 0);
+  }
+}
+
+REX_TEST_CASE("Of 2 signal and waits the one that began first takes a semaphore's count",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    auto bell = Event::CreateAutoResetEvent(false);
+    auto semaphore = rex::platform::Semaphore::Create(0, 4);
+    std::atomic<long> tid{0};
+    std::atomic<int> result{-1};
+    auto first = rex::platform::Thread::Create({}, [&] {
+      tid = syscall(SYS_gettid);
+      result = static_cast<int>(
+          rex::platform::SignalAndWait(bell.get(), semaphore.get(), true, 10s));
+    });
+    const bool slept =
+        WaitUntil([&] { return tid.load() != 0 && IsThreadSleeping(tid.load()); });
+    // It cannot run to take the count, as a thread that has just been woken or preempted.
+    const bool suspended = first->Suspend();
+    semaphore->Release(1, nullptr);
+    const WaitResult second =
+        rex::platform::SignalAndWait(bell.get(), semaphore.get(), alertable, 100ms);
+    // A second count is not reserved for the first.
+    semaphore->Release(1, nullptr);
+    const WaitResult third =
+        rex::platform::SignalAndWait(bell.get(), semaphore.get(), alertable, 2s);
+    first->Resume();
+    const bool ended = WaitUntil([&] { return result.load() != -1; });
+    CHECK(slept);
+    CHECK(suspended);
+    CHECK(second == WaitResult::kTimeout);
+    CHECK(third == WaitResult::kSuccess);
+    CHECK(ended);
+    semaphore->Release(1, nullptr);
+    rex::platform::Wait(first.get(), false, 5s);
+    CHECK(result.load() == static_cast<int>(WaitResult::kSuccess));
+  }
+}
+#endif
+
+#if defined(__linux__)
 REX_TEST_CASE("A set and an immediate reset wake a thread blocked on a manual reset event",
               "[base][posix_wait]") {
   constexpr int kRounds = 200;
