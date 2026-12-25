@@ -42,6 +42,7 @@
 #include "shadergen/shadergen_layout.h"
 #include "shadergen/shadergen_shared.h"
 #include "temp_folder.h"
+#include "test_dxc.h"
 #include "shadergen/hlsl_translator.h"
 #include "xenos/shader/shader_container.h"
 
@@ -60,14 +61,6 @@ bool Mentions(const std::string& text, const char* needle) {
 }
 
 constexpr const char* kPixelSource = "float4 main() : SV_Target0 { return float4(1, 0, 0, 1); }\n";
-
-/** Finds the dxc executable, and fails the test with the places searched when there is none. */
-rexglue::cli::DxcTool FindRealDxc() {
-  auto tool = rexglue::cli::FindDxc({});
-  INFO((tool ? std::string() : tool.error().message));
-  REQUIRE(tool);
-  return std::move(*tool);
-}
 
 #ifndef _WIN32
 /** Sets an environment variable for the life of the object. */
@@ -232,6 +225,7 @@ REX_TEST_CASE("A relative work folder records no file of its own", "[rexglue][sh
   rex::test::WriteText(includes.path / "title.hlsli",
                        "#include \"rexglue_shader.hlsli\"\n#define TITLE_ALPHA 1.0\n");
   rexglue::cli::BuildInput input;
+  input.dxc_directory = rex::test::FindTestDxc().executable.parent_path();
   input.targets = {ShaderTarget::kDXIL};
   input.work_directory = "cache";
   input.layout.header = "title.hlsli";
@@ -314,7 +308,7 @@ REX_TEST_CASE("The dxc search starts with the folder given and lists the places"
 /** One HLSL file in a temporary folder, compiled by the dxc found on this machine. */
 struct DxcRun {
   rex::test::TempFolder folder;
-  rexglue::cli::DxcTool tool = FindRealDxc();
+  rexglue::cli::DxcTool tool = rex::test::FindTestDxc();
 
   rexglue::cli::DxcOutput Compile(const std::string& source, std::vector<std::string> arguments,
                                   const char* name = "shader") const {
@@ -401,6 +395,7 @@ REX_TEST_CASE("A build compiles every shader for every target and reports every 
               "[rexglue][shadergen][dxc]") {
   rex::test::TempFolder work;
   rexglue::cli::BuildInput input;
+  input.dxc_directory = rex::test::FindTestDxc().executable.parent_path();
   input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
   input.work_directory = work.path;
   const auto make = [](rex::u64 hash, const char* name, const std::string& text) {
@@ -447,6 +442,7 @@ REX_TEST_CASE("A project header that includes the reference header compiles for 
   rex::test::WriteText(includes.path / "title.hlsli",
                        "#include \"rexglue_shader.hlsli\"\n#define TITLE_ALPHA 1.0\n");
   rexglue::cli::BuildInput input;
+  input.dxc_directory = rex::test::FindTestDxc().executable.parent_path();
   input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
   input.work_directory = work.path;
   input.layout.header = "title.hlsli";
@@ -489,6 +485,7 @@ REX_TEST_CASE(
       "g_SamplerDescriptorHeap[samplerIndex], texCoord + offset) * float(fetch.words[0]);\n"
       "}\n");
   rexglue::cli::BuildInput input;
+  input.dxc_directory = rex::test::FindTestDxc().executable.parent_path();
   input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
   input.work_directory = work.path;
   input.layout.header = "title.hlsli";

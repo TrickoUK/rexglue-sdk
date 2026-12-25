@@ -105,6 +105,19 @@ Every unit test case is its own ctest entry and runs in its own process, so ctes
 
 The `rextest_check_all` target does the same for every test with `--parallel` set by the `REXTEST_PARALLEL` cache variable (default 8). Keep the job count at or below the number of cores. A test must not share a file name, port or other host resource with another test: put the process id in any temp file name.
 
+## Tests That Need DXC
+
+The SDK includes no DXC. The tests tagged `[dxc]` compile HLSL with a `dxc` executable, and skip with the places searched when there is none, so check the skip count of a run. They look in the folder that the environment variable `REXGLUE_TEST_DXC_DIRECTORY` names, then the one of the CMake variable with the same name, then `VULKAN_SDK` and the path. A folder that is set and has no working `dxc` fails them.
+
+On this fork's Linux machines the executable is the one of XenosRecomp, in a rexrender checkout. It has another name and looks for its library in `../lib`, so give it a folder of its own:
+
+```
+D=$HOME/dxc; X=<rexrender>/thirdparty/XenosRecomp/thirdparty/dxc-bin
+mkdir -p $D/bin $D/lib
+cp $X/bin/x64/dxc-linux $D/bin/dxc && cp $X/lib/x64/libdxcompiler.so $D/lib/
+REXGLUE_TEST_DXC_DIRECTORY=$D/bin ctest --test-dir out/build/linux-amd64 -C Release -R "^unit\." -j8
+```
+
 ## Benchmarks
 
 Run tests and benchmarks with a native SDK build on a supported platform. Wine and Proton change behavior and performance. Maintainers decline results taken under either, and compatibility fixes for Wine or Proton are out of scope.

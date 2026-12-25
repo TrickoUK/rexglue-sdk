@@ -177,6 +177,11 @@ else ()
   set(_rex_test_hook_dir "${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated")
 endif ()
 
+set(REXGLUE_TEST_DXC_DIRECTORY
+    ""
+    CACHE PATH "Folder of the dxc executable for the tests that compile HLSL (empty: VULKAN_SDK, PATH)"
+)
+
 target_compile_definitions(
   unit_tests
   PRIVATE REX_TEST_BASE_FOLDER="${_rex_test_base_folder}"
@@ -187,6 +192,7 @@ target_compile_definitions(
           REX_TEST_RECOMPILED_B_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-b>"
           REXGLUE_FIXTURE_DIR="${_rex_test_fixture_dir}"
           REXGLUE_CONSOLE_FIXTURE_DIR="${_rex_test_console_fixture_dir}"
+          REXGLUE_TEST_DXC_DIRECTORY="${REXGLUE_TEST_DXC_DIRECTORY}"
 )
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.

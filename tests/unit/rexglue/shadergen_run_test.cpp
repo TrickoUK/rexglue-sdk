@@ -27,13 +27,13 @@
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
 #include "object_app.h"
-#include "shadergen/dxc_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shadergen_cache.h"
 #include "shadergen/shadergen_layout.h"
 #include "shadergen/shadergen_run.h"
 #include "shadergen/shadergen_shared.h"
 #include "temp_folder.h"
+#include "test_dxc.h"
 #include "xenos/shader/shader_container.h"
 
 namespace {
@@ -63,6 +63,8 @@ struct RunResult {
 /** A folder of shader files and the layout for one run. */
 struct RunFolder {
   rex::test::TempFolder folder;
+  /** The folder of dxc for a build run, or empty. */
+  fs::path dxc_directory;
 
   /** Writes a shader file and returns the hash of its container. */
   rex::u64 Add(const char* name, const Program& program, Fixture fixture) const {
@@ -88,6 +90,7 @@ struct RunFolder {
     ShaderRunOptions options;
     options.path = (file ? folder.path / "in" / file : folder.path / "in").generic_string();
     options.output = GetOutput().generic_string();
+    options.dxc_directory = dxc_directory.generic_string();
     if (!layout.empty()) {
       const fs::path layout_path = folder.path / "layout.toml";
       rex::test::WriteText(layout_path, layout);
@@ -518,11 +521,8 @@ REX_TEST_CASE("A run that fails a check writes no cache files", "[rexglue][shade
 
 REX_TEST_CASE("A build run that succeeds writes the cache files and the shared constants header",
               "[rexglue][shadergen][dxc]") {
-  auto dxc = rexglue::cli::FindDxc({});
-  INFO((dxc ? std::string() : dxc.error().message));
-  REQUIRE(dxc);
-
   RunFolder files;
+  files.dxc_directory = rex::test::FindTestDxc().executable.parent_path();
   files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
   const RunResult run = files.Run(ShaderRunMode::kBuild, "");
   INFO(run.text);

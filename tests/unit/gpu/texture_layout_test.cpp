@@ -54,24 +54,24 @@ REX_TEST_CASE("The 3D lower bound moves to the next tile at the tile depth", "[g
 
 REX_TEST_CASE("Each 3D mip level is strided by its own depth, not the base depth",
               "[gpu][texture]") {
-  // A 128x128x32 tiled DXT1 volume with packed mips (Split/Second's particle flipbooks, guest
-  // fetch constant 81000002 11773052 07C3F87F 00280D10 000001C3 117B3C00). Guest memory has mip 1
-  // (64x64x16) at the mip address, mip 2 (32x32x8) 128 KB in, the packed tail (mip 3+) 64 KB
-  // later. Striding every level by the base depth (32 slices) put mip 2 at 256 KB, inside
-  // another texture, so both render paths sampled garbage alpha for small particles.
+  // A made-up 256x256x16 tiled DXT1 volume with packed mips: mip 1 (128x128x8) is at the mip
+  // address, mip 2 (64x64x4) 64 KB in, mip 3 and the packed tail (mip 4 and up) 32 KB apart after
+  // it. Striding every level by the base depth (16 slices) would put mip 2 at 128 KB, past mip 3.
   const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
-      rex::xenos::DataDimension::k3D, 128 / 32, 128, 128, 32, true,
-      rex::xenos::TextureFormat::k_DXT1, true, true, 7);
-  REQUIRE(layout.packed_level == 3);
+      rex::xenos::DataDimension::k3D, 256 / 32, 256, 256, 16, true,
+      rex::xenos::TextureFormat::k_DXT1, true, true, 8);
+  REQUIRE(layout.packed_level == 4);
   CHECK(layout.mip_offsets_bytes[1] == 0);
-  // Mip 1: 32-block (256 B) rows x 32 rows x 16 slices.
-  CHECK(layout.mips[1].array_layer_stride_bytes == 256u * 32u * 16u);
-  CHECK(layout.mip_offsets_bytes[2] == 0x20000);
-  // Mip 2: 8 slices.
-  CHECK(layout.mips[2].array_layer_stride_bytes == 256u * 32u * 8u);
-  CHECK(layout.mip_offsets_bytes[3] == 0x30000);
+  // Mip 1: 32-block (256 B) rows x 32 rows x 8 slices.
+  CHECK(layout.mips[1].array_layer_stride_bytes == 256u * 32u * 8u);
+  CHECK(layout.mip_offsets_bytes[2] == 0x10000);
+  // Mip 2: 4 slices, its 16 blocks aligned up to a 32-block tile.
+  CHECK(layout.mips[2].array_layer_stride_bytes == 256u * 32u * 4u);
+  CHECK(layout.mip_offsets_bytes[3] == 0x18000);
+  // Mip 3: 2 slices, aligned up to the 4-slice tile.
+  CHECK(layout.mip_offsets_bytes[4] == 0x20000);
   // The base level keeps the full depth.
-  CHECK(layout.base.array_layer_stride_bytes == 256u * 32u * 32u);
+  CHECK(layout.base.array_layer_stride_bytes == 512u * 64u * 16u);
 }
 
 REX_TEST_CASE("A 3D mip level smaller than a tile in depth still takes a whole 4-slice tile",

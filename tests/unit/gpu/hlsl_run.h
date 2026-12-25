@@ -41,6 +41,7 @@
 #include "shadergen/shadergen_build.h"
 #include "shadergen/shadergen_shared.h"
 #include "temp_folder.h"
+#include "test_dxc.h"
 #include "xenos/shader/shader_container.h"
 
 namespace rex::test {
@@ -161,17 +162,13 @@ inline std::string TranslateHLSL(const shader_test::Program& program, shader_tes
 /**
  * Compiles HLSL text with the dxc executable of the machine, in a temporary folder that holds the
  * reference header, the shared constant include of a layout and the stage constant include. A
- * machine without dxc fails the test.
+ * machine without dxc skips the test (FindTestDxc).
  */
 class HLSLCompiler {
  public:
   /** @param layout The layout of every shader the object compiles. It must outlive the object. */
   explicit HLSLCompiler(const rex::xenos::ShaderBindingLayout& layout) : layout_(layout) {
-    auto tool = rexglue::cli::FindDxc({});
-    if (!tool) {
-      FAIL("no dxc executable, " << tool.error().message);
-    }
-    tool_ = std::move(*tool);
+    tool_ = FindTestDxc();
     rex::test::WriteReferenceShaderFiles(folder_.path);
     auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
     REQUIRE(shared);
