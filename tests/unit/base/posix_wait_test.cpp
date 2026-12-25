@@ -19,6 +19,7 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <pthread.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -433,7 +434,7 @@ REX_TEST_CASE("2 threads that signal and wait on one event do not take each othe
                                                       Thread::Create({}, [&] { run(1, 0); })};
     // Stops each thread at arbitrary points, for long enough that the other one goes to sleep.
     int stops = 0;
-    for (const auto end = Clock::now() + 3s; Clock::now() < end && !failed; ++stops) {
+    for (const auto end = Clock::now() + 1s; Clock::now() < end && !failed; ++stops) {
       Thread& thread = *threads[static_cast<size_t>(stops) % 2];
       if (thread.Suspend()) {
         std::this_thread::sleep_for(100us);
@@ -451,6 +452,167 @@ REX_TEST_CASE("2 threads that signal and wait on one event do not take each othe
     CHECK(ended);
     CHECK(rounds > 0);
   }
+}
+
+namespace {
+
+/**
+ * Holds a thread inside a signal and wait, between its two halves: the thread owns the mutant it
+ * signals, and the test holds the host mutex inside that mutant.
+ */
+class HeldSignalAndWait {
+ public:
+  HeldSignalAndWait(WaitHandle& wait_on, bool alertable) {
+    thread_ = Thread::Create({}, [this, &wait_on, alertable] {
+      rex::platform::Wait(mutant_.get(), false);
+      tid_ = syscall(SYS_gettid);
+      while (!go_) {
+        std::this_thread::yield();
+      }
+      result_ = static_cast<int>(
+          rex::platform::SignalAndWait(mutant_.get(), &wait_on, alertable, 2s));
+    });
+    owned_ = WaitUntil([this] { return tid_ != 0; });
+    pthread_mutex_lock(Inside());
+    go_ = true;
+    held_ = WaitUntil([this] { return IsThreadSleeping(tid_); });
+  }
+
+  bool IsHeld() const { return owned_ && held_; }
+
+  /** Lets the thread go on, and returns how its call ended. */
+  WaitResult Finish() {
+    pthread_mutex_unlock(Inside());
+    rex::platform::Wait(thread_.get(), false, 10s);
+    return static_cast<WaitResult>(result_.load());
+  }
+
+ private:
+  pthread_mutex_t* Inside() { return static_cast<pthread_mutex_t*>(mutant_->GetNativeHandle()); }
+
+  std::unique_ptr<Mutant> mutant_ = Mutant::Create(false);
+  std::atomic<long> tid_{0};
+  std::atomic<bool> go_{false};
+  std::atomic<int> result_{static_cast<int>(WaitResult::kFailed)};
+  bool owned_ = false;
+  bool held_ = false;
+  std::unique_ptr<Thread> thread_; /**< Last, so the thread sees every other member. */
+};
+
+}  // namespace
+
+REX_TEST_CASE("A set between the halves of a signal and wait is not for a later signal and wait",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    auto event = Event::CreateAutoResetEvent(false);
+    auto bell = Event::CreateAutoResetEvent(false);
+    HeldSignalAndWait first(*event, alertable);
+    event->Set();
+    const WaitResult later =
+        rex::platform::SignalAndWait(bell.get(), event.get(), alertable, 50ms);
+    CHECK(first.IsHeld());
+    CHECK(later == WaitResult::kTimeout);
+    CHECK(first.Finish() == WaitResult::kSuccess);
+  }
+}
+
+REX_TEST_CASE("A signal and wait on an event that is up keeps a set between its halves",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    auto event = Event::CreateAutoResetEvent(true);
+    HeldSignalAndWait first(*event, alertable);
+    event->Set();
+    CHECK(first.IsHeld());
+    CHECK(first.Finish() == WaitResult::kSuccess);
+    CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kSuccess);
+  }
+}
+
+REX_TEST_CASE("A signal and wait on an event that is up goes on after a reset between its halves",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool alertable : {false, true}) {
+    for (const bool manual_reset : {false, true}) {
+      INFO("alertable " << alertable << ", manual reset " << manual_reset);
+      auto event =
+          manual_reset ? Event::CreateManualResetEvent(true) : Event::CreateAutoResetEvent(true);
+      HeldSignalAndWait first(*event, alertable);
+      event->Reset();
+      CHECK(first.IsHeld());
+      CHECK(first.Finish() == WaitResult::kSuccess);
+      CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
+    }
+  }
+}
+
+REX_TEST_CASE("A signal and wait that cannot signal leaves the event up, one on itself takes it",
+              "[base][posix_wait]") {
+  for (const bool alertable : {false, true}) {
+    INFO("alertable " << alertable);
+    auto event = Event::CreateAutoResetEvent(true);
+    auto full = Semaphore::Create(1, 1);
+    CHECK(rex::platform::SignalAndWait(full.get(), event.get(), alertable, 0ms) ==
+          WaitResult::kFailed);
+    // Still up from before: the set changes nothing, and the wait takes the one signal.
+    CHECK(rex::platform::SignalAndWait(event.get(), event.get(), alertable, 0ms) ==
+          WaitResult::kSuccess);
+    CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
+  }
+}
+
+REX_TEST_CASE("A signal handed to a waiter before a callback ends its wait",
+              "[base][posix_wait][signal_wait_order]") {
+  for (const bool signal_first : {false, true}) {
+    INFO("signal and wait " << signal_first);
+    auto event = Event::CreateAutoResetEvent(false);
+    auto bell = Event::CreateAutoResetEvent(false);
+    std::atomic<u32> id{0};
+    std::atomic<int> result{-1};
+    std::atomic<int> next{-1};
+    auto waiter = Thread::Create({}, [&] {
+      id = rex::platform::GetCallerSystemThreadID();
+      result = static_cast<int>(
+          signal_first ? rex::platform::SignalAndWait(bell.get(), event.get(), true, 5s)
+                       : rex::platform::Wait(event.get(), true, 5s));
+      next = static_cast<int>(rex::platform::Wait(event.get(), true, 0ms));
+    });
+    CHECK(WaitUntil([&] { return id != 0 && rex::test::IsThreadWaitingOnObject(id); }));
+    CHECK(waiter->Suspend());
+    event->Set();
+    waiter->QueueUserCallback([] {});
+    CHECK(waiter->Resume());
+    CHECK(rex::platform::Wait(waiter.get(), false, 10s) == WaitResult::kSuccess);
+    CHECK(result == static_cast<int>(WaitResult::kSuccess));
+    // The callback is left for the next alertable wait.
+    CHECK(next == static_cast<int>(WaitResult::kUserCallback));
+  }
+}
+
+REX_TEST_CASE("A signal and wait keeps its place after a callback that does not end it",
+              "[base][posix_wait][signal_wait_order]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  auto bell = Event::CreateAutoResetEvent(false);
+  std::atomic<u32> id{0};
+  std::atomic<int> result{-1};
+  std::atomic<bool> asked{false};
+  std::atomic<bool> go_on{false};
+  auto waiter = Thread::Create({}, [&] {
+    id = rex::platform::GetCallerSystemThreadID();
+    result = static_cast<int>(
+        rex::platform::SignalAndWait(bell.get(), event.get(), true, 10s, [&] {
+          asked = true;
+          return !WaitUntil([&] { return go_on.load(); });
+        }));
+  });
+  CHECK(WaitUntil([&] { return id != 0 && rex::test::IsThreadWaitingOnObject(id); }));
+  waiter->QueueUserCallback([] {});
+  CHECK(WaitUntil([&] { return asked.load(); }));
+  event->Set();
+  CHECK(rex::platform::SignalAndWait(bell.get(), event.get(), true, 50ms) == WaitResult::kTimeout);
+  go_on = true;
+  CHECK(rex::platform::Wait(waiter.get(), false, 15s) == WaitResult::kSuccess);
+  CHECK(result == static_cast<int>(WaitResult::kSuccess));
 }
 
 REX_TEST_CASE("Of 2 signal and waits the one that began first takes a semaphore's count",

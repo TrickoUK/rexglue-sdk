@@ -247,10 +247,10 @@ REX_TEST_CASE("A signal that a waiter gives back wakes one other waiter", "[base
   });
   Thread& first = sleepers.Get(0);
   const bool suspended = first.Suspend();
-  event->Set();
   first.QueueUserCallback([] {});
+  event->Set();
   sleepers.Mark();
-  // The first holds the signal, sees its callback first and gives the signal back.
+  // The first holds the signal, but its callback came before that, so it gives the signal back.
   first.Resume();
   const bool passed_on = WaitUntil([&] { return sleepers.Ended(0) && sleepers.Ended(1); });
   std::this_thread::sleep_for(20ms);
@@ -569,6 +569,7 @@ class Model {
     u64 sets = 0;
     std::deque<int> queue; /**< Waiters that can be handed the signal, oldest first. */
     std::vector<int> grants;
+    std::vector<int> late; /**< Of grants, those handed out after a callback was queued. */
   };
   struct Worker {
     std::optional<WaitCall> wait;
@@ -618,12 +619,18 @@ class Model {
   }
 
   void Wait(int w, const WaitCall& call) {
-    if (call.signal != kNobody) {
-      Signal(static_cast<size_t>(call.signal));
-    }
     Worker& worker = workers[w];
     worker.wait = call;
     worker.ticket = ++tickets_;
+    if (call.signal != kNobody) {
+      // A signal and wait takes a signal that is up before it signals.
+      const size_t o = call.objects[0];
+      if (kKinds[o] == Kind::kAuto && static_cast<size_t>(call.signal) != o && CanTake(o, w)) {
+        objects[o].up = false;
+        objects[o].grants.push_back(w);
+      }
+      Signal(static_cast<size_t>(call.signal));
+    }
     worker.seen.clear();
     for (const size_t o : call.objects) {
       worker.seen.push_back(objects[o].sets);
@@ -788,6 +795,9 @@ class Model {
     for (const int w : object.queue) {
       if (!std::ranges::count(object.grants, w)) {
         object.grants.push_back(w);
+        if (!workers[w].callbacks.empty()) {
+          object.late.push_back(w);
+        }
         Hit(w);
         return;
       }
@@ -805,6 +815,7 @@ class Model {
     worker.outcome = outcome;
     for (const size_t o : waited) {
       std::erase(objects[o].queue, w);
+      std::erase(objects[o].late, w);
       if (std::erase(objects[o].grants, w)) {
         Deliver(o);
       }
@@ -827,14 +838,22 @@ class Model {
       return false;
     }
     const WaitCall& call = *worker.wait;
-    if (call.alertable && !worker.callbacks.empty()) {
+    // A signal that came before the callback has ended the wait.
+    const bool ended = std::ranges::any_of(call.objects, [&](size_t o) {
+      return std::ranges::count(objects[o].grants, w) && !std::ranges::count(objects[o].late, w);
+    });
+    if (call.alertable && !ended && !worker.callbacks.empty()) {
       const bool stops = worker.callbacks.front();
       worker.callbacks.pop_front();
       Leave(w, {stops ? End::kStopped : End::kCallback, 0});
       return true;
     }
     for (size_t i = 0; i < call.objects.size(); ++i) {
-      if (std::erase(objects[call.objects[i]].grants, w)) {
+      const size_t o = call.objects[i];
+      if (call.alertable && !worker.callbacks.empty() && std::ranges::count(objects[o].late, w)) {
+        continue;
+      }
+      if (std::erase(objects[o].grants, w)) {
         ++handed_over;
         Leave(w, {End::kSuccess, i});
         return true;

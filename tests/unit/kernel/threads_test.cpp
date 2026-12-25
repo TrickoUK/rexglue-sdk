@@ -650,6 +650,39 @@ REX_TEST_CASE("threads: signal and wait signals its object whenever an APC arriv
   });
 }
 
+#if !defined(_WIN32)
+REX_TEST_CASE("threads: a thread suspended in a signal and wait keeps the signal meant for it",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handles = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles, 0, 1, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles + 4, 0, 1, 0}) == 0);
+    const u32 bell = c.Load32(handles);
+    const u32 event = c.Load32(handles + 4);
+    auto status = std::make_shared<std::atomic<u32>>(0xFFFFFFFF);
+    const u32 waiter = c.Spawn([status, bell, event](Caller& o) {
+      status->store(o.Kernel("NtSignalAndWaitForSingleObjectEx",
+                             {bell, event, 1, 0, o.AllocQuad(-50000000)}));
+    });
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {bell, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(c.Kernel("NtSuspendThread", {waiter, 0}) == 0);
+    // Long enough for the thread to leave its sleep and stop.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(c.Kernel("NtSetEvent", {event, 0}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                   {bell, event, 1, 0, c.AllocQuad(-500000)}) == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(c.Kernel("NtResumeThread", {waiter, 0}) == 0);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {waiter, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(status->load() == 0);
+    for (const u32 handle : {waiter, event, bell}) {
+      c.Kernel("NtClose", {handle});
+    }
+  });
+}
+#endif
+
 REX_TEST_CASE("threads: one APC ends a signal and wait whenever it arrives",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_apc_calls;

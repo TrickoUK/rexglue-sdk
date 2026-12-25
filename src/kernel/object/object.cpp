@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <format>
+#include <functional>
 #include <span>
 #include <string>
 #include <mutex>
@@ -439,6 +440,13 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   }
   bool signaled = !signal.handle;
   bool refused = false;  // The host object could not be signaled: nothing was waited on.
+  // A stop, a suspend and an APC all arrive as a callback. Only an APC of an alertable wait ends
+  // the wait. After any other the thread keeps its place, or the thread it signaled could take the
+  // signal meant for it.
+  const std::function<bool()> ends_wait = [&alertable] {
+    KernelThread::CheckStop();
+    return alertable && EndsAlertableWait();
+  };
   WaitProbe probe(runtime, 1, TimeoutOf(opt_timeout));
   auto result = WaitGuest(
       alertable, TimeoutOf(opt_timeout),
@@ -447,7 +455,8 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
           return rex::platform::Wait(wait.handle, true, left);
         }
         signaled = true;
-        const auto first = rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        const auto first = rex::platform::SignalAndWait(signal.handle, wait.handle, true, left,
+                                                        ends_wait);
         refused = first == rex::platform::WaitResult::kFailed;
         return first;
       },

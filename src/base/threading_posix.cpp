@@ -317,6 +317,14 @@ bool DeadlinePassed(Deadline deadline) {
 /** Blocks one thread until an object it waits on changes or a user callback arrives. */
 class Waiter {
  public:
+  Waiter() = default;
+  /** @param callback_pending Whether the thread has a user callback queued. Outlives the waiter. */
+  explicit Waiter(const std::atomic<bool>& callback_pending)
+      : callback_pending_(&callback_pending) {}
+
+  /** True when a user callback is queued, which ends an alertable wait that has no signal yet. */
+  bool HasCallbackPending() const { return callback_pending_ && callback_pending_->load(); }
+
   void Wake() {
     std::lock_guard<std::mutex> lock(mutex_);
     ++sequence_;
@@ -355,6 +363,7 @@ class Waiter {
   std::condition_variable changed_;
   u64 sequence_ = 0; /**< Protected by mutex_. */
   std::condition_variable plain_wait_signal_;
+  const std::atomic<bool>* const callback_pending_ = nullptr;
 };
 
 Waiter& CurrentWaiter(bool alertable);
@@ -440,6 +449,9 @@ class WaitRegistration : public NonCopyable {
 
   /** Returns the waiter of the calling thread. */
   Waiter& GetWaiter() const { return waiter_; }
+
+  /** Makes WasSet true for the object, the only one of this registration. */
+  void MarkSet() { --set_counts_.front(); }
 
   /** Removes the waiter from every object. Safe to call again. */
   void Release();
@@ -569,15 +581,34 @@ class PosixConditionBase {
    * @param registration The registration of the calling thread's waiter on every object of order.
    * @param handles The objects to wait on.
    * @param order The same objects, each listed once, in address order.
+   * @param ends_wait Called after a user callback has run, with the waiter still registered. False
+   *        waits on in the same place of the queue. Null when every callback ends the wait.
    */
   static std::pair<WaitResult, size_t> WaitRegistered(
       WaitRegistration& registration, std::span<PosixConditionBase* const> handles,
       std::span<PosixConditionBase* const> order, bool wait_all, bool alertable,
-      Deadline deadline) {
+      Deadline deadline, const std::function<bool()>* ends_wait = nullptr) {
     Waiter& waiter = registration.GetWaiter();
     while (true) {
       const u64 seen = waiter.GetSequence();
       if (alertable && CurrentThreadHasUserCallback()) {
+        // On the console a set ends the wait it satisfies, and an APC queued later finds none to
+        // end. An APC queued first ends the wait, and the set goes to the next waiter.
+        if (SignalAndWaitKeepsOrder()) {
+          for (size_t i = 0; i < handles.size(); ++i) {
+            if (handles[i]->TakeGrantBeforeCallback(waiter)) {
+              return std::make_pair(WaitResult::kSuccess, i);
+            }
+          }
+        }
+        if (ends_wait) {
+          DispatchCurrentThreadUserCallback();
+          if (!(*ends_wait)()) {
+            continue;
+          }
+          registration.Release();
+          return std::make_pair(WaitResult::kUserCallback, size_t{0});
+        }
         registration.Release();
         DispatchCurrentThreadUserCallback();
         return std::make_pair(WaitResult::kUserCallback, size_t{0});
@@ -609,6 +640,16 @@ class PosixConditionBase {
   }
 
   /**
+   * Takes a signal that is up when a signal and wait begins, before that call signals its object.
+   * Whoever that wakes may set or reset this one, which must neither be lost in the signal that is
+   * already up nor take it away.
+   *
+   * @param waiter The waiter, registered as grantable.
+   * @return True when a manual reset event is set, which the wait has to remember.
+   */
+  virtual bool TakeRaised([[maybe_unused]] Waiter& waiter) { return false; }
+
+  /**
    * Reserves a signal of this object for the calling thread until RemoveTicket.
    *
    * @param waiter The waiter that the thread waits with.
@@ -630,6 +671,21 @@ class PosixConditionBase {
         NotifyWaiters();
       }
     }
+  }
+
+  /**
+   * Takes the signal handed to the waiter when that was before a user callback was queued.
+   *
+   * @return True when the waiter held one.
+   */
+  bool TakeGrantBeforeCallback(const Waiter& waiter) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = std::ranges::find(grants_, &waiter, &HandedSignal::waiter);
+    if (it == grants_.end() || it->after_callback) {
+      return false;
+    }
+    grants_.erase(it);
+    return true;
   }
 
   /** Returns the number of times a manual reset event was set. Callers hold mutex_. */
@@ -655,6 +711,12 @@ class PosixConditionBase {
     bool plain; /**< True in Wait, false when registered through Register. */
   };
 
+  /** A signal that a waiter was handed and has not taken yet. */
+  struct HandedSignal {
+    const Waiter* waiter;
+    bool after_callback; /**< True when the thread had a user callback queued by then. */
+  };
+
   /** A signal and wait that has not ended. */
   struct Ticket {
     pthread_t thread;
@@ -678,7 +740,7 @@ class PosixConditionBase {
   const GrantableWaiter* Grant() {
     for (const GrantableWaiter& entry : grantable_) {
       if (!HasGrant(*entry.waiter)) {
-        grants_.push_back(entry.waiter);
+        grants_.push_back({entry.waiter, entry.waiter->HasCallbackPending()});
         return &entry;
       }
     }
@@ -699,7 +761,7 @@ class PosixConditionBase {
 
   /** True when the object handed a signal to the waiter. Callers hold mutex_. */
   bool HasGrant(const Waiter& waiter) const {
-    return std::ranges::find(grants_, &waiter) != grants_.end();
+    return std::ranges::find(grants_, &waiter, &HandedSignal::waiter) != grants_.end();
   }
 
   /**
@@ -708,7 +770,8 @@ class PosixConditionBase {
    * @return True when the waiter held one.
    */
   bool TakeGrant(const Waiter& waiter) {
-    if (auto it = std::ranges::find(grants_, &waiter); it != grants_.end()) {
+    if (auto it = std::ranges::find(grants_, &waiter, &HandedSignal::waiter);
+        it != grants_.end()) {
       grants_.erase(it);
       return true;
     }
@@ -786,7 +849,7 @@ class PosixConditionBase {
   std::mutex mutex_;
   std::vector<Waiter*> waiters_;           /**< Protected by mutex_. */
   std::vector<GrantableWaiter> grantable_; /**< In registration order. Protected by mutex_. */
-  std::vector<Waiter*> grants_;            /**< Protected by mutex_. */
+  std::vector<HandedSignal> grants_;       /**< Protected by mutex_. */
   std::vector<Ticket> tickets_;            /**< Oldest first. Protected by mutex_. */
   u64 set_count_ = 0;                      /**< Protected by mutex_. */
   const bool wake_grantee_only_;
@@ -918,6 +981,18 @@ class PosixCondition<Event> : public PosixConditionBase {
     const bool was_signaled = signal_;
     Lower();
     return was_signaled;
+  }
+
+  bool TakeRaised(Waiter& waiter) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (manual_reset_) {
+      return signal_;
+    }
+    if (!HasGrant(waiter) && CanAcquire()) {
+      Lower();
+      grants_.push_back({&waiter, false});
+    }
+    return false;
   }
 
   /**
@@ -1886,7 +1961,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
   mutable std::condition_variable state_signal_;
   std::deque<rex::MoveOnlyFunction<void()>> user_callbacks_;
   std::atomic<bool> has_pending_user_callbacks_{false};
-  Waiter waiter_;
+  Waiter waiter_{has_pending_user_callbacks_};
 #if defined(__APPLE__)
   void SignalWake() {
     const int fd = wake_write_.load();
@@ -2163,7 +2238,8 @@ WaitResult WaitSockets(std::span<const SocketWait> sockets, bool alertable,
 }
 
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal, WaitHandle* wait_handle_to_wait_on,
-                         bool is_alertable, std::chrono::milliseconds timeout) {
+                         bool is_alertable, std::chrono::milliseconds timeout,
+                         const std::function<bool()>& ends_wait) {
   auto posix_wait_handle_to_signal = dynamic_cast<PosixWaitHandle*>(wait_handle_to_signal);
   auto posix_wait_handle_to_wait_on = dynamic_cast<PosixWaitHandle*>(wait_handle_to_wait_on);
   if (posix_wait_handle_to_signal == nullptr || posix_wait_handle_to_wait_on == nullptr) {
@@ -2184,12 +2260,17 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal, WaitHandle* wait_han
   PosixConditionBase* const condition = &wait_on;
   const std::span<PosixConditionBase* const> conditions(&condition, 1);
   WaitRegistration registration(waiter, conditions, true);
+  // An event that is signaled and waited on is up for the wait in any case, and down after it.
+  if (condition != &posix_wait_handle_to_signal->GetCondition() && wait_on.TakeRaised(waiter)) {
+    registration.MarkSet();
+  }
   if (!posix_wait_handle_to_signal->GetCondition().Signal()) {
     return WaitResult::kFailed;
   }
   ScopedAlertableState alertable_state_guard(is_alertable);
   return PosixConditionBase::WaitRegistered(registration, conditions, conditions, false,
-                                            is_alertable, MakeDeadline(timeout))
+                                            is_alertable, MakeDeadline(timeout),
+                                            ends_wait ? &ends_wait : nullptr)
       .first;
 }
 

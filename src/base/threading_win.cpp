@@ -294,7 +294,8 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable, std::chrono::millise
 }
 
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal, WaitHandle* wait_handle_to_wait_on,
-                         bool is_alertable, std::chrono::milliseconds timeout) {
+                         bool is_alertable, std::chrono::milliseconds timeout,
+                         [[maybe_unused]] const std::function<bool()>& ends_wait) {
   HANDLE handle_to_signal = wait_handle_to_signal->GetNativeHandle();
   HANDLE handle_to_wait_on = wait_handle_to_wait_on->GetNativeHandle();
   bool signaled = false;

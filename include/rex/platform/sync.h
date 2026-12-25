@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -81,10 +82,14 @@ REX_API WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
  * forever.
  *
  * @param is_alertable True to let a queued user callback end the wait.
+ * @param ends_wait Asked after a user callback has run whether it ends the wait. When not, the wait
+ *        goes on without losing its place in the queue of the object. Empty when every callback
+ *        ends the wait. May throw. Windows does not ask, and returns kUserCallback.
  */
 REX_API WaitResult SignalAndWait(
     WaitHandle* wait_handle_to_signal, WaitHandle* wait_handle_to_wait_on, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+    std::chrono::milliseconds timeout = std::chrono::milliseconds::max(),
+    const std::function<bool()>& ends_wait = {});
 
 /**
  * Waits on several objects. A timeout of 0 polls and max() waits forever.
