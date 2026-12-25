@@ -449,10 +449,10 @@ int RunExitWithoutTeardown() {
 }
 
 int Run(std::string_view mode) {
-#if !REX_PLATFORM_WIN32
   if (mode == "exit-without-teardown") {
     return RunExitWithoutTeardown();
   }
+#if !REX_PLATFORM_WIN32
   if (mode == "closed-library-call") {
     return CallClosedLibrary(false);
   }
