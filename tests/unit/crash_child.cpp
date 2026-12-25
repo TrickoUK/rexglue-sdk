@@ -28,6 +28,8 @@
 #include <span>
 #include <utility>
 
+#include <rex/app/exit.h>
+#include <rex/exit_code.h>
 #include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/virtual_memory.h>
@@ -433,8 +435,24 @@ int RunInterfaceVersionMiss(std::string_view mode) {
   return 0;
 }
 
+/** The main thread is stuck, as a render thread on a lost graphics device leaves it. */
+int RunExitWithoutTeardown() {
+  std::atexit([] {
+    std::fputs("teardown ran\n", stderr);
+    std::fflush(stderr);
+  });
+  std::thread([] {
+    rex::app::ExitWithoutTeardown("made-up reason", rex::ExitCode::kUsage);
+  }).detach();
+  std::this_thread::sleep_for(std::chrono::seconds(30));
+  return 0;
+}
+
 int Run(std::string_view mode) {
 #if !REX_PLATFORM_WIN32
+  if (mode == "exit-without-teardown") {
+    return RunExitWithoutTeardown();
+  }
   if (mode == "closed-library-call") {
     return CallClosedLibrary(false);
   }

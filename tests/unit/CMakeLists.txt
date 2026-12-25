@@ -208,6 +208,7 @@ add_executable(
   base/host_file_io_test.cpp
   app/cli_action_test.cpp
   app/early_settings_test.cpp
+  app/exit_test.cpp
   app/game_files_check_test.cpp
   app/launch_menu_test.cpp
   app/save_sets_page_test.cpp
@@ -539,7 +540,7 @@ else ()
     crash_child_recompiled_code.cpp PROPERTIES COMPILE_OPTIONS -fasynchronous-unwind-tables
   )
 endif ()
-target_link_libraries(rex-crash-test PRIVATE rexkernel)
+target_link_libraries(rex-crash-test PRIVATE rexkernel rexapp)
 target_include_directories(rex-crash-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(
   rex-crash-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>

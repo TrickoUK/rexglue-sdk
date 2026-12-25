@@ -343,6 +343,8 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 - Closing the window requests a shutdown with exit code 0.
 - Ctrl+C, Ctrl+Break and closing the console window on Windows, and SIGINT and SIGTERM on Linux and macOS, request a shutdown with exit code 0.
 
+`rex::app::ExitWithoutTeardown` from `rex/app/exit.h` is not a request. It logs a reason, flushes the log and ends the process with the given exit code, and none of the steps below run. It works from any thread and waits for no other thread. Use it only when no teardown can follow, such as after a lost graphics device.
+
 ### Teardown Order
 
 `App::Shutdown` runs these steps:

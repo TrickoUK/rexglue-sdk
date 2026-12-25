@@ -1,4 +1,5 @@
 #include <rex/app/app.h>
+#include <rex/app/exit.h>
 #include <rex/exit_code.h>
 #include <rex/launch_menu.h>
 #include <rex/path_settings.h>
@@ -816,6 +817,16 @@ rex::apu::IAudioSystem& App::GetAudio() {
 
 void App::ExitWithoutTeardown(std::string_view reason) {
   state_->ExitNow(reason);
+}
+
+void ExitWithoutTeardown(std::string_view reason, ExitCode code) {
+  const int status = static_cast<int>(code);
+  REXLOG_WARN("exiting without the teardown (exit code {}): {}", status, reason);
+  std::fprintf(stderr, "exiting without the teardown (exit code %d): %.*s\n", status,
+               static_cast<int>(reason.size()), reason.data());
+  log::Flush();
+  std::fflush(nullptr);
+  std::_Exit(status);
 }
 
 Result<void> SaveSettings() {
