@@ -309,3 +309,28 @@ REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]
     CHECK(std::all_of(output.begin() + 8, output.end(), [](rex::u8 byte) { return byte == 0xCD; }));
   }
 }
+
+REX_TEST_CASE("The old mip rules place the packed tail as before", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  // REX_TEXTURE_MIP_RULES=0 passes false for `mip_rules`; the calls without it take the new rules.
+  rex::u32 x = 0, y = 0, z = 0;
+  for (const bool rules : {true, false}) {
+    CAPTURE(rules);
+    REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z, rules));
+    CHECK(x == (rules ? 16u : 0u));
+    CHECK(y == (rules ? 0u : 16u));
+    // A 16x16 linear texture with a pitch of 128 texels, packed from level 0.
+    const auto layout = rex::xenos::GetGuestTextureLayout(DataDimension::k2DOrStacked, 128 / 32, 16,
+                                                          16, 1, false, TextureFormat::k_8_8_8_8,
+                                                          true, true, 4, rules);
+    CHECK(layout.packed_level == 0);
+    CHECK(layout.base.row_pitch_bytes == 512);
+    CHECK(layout.mips[0].row_pitch_bytes == (rules ? 512u : 256u));
+    // A 16x16x9 volume, packed from level 0: 12 slices of the base, or 16 (9 to a power of two).
+    const auto volume = rex::xenos::GetGuestTextureLayout(DataDimension::k3D, 1, 16, 16, 9, true,
+                                                          TextureFormat::k_8_8_8_8, true, true, 4,
+                                                          rules);
+    CHECK(volume.base.array_layer_stride_bytes == 128u * 32u * (rules ? 12u : 16u));
+  }
+}

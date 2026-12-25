@@ -59,7 +59,10 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
                                       u32* mip_max_level_out, bool mip_rules);
 
-/** False when REX_TEXTURE_MIP_RULES=0: the old base / mip address rules (kill switch). */
+/**
+ * False when REX_TEXTURE_MIP_RULES=0: the old base and mip address rules, and the old layout of the packed
+ * tail (GetPackedMipOffset, GetGuestTextureLayout). A kill switch.
+ */
 bool TextureMipRulesEnabled();
 
 /**
@@ -91,7 +94,8 @@ constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
 }
 
 /**
- * Finds the offset of a mip level within the packed mip tail.
+ * Finds the offset of a mip level within the packed mip tail. The tail of a 2x1 texture lies along X,
+ * unlike that of other wide ones (REX_TEXTURE_MIP_RULES=0: along Y).
  *
  * @param depth Depth in texels, 1 for textures other than 3D.
  * @param x_blocks Receives the X offset in blocks.
@@ -101,6 +105,10 @@ constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
  */
 bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat format, u32 mip,
                         u32& x_blocks, u32& y_blocks, u32& z_blocks);
+
+/** The same with the rules chosen by the caller (`mip_rules` false: the old ones). */
+bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat format, u32 mip,
+                        u32& x_blocks, u32& y_blocks, u32& z_blocks, bool mip_rules);
 
 /**
  * Memory layout of a texture in guest memory.
@@ -131,7 +139,9 @@ struct GuestTextureLayout {
 };
 
 /**
- * Calculates the guest memory layout of a texture, all zero when it has no texels.
+ * Calculates the guest memory layout of a texture, all zero when it has no texels. The mips of a texture
+ * packed from level 0 have the strides of the base (REX_TEXTURE_MIP_RULES=0: their own). The console
+ * was measured with 2D textures; 3D and stacked ones follow by inference.
  *
  * @param base_pitch_texels_div_32 Base level row pitch in texels divided by 32.
  * @param depth_or_array_size Depth for 3D textures, array size otherwise.
@@ -144,6 +154,13 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 height_texels, u32 depth_or_array_size, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level);
+
+/** The same with the rules chosen by the caller (`mip_rules` false: the old ones). */
+GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
+                                         u32 base_pitch_texels_div_32, u32 width_texels,
+                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         xenos::TextureFormat format, bool has_packed_levels,
+                                         bool has_base, u32 max_level, bool mip_rules);
 
 /**
  * Returns the offset of a block in a 2D tiled texture. Negative coordinates are valid.

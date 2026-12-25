@@ -141,12 +141,18 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
 
 bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat format, u32 mip,
                         u32& x_blocks, u32& y_blocks, u32& z_blocks) {
+  return GetPackedMipOffset(width, height, depth, format, mip, x_blocks, y_blocks, z_blocks,
+                            TextureMipRulesEnabled());
+}
+
+bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat format, u32 mip,
+                        u32& x_blocks, u32& y_blocks, u32& z_blocks, bool mip_rules) {
   // Levels of 16 texels or less share 1 32x32 tile, placed by their logical size.
 
   u32 log2_width = rex::log2_ceil(width);
   u32 log2_height = rex::log2_ceil(height);
   // The GPU reads the tail of a 2x1 texture along X, unlike other wide ones.
-  bool is_wide = log2_width > std::max(log2_height, u32(1));
+  bool is_wide = log2_width > std::max(log2_height, static_cast<u32>(mip_rules));
   u32 log2_size = std::min(log2_width, log2_height);
   if (log2_size > 4 + mip) {
     x_blocks = 0;
@@ -213,6 +219,16 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 height_texels, u32 depth_or_array_size, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level) {
+  return GetGuestTextureLayout(dimension, base_pitch_texels_div_32, width_texels, height_texels,
+                               depth_or_array_size, is_tiled, format, has_packed_levels, has_base,
+                               max_level, TextureMipRulesEnabled());
+}
+
+GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
+                                         u32 base_pitch_texels_div_32, u32 width_texels,
+                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         xenos::TextureFormat format, bool has_packed_levels,
+                                         bool has_base, u32 max_level, bool mip_rules) {
   GuestTextureLayout layout;
 
   if (dimension == xenos::DataDimension::k1D) {
@@ -286,7 +302,7 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear rows align to 256 bytes.
     // The tail of a texture packed from level 0 is at the base address with the base strides, also
     // when the fetch skips level 0.
-    bool base_strides = is_base || layout.packed_level == 0;
+    bool base_strides = is_base || (mip_rules && layout.packed_level == 0);
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
     if (base_strides) {
@@ -326,8 +342,10 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       // packed from level 0 with it, holds the full depth. REX_TEXTURE_3D_MIP_STRIDE=0 restores the
       // old rule (every level strided by the base depth), which put mip 2+ of a 128x128x32
       // volume past the real mip chain.
+      // Before the mip rules a base in the packed tail was rounded up to a power of two as well.
+      const bool full_depth = base_strides && (mip_rules || layout.packed_level != 0);
       const u32 level_depth =
-          base_strides || !Use3DMipLevelDepth()
+          full_depth || !Use3DMipLevelDepth()
               ? depth_or_array_size
               : std::max(rex::next_pow2(depth_or_array_size) >> level, static_cast<u32>(1));
       level_layout.array_layer_stride_bytes *=
@@ -349,7 +367,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
         u32 packed_sublevel_y_blocks;
         u32 packed_sublevel_z;
         GetPackedMipOffset(width_texels, height_texels, depth, format, packed_sublevel,
-                           packed_sublevel_x_blocks, packed_sublevel_y_blocks, packed_sublevel_z);
+                           packed_sublevel_x_blocks, packed_sublevel_y_blocks, packed_sublevel_z,
+                           mip_rules);
         level_layout.x_extent_blocks = std::max(
             level_layout.x_extent_blocks,
             packed_sublevel_x_blocks +
