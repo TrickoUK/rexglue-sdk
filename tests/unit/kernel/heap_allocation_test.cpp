@@ -690,12 +690,16 @@ REX_TEST_CASE("Physical heap vE0000000 (4KB pages, write-combine)", "[kernel][ph
   heap->Release(addr, nullptr);
 }
 
-// Fork: PhysicalHeap::Alloc holds the watch lock throughout (a commit ends the watch of the pages
-// it commits, local 655774f6 / 277ade25), so an allocation started from a release callback waits
-// for the release to end, on every page size. It must still come out committed after it.
+// Fork: PhysicalHeap::Alloc holds the watch lock throughout, where upstream takes it only after the
+// pin. A commit ends the watch of the pages it commits before it makes them writable (local
+// 655774f6 / 277ade25), so an allocation started from a release callback waits for the release to
+// end, on every page size. It must still come out committed after it.
 std::pair<u32, u32> StartHeldFromInvalidation(void* context, u32 physical_address_start,
                                               u32 length, bool) {
-  static_cast<CompetingCall*>(context)->Start(kHeldWindow);
+  // The allocation calls the listeners itself for the pages it commits.
+  if (auto& call = *static_cast<CompetingCall*>(context); call.starts == 0) {
+    call.Start(kHeldWindow);
+  }
   return {physical_address_start, length};
 }
 
@@ -867,6 +871,241 @@ REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][phy
   CHECK(range.Seen().count == 1);
   CHECK(range.Seen().start == physical);
   CHECK(range.Seen().length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A physical view commit invalidates its unwatched range", "[kernel]") {
+  auto& memory = GetTestMemory();
+  auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool allocated = view.Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit,
+                                    kViewReadWrite, true, &address);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(allocated);
+  const rex::ScopeGuard cleanup([&] { view.Release(address); });
+
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view.GetPhysicalAddress(address));
+  CHECK(invalidations.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A physical view range commit invalidates its unwatched range", "[kernel]") {
+  auto& memory = GetTestMemory();
+  auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool allocated = view.AllocRange(0xA0000000, 0xBFFFFFFF, kViewRangeSize, kViewRangeSize,
+                                         kViewReserveCommit, kViewReadWrite, true, &address);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(allocated);
+  const rex::ScopeGuard cleanup([&] { view.Release(address); });
+
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view.GetPhysicalAddress(address));
+  CHECK(invalidations.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A physical view reserve leaves its range valid until a commit", "[kernel]") {
+  auto& memory = GetTestMemory();
+  auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool reserved =
+      view.Alloc(kViewRangeSize, kViewRangeSize, rex::kernel::kMemoryAllocationReserve,
+                 kViewReadWrite, true, &address);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    if (address) {
+      view.Release(address);
+    }
+  });
+  REQUIRE(reserved);
+  CHECK(invalidations.count == 0);
+
+  REQUIRE(view.AllocFixed(address, kViewRangeSize, kViewRangeSize,
+                          rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view.GetPhysicalAddress(address));
+  CHECK(invalidations.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A physical view commit over committed pages keeps them valid", "[kernel]") {
+  CachedViewRange range;
+  REQUIRE(range.View().AllocFixed(range.Address(), kViewRangeSize, kViewRangeSize,
+                                  rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+  CHECK(range.Seen().count == 0);
+}
+
+REX_TEST_CASE("A physical view commit over watched pages keeps their watch", "[kernel]") {
+  CachedViewRange range;
+  range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
+  REQUIRE(range.View().AllocFixed(range.Address(), kViewRangeSize, kViewRangeSize,
+                                  rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+  CHECK(range.Seen().count == 0);
+
+  auto* host = GetTestMemory().TranslateVirtual<u8*>(range.Address());
+  size_t length = kViewRangeSize;
+  rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+  REQUIRE(rex::memory::QueryProtect(host, length, access));
+  CHECK(access == rex::memory::PageAccess::kReadOnly);
+  CHECK(GetTestMemory().HandleAccessViolation(host, true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == range.Physical());
+}
+
+REX_TEST_CASE("A writable physical view commit arms a range watched while read only", "[kernel]") {
+  CachedViewRange range;
+  REQUIRE(range.View().Protect(range.Address(), kViewRangeSize, rex::kernel::kMemoryProtectRead));
+  range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
+  REQUIRE(range.View().AllocFixed(range.Address(), kViewRangeSize, kViewRangeSize,
+                                  rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+  CHECK(range.Seen().count == 0);
+
+  auto* host = GetTestMemory().TranslateVirtual<u8*>(range.Address());
+  size_t length = kViewRangeSize;
+  rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+  REQUIRE(rex::memory::QueryProtect(host, length, access));
+  CHECK(access == rex::memory::PageAccess::kReadOnly);
+  CHECK(GetTestMemory().HandleAccessViolation(host, true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == range.Physical());
+}
+
+REX_TEST_CASE("A commit over pages another physical view committed invalidates watched pages only",
+              "[kernel]") {
+  auto& memory = GetTestMemory();
+  CachedViewRange range;
+  rex::kernel::PhysicalHeap& small = WriteCombinedView();
+  // The 0xE0000000 view starts at physical 0x1000.
+  const u32 alias = 0xE0000000 + range.Physical() - 0x1000;
+  const auto commit_alias = [&] {
+    REQUIRE(small.AllocFixed(alias, kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit,
+                             kViewReadWrite));
+    CHECK((QueryRegion(*memory.GetPhysicalHeap(), range.Physical()).state &
+           rex::kernel::kMemoryAllocationCommit) != 0);
+  };
+  commit_alias();
+  CHECK(range.Seen().count == 0);
+  REQUIRE(small.Release(alias));
+  const u32 before = range.Seen().count;
+
+  REQUIRE(small.EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false));
+  commit_alias();
+  CHECK(range.Seen().count == before + 1);
+  size_t length = kViewRangeSize;
+  rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+  REQUIRE(rex::memory::QueryProtect(memory.TranslateVirtual<u8*>(alias), length, access));
+  CHECK(access == rex::memory::PageAccess::kReadWrite);
+  REQUIRE(small.Release(alias));
+}
+
+REX_TEST_CASE("A physical view commit over a partly committed range invalidates the new pages",
+              "[kernel]") {
+  auto& memory = GetTestMemory();
+  auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  u32 address = 0;
+  REQUIRE(view.Alloc(2 * kViewRangeSize, kViewRangeSize, rex::kernel::kMemoryAllocationReserve,
+                     kViewReadWrite, true, &address));
+  Invalidations invalidations;
+  void* handle = nullptr;
+  const rex::ScopeGuard cleanup([&] {
+    if (handle) {
+      memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    }
+    view.Release(address);
+  });
+  REQUIRE(view.AllocFixed(address, kViewRangeSize, kViewRangeSize,
+                          rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+
+  handle = memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  REQUIRE(view.AllocFixed(address, 2 * kViewRangeSize, kViewRangeSize,
+                          rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view.GetPhysicalAddress(address) + kViewRangeSize);
+  CHECK(invalidations.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A physical view commit in the 0xE0000000 view invalidates its pages", "[kernel]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool allocated = view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit,
+                                    kViewReadWrite, true, &address);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(allocated);
+  const rex::ScopeGuard cleanup([&] { view.Release(address); });
+
+  // Host pages larger than 4 KiB widen the range.
+  const u32 physical = view.GetPhysicalAddress(address);
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start <= physical);
+  CHECK(u64{invalidations.start} + invalidations.length >= u64{physical} + kViewRangeSize);
+}
+
+namespace {
+
+/** Allocates in the 0xA0000000 view and counts the invalidations the allocation runs. */
+Invalidations CountAllocInvalidations(u32* out_address, u32* out_physical) {
+  auto& memory = GetTestMemory();
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  REQUIRE(view != nullptr);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool allocated = view->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit,
+                                     kViewReadWrite, true, &address);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(allocated);
+  *out_address = address;
+  *out_physical = view->GetPhysicalAddress(address);
+  CHECK(view->Release(address));
+  return invalidations;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A physical allocation invalidates the pages it commits", "[kernel]") {
+  u32 address = 0;
+  u32 physical = 0;
+  const Invalidations seen = CountAllocInvalidations(&address, &physical);
+  CHECK(seen.count == 1);
+  CHECK(seen.start == physical);
+  CHECK(seen.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A fixed commit over a decommitted page invalidates only that page", "[kernel]") {
+  auto& memory = GetTestMemory();
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  REQUIRE(view != nullptr);
+  u32 address = 0;
+  REQUIRE(view->Alloc(2 * kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                      &address));
+  const rex::ScopeGuard cleanup([&] { view->Release(address); });
+  REQUIRE(view->Decommit(address + kViewRangeSize, kViewRangeSize));
+
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const bool committed = view->AllocFixed(address, 2 * kViewRangeSize, kViewRangeSize,
+                                          rex::kernel::kMemoryAllocationCommit, kViewReadWrite);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(committed);
+  // The first page stayed committed, so its GPU data stays valid.
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view->GetPhysicalAddress(address) + kViewRangeSize);
+  CHECK(invalidations.length == kViewRangeSize);
 }
 
 REX_TEST_CASE("A protect to read write keeps the other watched host pages of its page read only",

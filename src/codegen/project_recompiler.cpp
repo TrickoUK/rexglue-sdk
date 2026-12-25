@@ -58,7 +58,7 @@ namespace {
  * both raised it to the same number merge without a conflict, and then each accepts the code the
  * other generated. Give the merged code a number neither branch used.
  */
-constexpr u32 kEmitterRevision = 11;
+constexpr u32 kEmitterRevision = 12;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');
@@ -619,6 +619,7 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
   std::vector<bool> skip(contexts.size(), false);
   std::vector<fs::path> all_inputs;
   all_inputs.insert(all_inputs.end(), hook_files.begin(), hook_files.end());
+  all_inputs.insert(all_inputs.end(), opts.extra_inputs.begin(), opts.extra_inputs.end());
 
   for (size_t i = 0; i < contexts.size(); ++i) {
     auto& entry = contexts[i];

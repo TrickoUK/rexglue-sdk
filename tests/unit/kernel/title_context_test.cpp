@@ -233,6 +233,7 @@ REX_TEST_CASE("a read only page is armed by the protect that makes it writable",
   rex::ScopeGuard handle = context.AddWriteListener(listener);
   {
     ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
+    listener.calls = 0;  // The commit itself told the listener.
     CHECK_FALSE(context.WatchPhysicalWrites({page.physical(), 0x1000}));
     REQUIRE(page.heap().Protect(page.address(), 0x1000, rex::kernel::kMemoryProtectRead |
                                                             rex::kernel::kMemoryProtectWrite));
@@ -242,9 +243,9 @@ REX_TEST_CASE("a read only page is armed by the protect that makes it writable",
     *reinterpret_cast<volatile rex::u32*>(page.host() + 4) = 0x5A5A0006;
     CHECK(listener.calls.load() == 1);
   }
-  listener.calls = 0;
   {
     ViewPage page(memory, 0x1000, rex::kernel::kMemoryProtectRead);
+    listener.calls = 0;  // The commit itself told the listener.
     CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({page.physical(), 0x1000}, nullptr));
     REQUIRE(page.heap().Protect(page.address(), 0x1000, rex::kernel::kMemoryProtectRead |
                                                             rex::kernel::kMemoryProtectWrite));
@@ -266,6 +267,7 @@ REX_TEST_CASE("a file read into a watched page fires the listener", "[kernel][ti
   ExactListener listener;
   rex::ScopeGuard handle = context.AddWriteListener(listener);
   PhysicalBlock block(memory, 0x1000);
+  listener.calls = 0;  // The commit itself told the listener.
   context.WatchPhysicalWrites({block.GetPhysical(), 0x1000});
   fixture.RunOnGuestThread([&](rex::test::Caller& c) {
     const rex::u32 handle_ptr = c.Alloc(4);
@@ -372,6 +374,7 @@ REX_TEST_CASE("an all-or-none watch refuses a range with a read only page",
                       rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false,
                       &address));
   REQUIRE(heap->Protect(address + 0x1000, 0x1000, rex::kernel::kMemoryProtectRead));
+  listener.calls = 0;  // The commit itself told the listener.
   const rex::u32 physical = memory.GetPhysicalAddress(address);
   CHECK_FALSE(context.WatchPhysicalWritesAllOrNone({physical, 0x2000}, nullptr));
   for (rex::u8* host : ViewHosts(memory, physical)) {
@@ -401,6 +404,7 @@ REX_TEST_CASE("a refused protection change is reported and leaves the page unwat
   ExactListener listener;
   rex::ScopeGuard handle = context.AddWriteListener(listener);
   ViewPage page(memory, 0x1000);
+  listener.calls = 0;  // The commit itself told the listener.
   {
     ProtectHookScope refuse([](void*, size_t) { return false; });
     CHECK_FALSE(context.WatchPhysicalWrites({page.physical(), 0x1000}));
@@ -457,6 +461,7 @@ REX_TEST_CASE("an all-or-none watch tells its watcher, and unwatching tells the 
   } listener;
   rex::ScopeGuard handle = context.AddWriteListener(listener);
   ViewPage page(memory, 0x10000);
+  listener.writes = 0;  // The commit itself told the listener.
   REQUIRE(context.WatchPhysicalWritesAllOrNone({page.physical() + 0x2000, 0x2000}, &listener));
   CHECK(listener.watched == 1);
   CHECK(listener.last_watched.address == page.physical() + 0x2000);

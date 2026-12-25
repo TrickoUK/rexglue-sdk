@@ -47,10 +47,10 @@ function(ppc_add_test_set target prefix gen_dir vmx_round_nearest)
   # Generate Catch2 test code from recompiled binaries
   add_custom_command(
     OUTPUT ${gen_dir}/ppc_test_functions.cpp ${case_sources} ${gen_dir}/ppc_test_decls.h
-    COMMAND $<TARGET_FILE:rexglue> recompile-tests --output=${gen_dir} --bin-dir=${PPC_BIN_DIR}
+    COMMAND $<TARGET_FILE:rex::rexglue> recompile-tests --output=${gen_dir} --bin-dir=${PPC_BIN_DIR}
             --asm-dir=${CMAKE_CURRENT_SOURCE_DIR}/asm --case-files=${case_files}
             --vmx-round-nearest=${vmx_round_nearest}
-    DEPENDS ${TEST_BINS} ${TEST_MAPS} ${ASM_FILES} rexglue
+    DEPENDS ${TEST_BINS} ${TEST_MAPS} ${ASM_FILES} rex::rexglue
     COMMENT "Generating Catch2 test code with rexglue (${prefix})"
     VERBATIM
   )

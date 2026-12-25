@@ -72,12 +72,6 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 
 #include <sched.h>
 
-#if REX_PLATFORM_ANDROID
-#include <dlfcn.h>
-
-#include <rex/main_android.h>
-#endif
-
 #if REX_PLATFORM_MAC
 static_assert(rex::platform::detail::kRedirectFrameFP == 0x00 &&
               rex::platform::detail::kRedirectFrameLR == 0x08 &&
@@ -121,32 +115,6 @@ __asm__(
 #endif
 
 namespace rex::platform {
-
-#if REX_PLATFORM_ANDROID
-static void* g_android_libc;
-// Android API 26 and later.
-static int (*g_android_pthread_getname_np)(pthread_t pthread, char* buf, size_t n);
-
-void AndroidInitialize() {
-  if (rex::GetAndroidAPILevel() >= 26) {
-    g_android_libc = dlopen("libc.so", RTLD_NOW);
-    REX_ASSERT(g_android_libc != nullptr);
-    if (g_android_libc) {
-      g_android_pthread_getname_np = reinterpret_cast<decltype(g_android_pthread_getname_np)>(
-          dlsym(g_android_libc, "pthread_getname_np"));
-      REX_ASSERT(g_android_pthread_getname_np != nullptr);
-    }
-  }
-}
-
-void AndroidShutdown() {
-  g_android_pthread_getname_np = nullptr;
-  if (g_android_libc) {
-    dlclose(g_android_libc);
-    g_android_libc = nullptr;
-  }
-}
-#endif
 
 template <typename Rep, typename Period>
 inline timespec DurationToTimeSpec(std::chrono::duration<Rep, Period> duration) {
@@ -502,7 +470,7 @@ class PosixConditionBase {
    */
   explicit PosixConditionBase(bool wake_grantee_only = false)
       : wake_grantee_only_(wake_grantee_only) {
-#if REX_PLATFORM_LINUX
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) == 0) {
       if (pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST) == 0) {
@@ -856,7 +824,7 @@ class PosixConditionBase {
 
  private:
   bool Lock() {
-#if REX_PLATFORM_LINUX
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
     auto native_mutex = static_cast<pthread_mutex_t*>(mutex_.native_handle());
     const int result = pthread_mutex_lock(native_mutex);
     if (result == EOWNERDEAD) {
@@ -1365,9 +1333,6 @@ class PosixCondition<Thread> : public PosixConditionBase {
 #else
     sem_init(&suspend_sem_, 0, 0);
 #endif
-#if REX_PLATFORM_ANDROID
-    android_pre_api_26_name_[0] = '\0';
-#endif
   }
   bool Initialize(Thread::CreationParameters params, std::unique_ptr<ThreadStartData> start_data) {
     start_data->create_suspended = params.create_suspended;
@@ -1414,9 +1379,6 @@ class PosixCondition<Thread> : public PosixConditionBase {
 #else
     sem_init(&suspend_sem_, 0, 0);
 #endif
-#if REX_PLATFORM_ANDROID
-    android_pre_api_26_name_[0] = '\0';
-#endif
   }
 
   virtual ~PosixCondition() {
@@ -1443,21 +1405,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
     auto result = std::array<char, 17>{'\0'};
     std::unique_lock lock(state_mutex_);
     if (state_ != State::kUninitialized && state_ != State::kFinished) {
-#if REX_PLATFORM_ANDROID
-      // Below API 26 pthread_getname_np is absent, so the name is stored in this object.
-      if (g_android_pthread_getname_np) {
-        if (g_android_pthread_getname_np(thread_, result.data(), result.size() - 1) != 0) {
-          REX_ASSERT_ALWAYS();
-        }
-      } else {
-        std::lock_guard<std::mutex> lock(android_pre_api_26_name_mutex_);
-        rex::copy_truncating(result.data(), android_pre_api_26_name_, result.size());
-      }
-#else
       if (pthread_getname_np(thread_, result.data(), result.size() - 1) != 0) {
         REX_ASSERT_ALWAYS();
       }
-#endif
     }
     return std::string(result.data());
   }
@@ -1474,21 +1424,8 @@ class PosixCondition<Thread> : public PosixConditionBase {
 #else
       pthread_setname_np(thread_, std::string(name).c_str());
 #endif
-#if REX_PLATFORM_ANDROID
-      SetAndroidPreAPI26Name(name);
-#endif
     }
   }
-
-#if REX_PLATFORM_ANDROID
-  void SetAndroidPreAPI26Name(const std::string_view name) {
-    if (g_android_pthread_getname_np) {
-      return;
-    }
-    std::lock_guard<std::mutex> lock(android_pre_api_26_name_mutex_);
-    rex::copy_truncating(android_pre_api_26_name_, name, rex::CountOf(android_pre_api_26_name_));
-  }
-#endif
 
 #if defined(__APPLE__)
   u32 GetSystemID() const { return static_cast<u32>(pthread_mach_thread_np(thread_)); }
@@ -1593,12 +1530,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
 #else
     sigval value{};
     value.sival_ptr = this;
-#if REX_PLATFORM_ANDROID
-    int result = sigqueue(pthread_gettid_np(thread_),
-                          GetSystemSignal(SignalType::kThreadUserCallback), value);
-#else
     int result = pthread_sigqueue(thread_, GetSystemSignal(SignalType::kThreadUserCallback), value);
-#endif
 #endif
     lock.unlock();
     if (result != 0) {
@@ -1972,10 +1904,6 @@ class PosixCondition<Thread> : public PosixConditionBase {
   }
   int wake_read_ = -1;
   std::atomic<int> wake_write_{-1};
-#endif
-#if REX_PLATFORM_ANDROID
-  mutable std::mutex android_pre_api_26_name_mutex_;
-  char android_pre_api_26_name_[16];
 #endif
 };
 
@@ -2578,11 +2506,6 @@ void SetCurrentThreadName(const std::string_view name) {
   pthread_setname_np(std::string(name).c_str());
 #else
   pthread_setname_np(pthread_self(), std::string(name).c_str());
-#endif
-#if REX_PLATFORM_ANDROID
-  if (!g_android_pthread_getname_np && current_thread) {
-    current_thread->GetCondition().SetAndroidPreAPI26Name(name);
-  }
 #endif
 }
 

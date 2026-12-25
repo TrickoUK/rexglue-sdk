@@ -38,7 +38,6 @@ class XenosSettings : public SettingOwner {
               "adds GPU and CPU sync cost");
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
-  REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
@@ -78,45 +77,20 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, clear_memory_page_state, true,
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");
-  REX_SETTING(bool, exact_write_invalidation, false,
-              "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
-              "Fewer texture reloads, more write faults",
-              kRequiresRestart);
+  REX_SETTING(
+      bool, exact_write_invalidation, false,
+      "Invalidate only the pages a CPU write touches, which gives fewer texture reloads and "
+      "uploads but more write faults. When off, a write also invalidates "
+      "pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or "
+      "the nearest loaded texture of 16 pages or more",
+      kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
-  REX_SETTING(bool, texture_integer_scale, true,
-              "Scale fixed-point texture fetches with an integer num_format to the guest integer "
-              "range (Xenia Canary d119505289). Off restores the v0.12 behaviour (Blur's menu "
-              "backgrounds turn patchy white with it on)");
   REX_SETTING(bool, ignore_bin_predication, false,
               "Debug: execute bin-predicated PM4 packets regardless of the bin select/mask "
               "(predicated tiling); swaps stay skipped");
-  REX_SETTING(bool, memexport_cpu, true,
-              "Run vertex shader memexport on the CPU and store the data to guest memory at draw "
-              "time (32-bit float formats and k_16_16_16_16), so those draws need no GPU readback");
-  REX_SETTING(bool, readback_memexport_pixel, true,
-              "Read back pixel shader memexport to guest memory (off: the data stays on the GPU, "
-              "for titles whose CPU never reads it)");
-  REX_SETTING(bool, memexport_sync_fences, true,
-              "Hold GPU fence writes until pending memexport readbacks reach guest memory "
-              "(correct, but waits for the GPU at interrupts and swaps)");
-  REX_SETTING(i32, memexport_sync_poll_min_attempt, 0,
-              "With memexport_sync_fences, a WAIT_REG_MEM poll that has not matched lands pending "
-              "memexport readbacks (waiting for the GPU) only from this back-off attempt on; 0 = "
-              "every poll (SDK 0.13 calls PrepareForWait for each one), -1 = never on polls (ring "
-              "idle only)", Range{-1, 1000000});
-  REX_SETTING(bool, memexport_sync_at_packets, true,
-              "With memexport_sync_fences, also wait for pending memexport readbacks at "
-              "interrupt, swap and COND_WRITE packets (off: only when the command processor "
-              "idles or polls, fences stay queued)");
-  REX_SETTING(bool, memexport_submit_after_readback, false,
-              "Submit the GPU work right after each deferred memexport readback is recorded, so "
-              "the data reaches guest memory sooner");
-  REX_SETTING(bool, memexport_cpu_verify, false,
-              "Debug: also read back CPU-run memexport draws from the GPU (synchronously) and log "
-              "where the CPU data differs");
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
@@ -125,6 +99,16 @@ class XenosSettings : public SettingOwner {
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
+  REX_SETTING(std::string, vertex_math, "fast",
+              "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "
+              "float math. \"exact\" gives the console's results, with more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
+  REX_SETTING(std::string, texture_fetch, "fast",
+              "How texture fetches place their coordinates and round their results, and how DXT1, "
+              "DXT2_3, DXT4_5, DXN and DXT5A textures are decoded. \"fast\" uses the host's "
+              "sampler and decoder. \"exact\" cuts, rounds and decodes as the console does, with "
+              "more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
@@ -137,6 +121,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,
+              "With draw resolution scaling, take the texture fetch offsets and getWeights of "
+              "resolution scaled textures in host texels instead of guest texels",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

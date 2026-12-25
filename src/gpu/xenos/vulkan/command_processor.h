@@ -46,6 +46,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#include "gpu/xenos/host/vulkan/vulkan_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -146,10 +147,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
                           std::vector<u32>& spirv_out, std::string& error_out) const;
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::vulkan::VulkanProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
+
   /** Returns the deferred drawing command list for the open submission. */
-  // Called after shared memory uploads pages from guest memory (see the .cpp).
-  void RestoreDeferredMemexportAfterUpload(
-      const std::vector<std::pair<u32, u32>>& upload_page_ranges, u32 page_size_log2);
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
     REX_ASSERT(submission_open_);
     return deferred_command_buffer_;
@@ -286,6 +289,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
+  void OnPacketMemoryWrite(u32 address, u32 length) override;
+  void OnFetchCacheInvalidate() override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -457,55 +462,8 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void ClearTransientDescriptorPools();
   bool IssueCopyReadbackResolvePath();
-  bool IssueDrawMemexportReadbackFullPath(u32 total_size, bool verify_only = false);
-  u64 memexport_verify_draws_ = 0;
-  u64 memexport_verify_bad_draws_ = 0;
-  u64 memexport_verify_logged_ = 0;
+  bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  // Copies the current guest contents of memexport_ranges_ (concatenated) into snapshot.
-  void CaptureMemexportSnapshot(std::vector<u8>& snapshot, u32 total_size);
-  // Writes to guest memory only the dwords where the readback differs from the snapshot
-  // taken when the draw was issued, so CPU writes made in the meantime to the parts of a
-  // (possibly very large) declared stream that the shader didn't touch are kept.
-  void ApplyMemexportReadback(const u8* readback_bytes, const std::vector<u8>& snapshot,
-                              const std::vector<draw_state::MemExportRange>& ranges);
-  // Asynchronous readback: records the copy and applies it to guest memory once the submission
-  // has completed (checked whenever fences are polled), without stalling the GPU per draw.
-  bool IssueDrawMemexportReadbackDeferred(u32 total_size);
-  void ProcessDeferredMemexportReadbacks();
-  void DestroyDeferredMemexportReadbacks();
-  void MakeGpuWritesVisibleToGuest() override;
-  bool QueueGuestWriteAfterGpuWork(u32 address, u32 value) override;
-  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
-  // Counters for the periodic deferred-memexport sync log.
-  u64 memexport_sync_waits_ = 0;
-  u64 memexport_sync_idle_waits_ = 0;
-  bool in_prepare_for_wait_ = false;
-  u64 memexport_queued_guest_writes_ = 0;
-  u64 memexport_sync_log_time_ = 0;
-  struct DeferredMemexportReadback;
-  // After `applied` has been written to guest memory, moves the snapshots of the readbacks
-  // still pending forward over the dwords it exported. Their snapshots were taken before
-  // `applied` reached guest memory, so without this a second GPU write to the same dwords
-  // looks like a CPU write and is dropped, leaving the older GPU data in guest memory.
-  void ForwardDeferredMemexportSnapshots(const DeferredMemexportReadback& applied);
-  struct DeferredMemexportBuffer {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    void* mapping = nullptr;
-    u32 size = 0;
-  };
-  struct DeferredMemexportReadback {
-    u64 submission = 0;
-    DeferredMemexportBuffer buffer;
-    std::vector<draw_state::MemExportRange> ranges;
-    std::vector<u8> snapshot;
-    // Fence writes issued after this draw, stored once its data has reached guest memory.
-    std::vector<std::pair<u32, u32>> guest_writes_after;
-  };
-  std::deque<DeferredMemexportReadback> deferred_memexport_readbacks_;
-  std::vector<DeferredMemexportBuffer> deferred_memexport_free_buffers_;
-  bool processing_deferred_memexport_ = false;
 
   void SplitPendingBarrier();
 
@@ -533,10 +491,12 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 written_size[2] = {0, 0};
     u32 current_index = 0;
     u64 last_used_frame = 0;
-    // Guest contents of the memexport ranges when each slot's copy was issued.
-    std::vector<u8> snapshots[2];
   };
-  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
+  /** Orders a new copy into a slot after the slot's previous copy. */
+  void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
+  /** Unmaps a slot and destroys its buffer now or after its last write completes. */
+  void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
     u32 scale_y;
@@ -548,8 +508,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EnsureSwapFXAASourceImage(u32 width, u32 height);
   void DestroySwapFXAASourceImage();
 
-  void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+  /**
+   * @param viewport_has_polygon_offset True when the viewport depth range holds the constant
+   * polygon offset, leaving the slope to the depth bias.
+   * @param rasterizer_discard True when the bound guest pipeline discards the primitives.
+   */
+  void UpdateDynamicState(const draw_state::HostViewport& viewport_info,
+                          bool viewport_has_polygon_offset, bool primitive_polygonal,
+                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                          u32 normalized_color_mask, bool rasterizer_discard);
   /**
    * Updates the system constants. W0 division follows PA_CL_VTE_CNTL. Bit 8 VTX_XY_FMT true
    * means incoming XY are already multiplied by 1/W0, false means multiply. Bit 9 VTX_Z_FMT is
@@ -604,6 +571,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool frame_open_ = false;
   bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
+
+  /**
+   * Command buffer labels for frame capture tools, under RenderDoc when the instance has
+   * VK_EXT_debug_utils.
+   */
+  bool debug_markers_enabled_ = false;
+  void PushDebugMarker(std::string_view label);
+  void PopDebugMarker();
+  void InsertDebugMarker(std::string_view label);
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 
@@ -789,6 +765,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::vulkan::VulkanProfileZones>();
+#endif
+
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
   bool gpu_timing_ = false;
@@ -802,6 +783,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkRect2D dynamic_scissor_;
   f32 dynamic_depth_bias_constant_factor_;
   f32 dynamic_depth_bias_slope_factor_;
+  /** Whether the last depth bias used vkCmdSetDepthBias2EXT with force UNORM. */
+  bool dynamic_depth_bias_force_unorm_ = false;
   f32 dynamic_blend_constants_[4];
   /**
    * Front and back stencil values start equal, for portability subset hosts.
@@ -879,7 +862,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   draw_state::HostViewportCache host_viewport_cache_;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
-  std::vector<u8> memexport_snapshot_;
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */
   std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };

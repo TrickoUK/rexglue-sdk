@@ -541,7 +541,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
                   u32 heap_size, u32 page_size, VirtualHeap* parent_heap);
 
   /**
-   * Allocates pages in the parent heap and maps them at the matching address of this heap.
+   * Allocates pages in the parent heap and maps them at the matching address of this heap. A commit
+   * calls the write listeners for the whole range first, watched or not.
    *
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
@@ -551,7 +552,9 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
              u32* out_address) override;
   /**
-   * Allocates pages at the given address in the parent heap and in this heap.
+   * Allocates pages at the given address in the parent heap and in this heap. A commit
+   * first calls the write listeners for the pages the parent heap did not have committed, watched
+   * or not, and ends the watch of the pages this view did not have committed.
    *
    * @param base_address Guest address to allocate at.
    * @param allocation_type MemoryAllocationFlag bits.
@@ -560,7 +563,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                   u32 protect, FixedAllocation* out_result = nullptr) override;
   /**
-   * Allocates pages within an address range in the parent heap and in this heap.
+   * Allocates pages within an address range in the parent heap and in this heap. A commit calls
+   * the write listeners for the whole range first, watched or not.
    *
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
@@ -645,8 +649,11 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * With the watch lock held and no heap lock, before pages of this view are pinned (committed):
    * calls the listeners of the watched pages among them (as for a write) and unwatches them in
    * every CPU view.
+   *
+   * @param invalidate_unwatched True to call the listeners for the whole range, watched or not:
+   *        the GPU may have taken the pages as valid while no title owned them.
    */
-  void UnwatchAllocatedLocked(u32 address, u32 size);
+  void UnwatchAllocatedLocked(u32 address, u32 size, bool invalidate_unwatched);
   /**
    * Triggers the physical memory access callbacks of the watched pages in a range.
    *
@@ -727,12 +734,21 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /**
    * Arms the watch of the host pages over a range of guest pages that were watched while the title
    * could not write them. Called with the watch lock and the heap lock held, before ProtectLocked
-   * makes the guest pages writable, so the armed host pages go straight to read only.
+   * or a commit makes the guest pages writable, so the armed host pages go straight to read only.
    *
    * @param start_page_number First guest page of the range.
    * @param end_page_number Last guest page of the range.
    */
   void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
+
+  /** Pages a commit gives this view that it did not have committed. */
+  struct NewRun {
+    u32 address; /**< Guest address in this view. */
+    u32 size;
+    bool new_memory; /**< True when the parent heap had not committed them either. */
+  };
+  /** The new runs of a range. Both heap locks are held. */
+  std::vector<NewRun> FindNewRunsLocked(u32 address, u32 size) const;
 
   /** Watch flags for 64 system pages. */
   struct SystemPageFlagsBlock {

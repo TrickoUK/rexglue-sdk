@@ -53,7 +53,9 @@ endfunction ()
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(WRITE "${WORK_DIR}/manifest.toml" "# made up\n")
 foreach (_build IN ITEMS in_tree imported)
+  # rexglue_project writes both lists empty when they are missing.
   file(WRITE "${WORK_DIR}/${_build}/work/generated/sources.cmake" "")
+  file(WRITE "${WORK_DIR}/${_build}/work/generated/shaders.cmake" "")
 endforeach ()
 
 set(_in_tree "${WORK_DIR}/in_tree")

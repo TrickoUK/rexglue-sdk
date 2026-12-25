@@ -225,6 +225,11 @@ Result<void> HostLayer::Remove(std::string_view path) {
                           std::format("cannot delete '{}'", string::PathToUTF8(full_path))));
   };
   std::error_code ec;
+  if (std::filesystem::symlink_status(full_path, ec).type() ==
+      std::filesystem::file_type::not_found) {
+    return Err(BuildError(FileSystemError::kNotFound,
+                          std::format("'{}' is not in '{}'", path, string::PathToUTF8(root_))));
+  }
   if (RefusesFullFolderDelete() && std::filesystem::is_directory(full_path, ec)) {
     for (const HostFileStat& info : HostList(full_path)) {
       if (IsHidden(string::utf8_join_guest_paths(path, string::PathToUTF8(info.name)))) {

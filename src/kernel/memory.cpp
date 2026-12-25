@@ -341,10 +341,22 @@ bool GuestAddressSpace::Initialize() {
   mapping_base_ = 0;
   for (size_t n = 32; n < 64; n++) {
     auto mapping_base = std::bit_cast<u8*>(uintptr_t{1} << n);
+#if REX_PLATFORM_LINUX
+    // A view maps with MAP_FIXED and replaces any host mapping under it. The reservation takes the
+    // span only where it is free.
+    constexpr size_t kViewSpan = 0x120000000ull;
+    if (!rex::memory::AllocFixed(mapping_base, kViewSpan, rex::memory::AllocationType::kReserve,
+                                 rex::memory::PageAccess::kNoAccess)) {
+      continue;
+    }
+#endif
     if (!MapViews(mapping_base)) {
       mapping_base_ = mapping_base;
       break;
     }
+#if REX_PLATFORM_LINUX
+    rex::memory::DeallocFixed(mapping_base, kViewSpan, rex::memory::DeallocationType::kRelease);
+#endif
   }
   if (!mapping_base_) {
     REXSYS_ERROR("Unable to find a continuous block in the 64bit address space.");
@@ -1446,12 +1458,48 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     auto alloc_type = (allocation_type & kernel::kMemoryAllocationCommit)
                           ? rex::memory::AllocationType::kCommit
                           : rex::memory::AllocationType::kReserve;
-    void* result = rex::memory::AllocFixed(TranslateRelative(start_page_number << page_size_shift_),
-                                           page_count << page_size_shift_, alloc_type,
-                                           HostAccessFor(*this, protect));
-    if (!result) {
+    const u32 host_page_size = memory_->system_page_size_;
+    const rex::memory::PageAccess access = HostAccessFor(*this, protect);
+    const u64 guest_byte_start = static_cast<u64>(start_page_number) << page_size_shift_;
+    const u64 guest_byte_end = (static_cast<u64>(end_page_number) + 1) << page_size_shift_;
+    const u32 host_page_first =
+        static_cast<u32>((guest_byte_start + host_address_offset_) / host_page_size);
+    const u32 host_page_end =
+        static_cast<u32>((guest_byte_end + host_address_offset_) / host_page_size);
+    // A host commit sets the access of committed pages too, so their watched host pages stay read
+    // only, as in ProtectLocked. A physical view ended the watch of the pages it newly commits
+    // before this (UnwatchAllocatedLocked), so a page still watched here is watched for good. The
+    // caller holds the watch lock.
+    const auto host_access = [&](u32 host_page) {
+      return access == rex::memory::PageAccess::kReadWrite && IsHostPageWriteWatched(host_page)
+                 ? rex::memory::PageAccess::kReadOnly
+                 : access;
+    };
+    u8* const heap_host_base = membase_ + heap_base_;
+    u32 run_first = host_page_first;
+    rex::memory::PageAccess run_access = host_access(run_first);
+    const auto flush_run = [&](u32 run_end) {
+      if (rex::memory::AllocFixed(heap_host_base + static_cast<size_t>(run_first) * host_page_size,
+                                  static_cast<size_t>(run_end - run_first) * host_page_size,
+                                  alloc_type, run_access)) {
+        return true;
+      }
       memory_->ReleaseBudgetPages(title_pages);
       DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed failed to alloc range from host");
+      return false;
+    };
+    for (u32 host_page = host_page_first + 1; host_page < host_page_end; ++host_page) {
+      const rex::memory::PageAccess page_access = host_access(host_page);
+      if (page_access == run_access) {
+        continue;
+      }
+      if (!flush_run(host_page)) {
+        return false;
+      }
+      run_first = host_page;
+      run_access = page_access;
+    }
+    if (!flush_run(host_page_end)) {
       return false;
     }
   }
@@ -2137,23 +2185,51 @@ void PhysicalHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, He
   system_page_flags_.resize((system_page_count_ + 63) / 64);
 }
 
-void PhysicalHeap::UnwatchAllocatedLocked(u32 address, u32 size) {
+void PhysicalHeap::UnwatchAllocatedLocked(u32 address, u32 size, bool invalidate_unwatched) {
   // Pages watched while free, decommitted or allocated through another view were watched by the
   // alias rule (a released physical alias stays writable); the commit about to pin them gives
   // them this view's protection, write access included. The listeners hear of it as of a write
   // (the memory will hold something new) and the pages are unwatched in every view, before the pin
   // makes them writable, and with the watch lock alone held: listeners may take their own locks
   // and a thread holding those may ask a heap something, as for a fault, a release or a decommit.
+  // The first call unwatches the pages in the other views too, so those tell the listeners only
+  // of a page that no call has told them of yet.
+  TriggerCallbacksLocked(address, size, true, true, true, invalidate_unwatched);
   const u32 physical = GetPhysicalAddress(address);
   for (PhysicalHeap* view : memory_->PhysicalViews()) {
     const u32 offset = view->GetPhysicalAddress(view->heap_base_);
-    if (u64{physical} + size <= offset) {
+    if (view == this || u64{physical} + size <= offset) {
       continue;
     }
     const u32 first = std::max(physical, offset);
     view->TriggerCallbacksLocked(view->heap_base_ + (first - offset), size - (first - physical),
                                  true, true);
   }
+}
+
+std::vector<PhysicalHeap::NewRun> PhysicalHeap::FindNewRunsLocked(u32 address, u32 size) const {
+  std::vector<NewRun> runs;
+  const u32 parent_page_size = parent_heap_->page_size_;
+  const u32 parent_first =
+      (GetPhysicalAddress(address) - parent_heap_->heap_base_) >> parent_heap_->page_size_shift_;
+  for (u32 offset = 0, i = 0; offset < size; offset += parent_page_size, ++i) {
+    const size_t view_page = (address - heap_base_ + offset) >> page_size_shift_;
+    const bool in_parent =
+        parent_first + i < parent_heap_->page_table_.size() &&
+        (parent_heap_->page_table_[parent_first + i].state & kernel::kMemoryAllocationCommit) != 0;
+    const bool in_view = view_page < page_table_.size() &&
+                         (page_table_[view_page].state & kernel::kMemoryAllocationCommit) != 0;
+    if (in_parent && in_view) {
+      continue;
+    }
+    if (!runs.empty() && runs.back().address + runs.back().size == address + offset &&
+        runs.back().new_memory == !in_parent) {
+      runs.back().size += parent_page_size;
+    } else {
+      runs.push_back({address + offset, parent_page_size, !in_parent});
+    }
+  }
+  return runs;
 }
 
 bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
@@ -2188,7 +2264,9 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   }
 
   u32 address = heap_base_ + parent_address - parent_heap_start;
-  UnwatchAllocatedLocked(address, size);
+  if (allocation_type & kernel::kMemoryAllocationCommit) {
+    UnwatchAllocatedLocked(address, size, true);
+  }
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     if (!BaseHeap::AllocFixedLocked(
@@ -2227,6 +2305,8 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   bool takeover = false;
   bool shared = false;
   FixedAllocation parent_result;
+  const u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
+  std::vector<NewRun> new_runs;
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
@@ -2293,6 +2373,9 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
                    std::span(page_table_).subspan(view_first, view_count),
                    [](const PageEntry& page_entry) { return page_entry.state == 0; });
     }
+    if (allocation_type & kernel::kMemoryAllocationCommit) {
+      new_runs = FindNewRunsLocked(address, size);
+    }
     parent_result.never_take_over = out_result && out_result->never_take_over;
     if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, parent_type,
                                         protect, &parent_result)) {
@@ -2307,10 +2390,23 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
     }
   }
 
-  u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
-  UnwatchAllocatedLocked(address, size);
+  // Only pages new to the title can hold data the GPU took as valid while nobody owned them, so
+  // the listeners hear of those, watched or not. Pages another view committed hold what they held:
+  // only a watch on them ends, because the pin gives them this view's access. A page committed here
+  // before keeps its watch and its data.
+  for (const NewRun& run : new_runs) {
+    UnwatchAllocatedLocked(run.address, run.size, run.new_memory);
+  }
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+    // A writable commit arms the pending watches of committed pages, as Protect does, so the host
+    // commit keeps them read only.
+    if ((allocation_type & kernel::kMemoryAllocationCommit) &&
+        ToPageAccess(protect) == rex::memory::PageAccess::kReadWrite) {
+      const u32 start_page_number = (address - heap_base_) >> page_size_shift_;
+      ArmPendingWatchesLocked(start_page_number,
+                              start_page_number + (size >> page_size_shift_) - 1);
+    }
     if (!BaseHeap::AllocFixedLocked(
             address, size, page_size_,
             allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect,
@@ -2376,7 +2472,9 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   }
 
   u32 address = heap_base_ + parent_address - GetPhysicalAddress(heap_base_);
-  UnwatchAllocatedLocked(address, size);
+  if (allocation_type & kernel::kMemoryAllocationCommit) {
+    UnwatchAllocatedLocked(address, size, true);
+  }
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     if (!BaseHeap::AllocFixedLocked(

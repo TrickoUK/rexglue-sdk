@@ -242,3 +242,32 @@ REX_TEST_CASE("FPSCR writes the recompiler drops get a codegen warning", "[codeg
   CHECK(NotModelledWarnings({kMtfsb1Ni, kBlr}) == 1);
   CHECK(NotModelledWarnings({kMtfsfiRn, kBlr}) == 0);
 }
+
+REX_TEST_CASE("bitwise FP double and word loads and stores do not emit flush mode transitions",
+              "[codegen][flush]") {
+  constexpr u32 kLfd = 0xC8230000;     // lfd f1, 0(r3)
+  constexpr u32 kStfd = 0xD8230008;    // stfd f1, 8(r3)
+  constexpr u32 kStfiwx = 0x7C2327AE;  // stfiwx f1, r3, r4
+  const std::string code =
+      EmitFunction("lfd_stfd_between_vmx", {kVaddfp, kLfd, kStfd, kStfiwx, kVsubfp, kBlr});
+  CHECK(Count(code, "EnterFpuMode") == 0);
+  CHECK(Count(code, kEnterVmx) == 1);
+  const std::string opt_out =
+      EmitFunction("lfd_stfd_opt_out", {kVaddfp, kLfd, kStfd, kStfiwx, kVsubfp, kBlr},
+                   /*vmx_round_nearest=*/false);
+  CHECK(Count(opt_out, "DisableFlushMode") == 0);
+  CHECK(Count(opt_out, kSet) == 1);
+}
+
+REX_TEST_CASE("single-precision FP loads and stores still disable flush mode", "[codegen][flush]") {
+  constexpr u32 kLfs = 0xC0230000;   // lfs f1, 0(r3)
+  constexpr u32 kStfs = 0xD0230004;  // stfs f1, 4(r3)
+  const std::string code =
+      EmitFunction("lfs_stfs_between_vmx", {kVaddfp, kLfs, kStfs, kVsubfp, kBlr});
+  CHECK(Count(code, "EnterFpuModeUnconditional") == 1);
+  CHECK(Count(code, kEnterVmx) == 2);
+  const std::string opt_out = EmitFunction(
+      "lfs_stfs_opt_out", {kVaddfp, kLfs, kStfs, kVsubfp, kBlr}, /*vmx_round_nearest=*/false);
+  CHECK(Count(opt_out, "DisableFlushModeUnconditional") == 1);
+  CHECK(Count(opt_out, kSet) == 2);
+}
