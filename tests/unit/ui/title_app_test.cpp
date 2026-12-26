@@ -130,6 +130,8 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle, ""));
+    REX_TRY_VOID(
+        settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file", ""));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
                                   rex::string::PathToUTF8(game_root)));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle,

@@ -263,8 +263,7 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
       .help = "Left/right: the save set for this start.  A: manage, copy and import saves.",
   };
   const std::string note =
-      waiting == 0 ? std::string()
-                   : std::format("{} to import", waiting);
+      waiting == 0 ? std::string() : std::format("{} to import", waiting);
   if (!store) {
     row.option.choices = {{.label = "Unavailable", .values = {{"saves.active", ""}}}};
     row.option.locked_reason = [store_error] { return store_error; };
