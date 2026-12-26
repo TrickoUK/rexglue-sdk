@@ -27,6 +27,7 @@
 
 #include "base/module_group.h"
 #include "fixture_dir.h"
+#include "scoped_env.h"
 #include "temp_folder.h"
 #include "xam/save_sets.h"
 
@@ -875,7 +876,8 @@ REX_TEST_CASE("In doubt a set counts as played", "[xam][savesets]") {
   CHECK(with("source = \"new\"\nlast_played = \"\"\n", false));
   CHECK(with("source = \"console-import\"\nlast_played = \"2026-01-01 00:00:00\"\n", true));
   CHECK(with("", false));  // no source
-  CHECK(with("source = \"existing\"\n", false));
+  CHECK_FALSE(with("source = \"existing\"\n", false));  // a first start: nothing saved yet
+  CHECK(with("source = \"existing\"\n", true));
   CHECK(with("source = \"recovered\"\n", false));
   CHECK(with("source = \"something\"\n", false));
   // A copy made before copies carried the name may hold a played set's saves.
@@ -920,6 +922,158 @@ REX_TEST_CASE("The player name stays through every write of a set", "[xam][saves
   CHECK(PlayerOf(*store, id) == "Max");
   CHECK(Played(*store, id));
   CHECK(Get(SetToml(user.path, id)).contains("used = true"));
+}
+
+// ---- the default player name (saves.default_player_name_file) ----
+
+namespace {
+
+std::unique_ptr<SaveSetStore> OpenWithDefault(const fs::path& root, std::string_view name) {
+  auto store = SaveSetStore::Open(root, 0.0, name);
+  REQUIRE(store);
+  return std::move(*store);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The default player name is the first line of its file", "[xam][savesets]") {
+  using rex::saves::ReadDefaultPlayerName;
+  rex::test::TempFolder home;
+  const rex::test::ScopedEnv env("HOME", home.path.string().c_str());
+  const fs::path file = home.path / ".name";
+  CHECK(ReadDefaultPlayerName("").empty());
+  CHECK(ReadDefaultPlayerName("~/.name").empty());  // no such file
+  for (const std::string_view text : {"Night Rider", "  Night Rider \n", "Night Rider\r\nmore_\n",
+                                      "\xEF\xBB\xBFNight Rider\n"}) {
+    CAPTURE(text);
+    Put(file, text);
+    CHECK(ReadDefaultPlayerName("~/.name") == "Night Rider");
+    CHECK(ReadDefaultPlayerName(file) == "Night Rider");
+  }
+  Put(file, "Max\n" + std::string(1000, 'x'));
+  CHECK(ReadDefaultPlayerName("~/.name") == "Max");
+  for (const std::string& text :
+       {std::string(), std::string("\nMax\n"), std::string("no_symbols"), std::string("Zo\xC3\xAB"),
+        std::string(16, 'x'), std::string(1000, 'x')}) {
+    CAPTURE(text);
+    Put(file, text);
+    CHECK(ReadDefaultPlayerName("~/.name").empty());
+  }
+  fs::remove(file);
+  fs::create_directories(file);
+  CHECK(ReadDefaultPlayerName("~/.name").empty());  // a folder
+}
+
+REX_TEST_CASE("A first start gives Main save the default player name for good",
+              "[xam][savesets]") {
+  rex::test::TempFolder user;
+  {
+    auto store = OpenWithDefault(user.path, "Night Rider");
+    CHECK(PlayerOf(*store, "main") == "Night Rider");
+    CHECK_FALSE(Played(*store, "main"));
+    // Shown only: opening the menu writes no name.
+    CHECK_FALSE(Get(SetToml(user.path, "main")).contains("player_name"));
+  }
+  {
+    // Not started yet, so it follows the file.
+    auto store = OpenWithDefault(user.path, "Max");
+    CHECK(PlayerOf(*store, "main") == "Max");
+    REQUIRE(rex::saves::ApplyChoice(*store, ""));
+    CHECK(Played(*store, "main"));
+  }
+  CHECK(rex::saves::ReadActivePlayerName(user.path) == "Max");
+  for (const std::string_view later : {"Other", ""}) {
+    CAPTURE(later);
+    auto store = OpenWithDefault(user.path, later);
+    REQUIRE(rex::saves::ApplyChoice(*store, ""));
+    CHECK(PlayerOf(*store, "main") == "Max");
+    CHECK(rex::saves::ReadActivePlayerName(user.path) == "Max");
+  }
+}
+
+REX_TEST_CASE("Saves played without a name stay User with a default player name",
+              "[xam][savesets]") {
+  const auto stays_user = [](const fs::path& root) {
+    auto store = OpenWithDefault(root, "Night Rider");
+    CHECK(PlayerOf(*store, "main") == "User");
+    REQUIRE(rex::saves::ApplyChoice(*store, ""));
+    CHECK(PlayerOf(*store, "main") == "User");
+    CHECK(rex::saves::ReadActivePlayerName(root) == "User");
+    CHECK_FALSE(Get(SetToml(root, "main")).contains("player_name"));
+  };
+  SECTION("saves from before save sets") {
+    rex::test::TempFolder user;
+    MakeUserFolder(user.path, "a");
+    stays_user(user.path);
+  }
+  SECTION("played, no files") {
+    rex::test::TempFolder user;
+    OpenStore(user.path)->MarkPlayed("main");
+    stays_user(user.path);
+  }
+  SECTION("files that appear while the store is open") {
+    rex::test::TempFolder user;
+    auto store = OpenWithDefault(user.path, "Night Rider");
+    REQUIRE(PlayerOf(*store, "main") == "Night Rider");
+    MakeUserFolder(user.path, "a");
+    store->MarkPlayed("main");
+    CHECK(PlayerOf(*store, "main") == "User");
+  }
+  SECTION("parked files beside the active set") {
+    rex::test::TempFolder user;
+    OpenStore(user.path);
+    Put(user.path / "saves" / "main" / "data" / kXuid / "x.bin", "stranded");
+    stays_user(user.path);
+  }
+}
+
+REX_TEST_CASE("A set not played keeps waiting for the default name when parked or copied",
+              "[xam][savesets]") {
+  rex::test::TempFolder user;
+  std::string other;
+  std::string copy;
+  {
+    auto store = OpenWithDefault(user.path, "Night Rider");
+    auto made = store->Create("Other", "Max");
+    auto copied = store->Duplicate("main", "Copy");
+    REQUIRE(made);
+    REQUIRE(copied);
+    other = *made;
+    copy = *copied;
+    CHECK(PlayerOf(*store, other) == "Max");  // a name of its own
+    REQUIRE(rex::saves::ApplyChoice(*store, other));
+    CHECK(PlayerOf(*store, other) == "Max");
+  }
+  auto store = OpenWithDefault(user.path, "New");
+  for (const std::string& id : {std::string("main"), copy}) {
+    CAPTURE(id);
+    CHECK_FALSE(Played(*store, id));
+    CHECK(PlayerOf(*store, id) == "New");
+    CHECK_FALSE(Get(SetToml(user.path, id)).contains("used"));
+  }
+  REQUIRE(rex::saves::ApplyChoice(*store, "main"));
+  CHECK(rex::saves::ReadActivePlayerName(user.path) == "New");
+}
+
+REX_TEST_CASE("Console saves imported into an empty active set get the default player name",
+              "[xam][savesets]") {
+  Factory factory;
+  for (const bool named : {true, false}) {
+    CAPTURE(named);
+    rex::test::TempFolder user;
+    const fs::path drop = user.path / "import";
+    WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
+    {
+      auto store = OpenWithDefault(user.path, named ? "Night Rider" : "");
+      auto imported = store->ImportIntoActive(*factory.files, drop, kTitle);
+      REQUIRE(imported);
+      REQUIRE(imported->imported == 1);
+      CHECK(Played(*store, "main"));  // it holds files
+    }
+    auto store = OpenWithDefault(user.path, "Later");
+    REQUIRE(rex::saves::ApplyChoice(*store, ""));
+    CHECK(rex::saves::ReadActivePlayerName(user.path) == (named ? "Night Rider" : "User"));
+  }
 }
 
 REX_TEST_CASE("The active set's player name is read with or without the store",

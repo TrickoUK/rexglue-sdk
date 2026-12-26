@@ -41,6 +41,7 @@ class FakeModel final : public rex::app::ISaveSetsModel {
   }
 
   int details_asked = 0;
+  std::string default_player;
 
   void Add(std::string id, std::string name, bool active) {
     rex::saves::SetInfo set;
@@ -79,6 +80,7 @@ class FakeModel final : public rex::app::ISaveSetsModel {
     }
     return "gone";
   }
+  std::string DefaultPlayerName() override { return default_player; }
   std::string Details(std::string_view id) override {
     ++details_asked;
     return std::format("details {}", id);
@@ -598,6 +600,29 @@ REX_TEST_CASE("save sets page: an import asks for the player name, User offered 
   CHECK(page.GetView() == View::kUseImported);
 }
 
+REX_TEST_CASE("save sets page: the default player name is offered for new sets and imports",
+              "[app][savesets]") {
+  FakeModel model;
+  model.sets[0].player_name = "Active Tag";
+  model.default_player = "Night Rider";
+  model.waiting.lines = {"one"};
+  SaveSetsPage page(model, "main");
+  TypeNewSetName(page, "New Game Plus");  // fits as a player name, but is not offered as one
+  page.Press(MenuKey::kStart);
+  REQUIRE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetText() == "Night Rider");
+  page.Press(MenuKey::kStart);
+  CHECK(model.players == std::vector<std::string>{"Night Rider"});
+
+  while (!page.IsImportFocused()) {
+    page.Press(MenuKey::kDown);
+  }
+  PressAll(page, {MenuKey::kAccept, MenuKey::kAccept, MenuKey::kStart});
+  REQUIRE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetText() == "Night Rider");
+  CHECK(page.GetKeyboard()->GetHint() == "If you can, use the gamertag this save was made with.");
+}
+
 REX_TEST_CASE("save sets page: Player name changes a set not played, and is greyed once it is",
               "[app][savesets]") {
   FakeModel model;
@@ -614,7 +639,7 @@ REX_TEST_CASE("save sets page: Player name changes a set not played, and is grey
   page.Type(" 2");
   page.Press(MenuKey::kStart);
   CHECK(model.calls == std::vector<std::string>{"player b User 2"});
-  CHECK(page.GetDetails() == "details b Player name: User 2.");
+  CHECK(page.GetDetails() == "details b");
   // B leaves without a change.
   PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kDown, MenuKey::kAccept,
                   MenuKey::kBack});
@@ -722,14 +747,14 @@ REX_TEST_CASE("save sets row: the keyboard's pad keys and the trigger edges", "[
 REX_TEST_CASE("save sets page: a set's details are worked out once per focus", "[app][savesets]") {
   FakeModel model;
   SaveSetsPage page(model, "main");
-  CHECK(page.GetDetails() == "details main Player name: User.");
-  CHECK(page.GetDetails() == "details main Player name: User.");  // every frame asks
+  CHECK(page.GetDetails() == "details main");
+  CHECK(page.GetDetails() == "details main");  // every frame asks
   CHECK(model.details_asked == 1);
   page.Press(MenuKey::kDown);
-  CHECK(page.GetDetails() == "details b Player name: User.");
+  CHECK(page.GetDetails() == "details b");
   CHECK(model.details_asked == 2);
   page.Press(MenuKey::kUp);
-  CHECK(page.GetDetails() == "details main Player name: User.");
+  CHECK(page.GetDetails() == "details main");
   CHECK(model.details_asked == 3);
   // A change of the list (a rename here) works them out again.
   PressAll(page, {MenuKey::kAccept, MenuKey::kDown, MenuKey::kAccept, MenuKey::kDefaults,

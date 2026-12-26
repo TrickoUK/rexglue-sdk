@@ -82,6 +82,8 @@ struct SetInfo {
   std::string created;     /**< "2026-12-18 15:30:12", local time; may be empty. */
   std::string last_played; /**< Empty when never played. */
   std::string player_name; /**< set.toml player_name; empty when missing or invalid. */
+  /** The default name the set takes when first played; empty when it has a name or was played. */
+  std::string pending_player_name;
   bool used = false;       /**< set.toml used: a copy of a set already played. */
   bool played = false;     /**< Has been played, or may have been: the player name is locked. */
   bool active = false;
@@ -105,6 +107,14 @@ std::string PlayerNameRefusal(const SetInfo& info, bool editable_when_played);
  * with or without the store; kDefaultPlayerName on any problem.
  */
 std::string ReadActivePlayerName(const std::filesystem::path& user_root);
+
+/**
+ * The default player name in a file (saves.default_player_name_file): its first line, trimmed.
+ *
+ * @param file The file; "~/" at its start is the home folder.
+ * @return Empty when there is no such file, or (logged) when it holds no usable name.
+ */
+std::string ReadDefaultPlayerName(const std::filesystem::path& file);
 
 /** Test hooks: a stop after a number of steps of an operation, as a crash would leave it. */
 namespace testing {
@@ -199,15 +209,19 @@ class SaveSetStore : NonCopyable {
    * damaged one (SAVE-MANAGEMENT-PLAN.md section 6).
    *
    * @param lock_wait_seconds How long to wait for another process's lock.
+   * @param default_player_name The name a set without one takes when first played; empty: none.
    */
   static Result<std::unique_ptr<SaveSetStore>> Open(const std::filesystem::path& user_root,
-                                                    f64 lock_wait_seconds = 0.0);
+                                                    f64 lock_wait_seconds = 0.0,
+                                                    std::string_view default_player_name = {});
 
   const std::filesystem::path& GetRoot() const { return root_; }
 
   /** The sets, last played first. */
   const std::vector<SetInfo>& GetSets() const { return sets_; }
   const std::string& GetActiveId() const { return active_; }
+  /** The default player name this store was opened with; empty when there is none. */
+  const std::string& GetDefaultPlayerName() const { return default_player_name_; }
   /** A set by id, or by name ignoring case. */
   const SetInfo* Find(std::string_view id_or_name) const;
 
@@ -241,7 +255,7 @@ class SaveSetStore : NonCopyable {
   Result<bool> FinishPending();
   /** Makes another set active, under the journal. */
   Result<void> Switch(std::string_view id);
-  /** Notes that a set is played at this start. */
+  /** Notes that a set is played at this start; one that waits for the default name takes it. */
   void MarkPlayed(std::string_view id);
 
   /**
@@ -282,6 +296,7 @@ class SaveSetStore : NonCopyable {
   platform::InstanceLock lock_;
   std::vector<SetInfo> sets_;
   std::string active_;
+  std::string default_player_name_;
 };
 
 /**

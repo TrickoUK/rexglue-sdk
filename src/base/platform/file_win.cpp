@@ -53,6 +53,16 @@ std::filesystem::path GetLibraryFolder() {
   return GetExecutableFolder();
 }
 
+std::filesystem::path GetHomeFolder() {
+  std::filesystem::path result;
+  PWSTR path = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DEFAULT, nullptr, &path))) {
+    result.assign(path);
+  }
+  CoTaskMemFree(path);
+  return result;
+}
+
 std::filesystem::path GetUserFolder() {
   std::filesystem::path result;
   PWSTR path = nullptr;

@@ -278,9 +278,7 @@ std::string SaveSetsPage::GetDetails() {
   // focused set until the list changes.
   const std::string& id = sets_[static_cast<size_t>(focus_)].id;
   if (!details_ || details_->first != id) {
-    const saves::SetInfo& set = sets_[static_cast<size_t>(focus_)];
-    details_.emplace(
-        id, std::format("{} Player name: {}.", model_.Details(id), saves::PlayerNameOf(set)));
+    details_.emplace(id, model_.Details(id));
   }
   return details_->second;
 }
@@ -538,16 +536,22 @@ void SaveSetsPage::FinishKeyboard() {
     return;
   }
   if (pending_ == Pending::kNew || pending_ == Pending::kImportNew) {
-    // Nothing is made until the player name is in too. It is offered as the set's name when the
-    // player typed one that fits, else as the active set's player name; an import as the console's
-    // saves ran so far.
+    // Nothing is made until the player name is in too. The default name is offered when there is
+    // one. Else a new set is offered its own name when the player typed one that fits, or the
+    // active set's player name; an import is offered the name the console's saves ran under so far.
     set_name_ = keyboard_->GetText();
+    std::string player = model_.DefaultPlayerName();
+    const bool has_default = !player.empty();
+    if (!has_default) {
+      player = saves::kDefaultPlayerName;
+    }
     if (pending_ == Pending::kImportNew) {
-      OpenPlayerKeyboard(Pending::kImportPlayer, std::string(saves::kDefaultPlayerName));
+      OpenPlayerKeyboard(Pending::kImportPlayer, std::move(player));
       return;
     }
-    std::string player(saves::kDefaultPlayerName);
-    if (name != offered_name_ && saves::CheckPlayerName(name).empty()) {
+    if (has_default) {
+      // Offered as it is.
+    } else if (name != offered_name_ && saves::CheckPlayerName(name).empty()) {
       player = name;
     } else {
       for (const saves::SetInfo& set : sets_) {

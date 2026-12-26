@@ -17,6 +17,7 @@
 #include <chrono>
 #include <ctime>
 #include <format>
+#include <fstream>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -446,7 +447,7 @@ bool HasFiles(const std::filesystem::path& folder) {
 // name inside its saves. In doubt, yes. has_files is asked only where the files decide.
 template <typename HasFilesFn>
 bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
-  if (info.metadata_damaged || info.used || !info.last_played.empty() || info.id == kMainSetId) {
+  if (info.metadata_damaged || info.used || !info.last_played.empty()) {
     return true;
   }
   // An import or a copy holds files before it is ever played. The active one has been made so for
@@ -454,7 +455,8 @@ bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
   if (info.source == "console-import") {
     return info.active && has_files();
   }
-  if (info.source == "new") {
+  // "existing": the saves that were there before save sets, or none on a game's first start.
+  if (info.source == "new" || info.source == "existing") {
     return has_files();
   }
   if (info.source == "copy") {
@@ -462,7 +464,7 @@ bool IsPlayed(const SetInfo& info, const HasFilesFn& has_files) {
     // made before that, and may hold the saves of a played set.
     return (info.active || info.player_name.empty()) && has_files();
   }
-  return true;  // The saves that were there before save sets, recovered ones, anything else.
+  return true;  // Recovered ones, anything else.
 }
 
 Result<void> WriteStoreFile(const std::filesystem::path& root, std::string_view active) {
@@ -819,7 +821,11 @@ std::string CheckPlayerName(std::string_view name) {
 }
 
 std::string PlayerNameOf(const SetInfo& info) {
-  return info.player_name.empty() ? std::string(kDefaultPlayerName) : info.player_name;
+  if (!info.player_name.empty()) {
+    return info.player_name;
+  }
+  return info.pending_player_name.empty() ? std::string(kDefaultPlayerName)
+                                          : info.pending_player_name;
 }
 
 std::string PlayerNameRefusal(const SetInfo& info, bool editable_when_played) {
@@ -1126,13 +1132,17 @@ Result<bool> SaveSetStore::FinishPendingSwitch(const std::filesystem::path& user
 }
 
 Result<std::unique_ptr<SaveSetStore>> SaveSetStore::Open(const std::filesystem::path& user_root,
-                                                         f64 lock_wait_seconds) {
+                                                         f64 lock_wait_seconds,
+                                                         std::string_view default_player_name) {
   using Store = std::unique_ptr<SaveSetStore>;
   if (user_root.empty()) {
     return Err<Store>(ErrorCategory::kConfig, "there is no user folder (app.user_root)");
   }
   REX_TRY(platform::InstanceLock lock, TakeLock(user_root, lock_wait_seconds));
   Store store(new SaveSetStore(user_root, std::move(lock)));
+  if (CheckPlayerName(default_player_name).empty()) {
+    store->default_player_name_ = TrimName(default_player_name);
+  }
   if (auto finished = FinishLocked(user_root); !finished) {
     return Err<Store>(finished.error());
   }
@@ -1270,6 +1280,9 @@ void SaveSetStore::Reload() {
     }
     if (std::optional<SetInfo> info = ReadSet(SetDir(name), name, name == active_)) {
       info->played = ReadPlayed(*info);
+      if (!info->played && info->player_name.empty()) {
+        info->pending_player_name = default_player_name_;
+      }
       sets_.push_back(std::move(*info));
     }
   }
@@ -1282,12 +1295,14 @@ void SaveSetStore::Reload() {
 
 bool SaveSetStore::ReadPlayed(const SetInfo& info) const {
   return IsPlayed(info, [this, &info] {
-    if (info.id != active_) {
-      return HasFiles(SetDir(info.id) / kDataDir);
+    // The active set's files are the live ones, but a cut-off switch may have left some parked.
+    if (HasFiles(SetDir(info.id) / kDataDir)) {
+      return true;
     }
-    return std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
-      return HasFiles(root_ / name);
-    });
+    return info.id == active_ &&
+           std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
+             return HasFiles(root_ / name);
+           });
   });
 }
 
@@ -1524,7 +1539,9 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
   }
   SetInfo info =
       NewSetInfo(new_id, TrimName(name), "copy", std::format("copy of {}", source->name));
-  info.player_name = PlayerNameOf(*source);
+  if (source->pending_player_name.empty()) {
+    info.player_name = PlayerNameOf(*source);
+  }  // else the copy waits for the default name as its source does
   info.used = ReadPlayed(*source);  // the lock goes with the saves, whatever it came from
   const std::string extra = std::format("source_set = \"{}\"\n", source->id);
   REX_TRY_VOID(WriteSet(tmp, info, extra));
@@ -1712,6 +1729,48 @@ std::string ReadActivePlayerName(const std::filesystem::path& user_root) {
   return info ? PlayerNameOf(*info) : fallback;
 }
 
+std::string ReadDefaultPlayerName(const std::filesystem::path& file) {
+  if (file.empty()) {
+    return {};
+  }
+  std::filesystem::path path = file;
+  if (*file.begin() == "~") {
+    const std::filesystem::path home = platform::GetHomeFolder();
+    if (home.empty()) {
+      return {};
+    }
+    path = home / file.lexically_relative("~");
+  }
+  std::error_code ec;
+  if (!Exists(path)) {
+    return {};
+  }
+  // A regular file only: a pipe would hold up the start.
+  std::string text;
+  std::ifstream stream;
+  if (std::filesystem::is_regular_file(path, ec)) {
+    stream.open(path, std::ios::binary);
+  }
+  if (!stream.is_open()) {
+    REXSYS_WARN("player name: '{}' cannot be read; the default name is not used",
+                rex::string::PathToUTF8(path));
+    return {};
+  }
+  text.resize(256);
+  stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+  text.resize(static_cast<size_t>(stream.gcount()));
+  if (text.starts_with("\xEF\xBB\xBF")) {
+    text.erase(0, 3);
+  }
+  text.resize(std::min(text.find_first_of("\r\n"), text.size()));
+  if (std::string why = CheckPlayerName(text); !why.empty()) {
+    REXSYS_WARN("player name: the first line of '{}' is not used as the default name. {}",
+                rex::string::PathToUTF8(path), why);
+    return {};
+  }
+  return TrimName(text);
+}
+
 bool IsInUse(const Error& error) {
   return platform::InstanceLock::IsHeldElsewhere(error);
 }
@@ -1748,16 +1807,22 @@ Result<bool> SaveSetStore::FinishPending() {
 }
 
 void SaveSetStore::MarkPlayed(std::string_view id) {
-  const SetInfo* set = Find(id);
-  if (!set || set->id != id || set->metadata_damaged) {
+  const std::string wanted(id);  // id may refer into sets_, which Reload replaces
+  Reload();                      // whether it was played is decided on the files as they are now
+  const SetInfo* set = Find(wanted);
+  if (!set || set->id != wanted || set->metadata_damaged) {
     return;
   }
-  const std::filesystem::path file = SetDir(id) / kSetFile;
+  const std::filesystem::path file = SetDir(wanted) / kSetFile;
   std::optional<toml::table> table = ReadToml(file, nullptr);
   if (!table) {
     return;
   }
   table->insert_or_assign("last_played", NowText());
+  if (!set->pending_player_name.empty()) {
+    // In the same write: a set is never played under a name it does not hold.
+    table->insert_or_assign("player_name", set->pending_player_name);
+  }
   if (auto written = WriteText(file, TomlText(*table)); !written) {
     REXSYS_WARN("save sets: '{}' not updated, {}", rex::string::PathToUTF8(file),
                 written.error().GetDescription());
@@ -1864,6 +1929,9 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoActive(filesystem::IFileSys
                                                             const std::filesystem::path& folder,
                                                             u32 title_id) {
   const SaveTree tree{.root = root_, .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
+  Reload();
+  const SetInfo* before = Find(active_);
+  const std::string player = before ? before->pending_player_name : std::string();
   ImportIntoSetsResult result;
   for (const xam::SaveImportEntry& entry :
        ImportSavePackages(files, folder, true, title_id, tree, {}, {}, nullptr)) {
@@ -1873,6 +1941,18 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoActive(filesystem::IFileSys
       ++result.failed;
     }
   }
+  if (result.imported > 0 && !player.empty()) {
+    // The set was empty and waited for the default name; with files in it, it no longer would.
+    const std::filesystem::path file = SetDir(active_) / kSetFile;
+    if (std::optional<toml::table> table = ReadToml(file, nullptr)) {
+      table->insert_or_assign("player_name", player);
+      if (auto written = WriteText(file, TomlText(*table)); !written) {
+        REXSYS_WARN("save sets: '{}' not updated, {}", rex::string::PathToUTF8(file),
+                    written.error().GetDescription());
+      }
+    }
+  }
+  Reload();
   const SetInfo* active = Find(active_);
   const std::string name = active ? active->name : active_;
   result.set_ids.push_back(active_);

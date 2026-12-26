@@ -76,6 +76,7 @@ struct SaveSetsRun {
   std::unique_ptr<saves::SaveSetStore> store;
   std::string stop;   // why the start must not go on, once known
   bool menu = false;  // the launch menu showed the Save set row
+  std::string default_player_name;  // from saves.default_player_name_file, read once a start
 };
 
 SaveSetsRun& SaveSetsState() {
@@ -130,6 +131,7 @@ class StoreModel final : public ISaveSetsModel {
     return set ? saves::PlayerNameRefusal(*set, PlayerNameEditable())
                : std::string("that save set is gone");
   }
+  std::string DefaultPlayerName() override { return store_.GetDefaultPlayerName(); }
   std::string Details(std::string_view id) override {
     const saves::SetInfo* set = store_.Find(id);
     if (!set) {
@@ -279,9 +281,10 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
     } else if (set.active && wanted.empty()) {
       value.clear();
     }
-    std::string choice_note = set.active ? std::string("active") : std::string();
+    std::string choice_note =
+        std::format("{}player: {}", set.active ? "active, " : "", saves::PlayerNameOf(set));
     if (!note.empty()) {
-      choice_note += choice_note.empty() ? note : std::format(", {}", note);
+      choice_note += std::format(", {}", note);
     }
     row.option.choices.push_back(
         {.label = set.name, .values = {{"saves.active", value}}, .note = choice_note});
@@ -462,13 +465,17 @@ class LaunchMenuDialog final : public ui::DialogBase {
             text_at(right - 16.0f * unit - ImGui::CalcTextSize(mark.c_str()).x, mark, kAccent);
           }
           std::string about = set.last_played.empty()
-                                  ? std::string("never played")
-                                  : std::format("played {}", ShortTime(set.last_played));
+                                  ? std::string("     never played")
+                                  : std::format("     played {}", ShortTime(set.last_played));
           if (!set.source_note.empty()) {
             about += std::format("     {}", set.source_note);
           }
           ImGui::PushFont(nullptr, 17.0f * unit);
           ImGui::SetCursorPosX(left + 32.0f * unit);
+          ImGui::PushStyleColor(ImGuiCol_Text, kText);
+          ImGui::TextUnformatted(std::format("Player: {}", saves::PlayerNameOf(set)).c_str());
+          ImGui::PopStyleColor();
+          ImGui::SameLine(0.0f, 0.0f);
           ImGui::PushStyleColor(ImGuiCol_Text, kDim);
           ImGui::TextUnformatted(about.c_str());
           ImGui::PopStyleColor();
@@ -1084,7 +1091,8 @@ bool TitleApp::RunLaunchMenu() {
   menu.RemoveOption(kSaveSetRow);
   std::string store_error;
   if (!HeldSaveSets()) {
-    if (auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 2.0)) {
+    if (auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 2.0,
+                                                SaveSetsState().default_player_name)) {
       HeldSaveSets() = std::move(*opened);
     } else {
       store_error = opened.error().message;
@@ -1289,6 +1297,8 @@ bool TitleApp::RunLaunchMenu() {
 
 std::string TitleApp::HoldSaveSets() {
   SaveSetsState() = {};
+  SaveSetsState().default_player_name =
+      saves::ReadDefaultPlayerName(launch::GetSaveSettings().default_player_name_file.Get());
   const std::filesystem::path root = REX_PATHS().user_root.Get();
   const bool pending = saves::SaveSetStore::HasPendingSwitch(root);
   std::error_code ec;
@@ -1300,7 +1310,8 @@ std::string TitleApp::HoldSaveSets() {
   }
   // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
   const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
-  auto opened = saves::SaveSetStore::Open(root, pending || restarted ? 10.0 : 2.0);
+  auto opened = saves::SaveSetStore::Open(root, pending || restarted ? 10.0 : 2.0,
+                                          SaveSetsState().default_player_name);
   if (!opened) {
     if (pending) {
       REXLOG_ERROR("save sets: the switch cut off at the last start cannot be finished, {}",
@@ -1356,7 +1367,8 @@ std::string TitleApp::ApplySaveSetChoice() {
     return run.stop;
   };
   if (!run.store) {
-    auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 5.0);
+    auto opened = saves::SaveSetStore::Open(REX_PATHS().user_root.Get(), 5.0,
+                                            run.default_player_name);
     if (!opened) {
       return stop(opened.error().message);
     }

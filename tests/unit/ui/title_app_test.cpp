@@ -916,6 +916,8 @@ class MenuStepApp : private rex::test::CodeHolder,
   std::function<void()> on_launch_settings;
   /** title.required_update, set in OnConfigure as a title does; empty sets nothing. */
   std::string required_update;
+  /** saves.default_player_name_file; empty reads none. */
+  std::string default_name_file;
   std::string input_driver = "count";
 
  protected:
@@ -935,6 +937,9 @@ class MenuStepApp : private rex::test::CodeHolder,
                                   (folder_.path / "cache").string()));
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle,
                                                  (folder_.path / "menu_steps.toml").string()));
+    // Never the home folder's own file of whoever runs the tests.
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file",
+                                  default_name_file));
     if (!required_update.empty()) {
       REX_TRY_VOID(
           settings.SetText(rex::SettingLayer::kTitle, "title.required_update", required_update));
@@ -2401,6 +2406,21 @@ REX_TEST_CASE_METHOD(StepFixture, "player name: the active set is marked played 
   (void)LaunchAndCaptureLog(app);
   CHECK(seen.contains("last_played"));  // before the title loads
   CHECK(app.GetTitleRuntime().GetPlayerName() == "Max");
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "player name: a set first played gets the default name's file",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  const std::filesystem::path file = app.Folder() / "default-name";
+  std::ofstream(file) << "Night Rider\n";
+  app.default_name_file = file.string();
+  REQUIRE(app.Start({}));
+  const std::filesystem::path user = app.Folder() / "user";
+  REQUIRE(rex::saves::SaveSetStore::Open(user));  // Main save, empty, as the menu registers it
+  (void)LaunchAndCaptureLog(app);
+  CHECK(app.GetTitleRuntime().GetPlayerName() == "Night Rider");
+  CHECK(rex::saves::ReadActivePlayerName(user) == "Night Rider");  // written, for the next start
   CHECK(app.Shutdown() == 0);
 }
 

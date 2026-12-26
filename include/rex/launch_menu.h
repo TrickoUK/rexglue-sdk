@@ -83,6 +83,11 @@ class REX_API SaveSettings final : public SettingOwner {
               "(config file or OnConfigure), before the launch menu opens: OnLaunchSettings is "
               "too late",
               kNoSave, kLockedInGame);
+  REX_SETTING(std::filesystem::path, default_player_name_file, "~/.xr-default-username",
+              "A text file whose first line is the player name of every game's new saves, in place "
+              "of User: 1 to 15 letters, digits and spaces. A save set takes it when first played "
+              "and keeps it. ~/ is the home folder; empty reads no file",
+              kNoSave, kLockedInGame);
 };
 
 /** Returns the saves.* settings, registered on the first call. */

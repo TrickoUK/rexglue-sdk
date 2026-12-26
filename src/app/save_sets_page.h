@@ -119,6 +119,8 @@ class ISaveSetsModel {
   virtual std::string CheckCanAdd() = 0;
   /** Why the set's player name cannot be changed, empty when it can. */
   virtual std::string CheckPlayerNameChange(std::string_view id) = 0;
+  /** The default player name for new saves; empty when there is none. */
+  virtual std::string DefaultPlayerName() = 0;
   /** "Size 1.2 MB. Created 18 Dec 2026 15:30." */
   virtual std::string Details(std::string_view id) = 0;
   virtual Result<std::string> Create(std::string_view name, std::string_view player_name) = 0;

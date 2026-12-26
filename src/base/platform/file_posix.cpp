@@ -61,19 +61,6 @@ std::filesystem::path GetLibraryFolder() {
 
 namespace {
 
-std::filesystem::path GetHomeFolder() {
-  if (auto home = GetEnvironmentValue("HOME"); home && !home->empty()) {
-    return {*home};
-  }
-  passwd entry{};
-  passwd* found = nullptr;
-  std::array<char, 4096> buffer{};
-  if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &found) != 0 || !found) {
-    return {};
-  }
-  return {found->pw_dir};
-}
-
 #if defined(__APPLE__)
 bool IsMacAppBundle() {
   const std::filesystem::path executable_dir = GetExecutableFolder();
@@ -86,6 +73,19 @@ bool IsMacAppBundle() {
 #endif
 
 }  // namespace
+
+std::filesystem::path GetHomeFolder() {
+  if (auto home = GetEnvironmentValue("HOME"); home && !home->empty()) {
+    return {*home};
+  }
+  passwd entry{};
+  passwd* found = nullptr;
+  std::array<char, 4096> buffer{};
+  if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &found) != 0 || !found) {
+    return {};
+  }
+  return {found->pw_dir};
+}
 
 std::filesystem::path GetUserFolder() {
   if (auto xdg = GetEnvironmentValue("XDG_DATA_HOME"); xdg && !xdg->empty()) {

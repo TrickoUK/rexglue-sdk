@@ -44,6 +44,12 @@ REX_API std::filesystem::path GetExecutableFolder();
 REX_API std::filesystem::path GetLibraryFolder();
 
 /**
+ * @return The user's home folder (the profile folder on Windows); empty when the host does not
+ *         report it.
+ */
+REX_API std::filesystem::path GetHomeFolder();
+
+/**
  * @return Documents on Windows, the XDG data home on Linux and macOS.
  */
 REX_API std::filesystem::path GetUserFolder();
