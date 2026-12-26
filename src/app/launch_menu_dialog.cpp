@@ -588,8 +588,7 @@ void LaunchMenuDialog::DrawPage(MenuPainter& paint, const Layout& at) {
                   {"Y", "Space"},
                   {"LT", "Shift"},
                   {"RT", "Symbols"},
-                  {"LB", ""},
-                  {"RB", "Cursor"},
+                  {"LB RB", "Cursor"},
                   {"Start", "Done"},
                   {"B", page_->IsSecondStep() ? "Back" : "Cancel"}},
                  pane, Align::kRight);
