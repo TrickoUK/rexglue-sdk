@@ -264,7 +264,7 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
   };
   const std::string note =
       waiting == 0 ? std::string()
-                   : std::format("{} Xbox 360 save{} waiting", waiting, waiting == 1 ? "" : "s");
+                   : std::format("{} to import", waiting);
   if (!store) {
     row.option.choices = {{.label = "Unavailable", .values = {{"saves.active", ""}}}};
     row.option.locked_reason = [store_error] { return store_error; };

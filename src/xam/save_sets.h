@@ -82,7 +82,8 @@ struct SetInfo {
   std::string created;     /**< "2026-12-18 15:30:12", local time; may be empty. */
   std::string last_played; /**< Empty when never played. */
   std::string player_name; /**< set.toml player_name; empty when missing or invalid. */
-  /** The default name the set takes when first played; empty when it has a name or was played. */
+  /** The default name the set takes when first played; empty when it has a name, was played or
+   * holds files. */
   std::string pending_player_name;
   bool used = false;       /**< set.toml used: a copy of a set already played. */
   bool played = false;     /**< Has been played, or may have been: the player name is locked. */
@@ -278,6 +279,8 @@ class SaveSetStore : NonCopyable {
 
   std::filesystem::path SavesDir() const;
   std::filesystem::path SetDir(std::string_view id) const;
+  /** True when the set holds a file: parked ones, and the live ones of the active set. */
+  bool HoldsFiles(const SetInfo& info) const;
   /** IsPlayed over the set's files as they are now. */
   bool ReadPlayed(const SetInfo& info) const;
   /**

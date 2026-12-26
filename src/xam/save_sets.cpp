@@ -1280,7 +1280,9 @@ void SaveSetStore::Reload() {
     }
     if (std::optional<SetInfo> info = ReadSet(SetDir(name), name, name == active_)) {
       info->played = ReadPlayed(*info);
-      if (!info->played && info->player_name.empty()) {
+      // Not a set with files either, though never played: an import from before sets had player
+      // names, which would count as played, and so as User, once active.
+      if (!info->played && info->player_name.empty() && !HoldsFiles(*info)) {
         info->pending_player_name = default_player_name_;
       }
       sets_.push_back(std::move(*info));
@@ -1294,16 +1296,18 @@ void SaveSetStore::Reload() {
 }
 
 bool SaveSetStore::ReadPlayed(const SetInfo& info) const {
-  return IsPlayed(info, [this, &info] {
-    // The active set's files are the live ones, but a cut-off switch may have left some parked.
-    if (HasFiles(SetDir(info.id) / kDataDir)) {
-      return true;
-    }
-    return info.id == active_ &&
-           std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
-             return HasFiles(root_ / name);
-           });
-  });
+  return IsPlayed(info, [this, &info] { return HoldsFiles(info); });
+}
+
+bool SaveSetStore::HoldsFiles(const SetInfo& info) const {
+  // The active set's files are the live ones, but a cut-off switch may have left some parked.
+  if (HasFiles(SetDir(info.id) / kDataDir)) {
+    return true;
+  }
+  return info.id == active_ &&
+         std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
+           return HasFiles(root_ / name);
+         });
 }
 
 Result<void> SaveSetStore::Repair() {
@@ -1930,8 +1934,21 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoActive(filesystem::IFileSys
                                                             u32 title_id) {
   const SaveTree tree{.root = root_, .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
   Reload();
-  const SetInfo* before = Find(active_);
-  const std::string player = before ? before->pending_player_name : std::string();
+  if (const SetInfo* before = Find(active_); before && !before->pending_player_name.empty()) {
+    // An empty set that waits for the default name takes it now, before there are files in it: with
+    // files and no name it would count as played under User.
+    const std::filesystem::path file = SetDir(active_) / kSetFile;
+    Result<void> written = Err(ErrorCategory::kIO, "it cannot be read");
+    if (std::optional<toml::table> table = ReadToml(file, nullptr)) {
+      table->insert_or_assign("player_name", before->pending_player_name);
+      written = WriteText(file, TomlText(*table));
+    }
+    if (!written) {
+      REXSYS_WARN("save sets: no player name in '{}', {}; the import runs as {}",
+                  rex::string::PathToUTF8(file), written.error().GetDescription(),
+                  kDefaultPlayerName);
+    }
+  }
   ImportIntoSetsResult result;
   for (const xam::SaveImportEntry& entry :
        ImportSavePackages(files, folder, true, title_id, tree, {}, {}, nullptr)) {
@@ -1939,17 +1956,6 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoActive(filesystem::IFileSys
       ++result.imported;
     } else if (entry.outcome == xam::SaveImportEntry::Outcome::kFailed) {
       ++result.failed;
-    }
-  }
-  if (result.imported > 0 && !player.empty()) {
-    // The set was empty and waited for the default name; with files in it, it no longer would.
-    const std::filesystem::path file = SetDir(active_) / kSetFile;
-    if (std::optional<toml::table> table = ReadToml(file, nullptr)) {
-      table->insert_or_assign("player_name", player);
-      if (auto written = WriteText(file, TomlText(*table)); !written) {
-        REXSYS_WARN("save sets: '{}' not updated, {}", rex::string::PathToUTF8(file),
-                    written.error().GetDescription());
-      }
     }
   }
   Reload();

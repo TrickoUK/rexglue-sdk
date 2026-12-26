@@ -177,6 +177,7 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file", ""));
     const std::filesystem::path& folder = g_record.root;
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "kernel.user_language", "0"));
     REX_TRY_VOID(

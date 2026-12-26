@@ -936,6 +936,7 @@ std::unique_ptr<SaveSetStore> OpenWithDefault(const fs::path& root, std::string_
 
 }  // namespace
 
+#if !REX_PLATFORM_WIN32  // HOME is not the home folder on Windows
 REX_TEST_CASE("The default player name is the first line of its file", "[xam][savesets]") {
   using rex::saves::ReadDefaultPlayerName;
   rex::test::TempFolder home;
@@ -963,6 +964,7 @@ REX_TEST_CASE("The default player name is the first line of its file", "[xam][sa
   fs::create_directories(file);
   CHECK(ReadDefaultPlayerName("~/.name").empty());  // a folder
 }
+#endif
 
 REX_TEST_CASE("A first start gives Main save the default player name for good",
               "[xam][savesets]") {
@@ -1053,6 +1055,25 @@ REX_TEST_CASE("A set not played keeps waiting for the default name when parked o
   }
   REQUIRE(rex::saves::ApplyChoice(*store, "main"));
   CHECK(rex::saves::ReadActivePlayerName(user.path) == "New");
+}
+
+REX_TEST_CASE("An old import without a player name is User, shown and played",
+              "[xam][savesets]") {
+  rex::test::TempFolder user;
+  auto store = OpenWithDefault(user.path, "Night Rider");
+  const std::string id = "20250101-000000";
+  Put(SetToml(user.path, id), "format = 1\nname = \"Old\"\nsource = \"console-import\"\n");
+  Put(user.path / "saves" / id / "data" / kXuid / "x.bin", "x");
+  store->Reload();
+  CHECK_FALSE(Played(*store, id));
+  CHECK(PlayerOf(*store, id) == "User");
+  auto copy = store->Duplicate(id, "Copy");
+  REQUIRE(copy);
+  CHECK(PlayerOf(*store, *copy) == "User");
+  CHECK_FALSE(Played(*store, *copy));  // its name can still be changed
+  REQUIRE(rex::saves::ApplyChoice(*store, id));
+  CHECK(PlayerOf(*store, id) == "User");
+  CHECK(rex::saves::ReadActivePlayerName(user.path) == "User");
 }
 
 REX_TEST_CASE("Console saves imported into an empty active set get the default player name",

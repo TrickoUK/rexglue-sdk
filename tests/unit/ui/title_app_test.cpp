@@ -587,6 +587,7 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file", ""));
     g_steps.push_back("configure");
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "kernel.user_language", "0"));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
