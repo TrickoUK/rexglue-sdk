@@ -28,8 +28,9 @@
 #include <rex/ppc/image.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/menu_font.h>
-#include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
+
+#include "app/boot_screens.h"
 
 namespace rex::app {
 
@@ -212,61 +213,12 @@ class GameFilesDialog final : public ui::DialogBase {
   /** A key pressed since the last call. Read while drawing: ImGui answers only inside a frame. */
   bool TakeKey() { return std::exchange(key_, false); }
 
-  bool Draw(ImGuiIO& io) override {
+  bool Draw(ImGuiIO&) override {
     const ui::MenuFontScope menu_font;
     for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
       key_ = key_ || ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false);
     }
-    const ImVec2 size = io.DisplaySize;
-    const f32 unit = std::max(size.y / 720.0f, 0.5f);
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(size);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(12, 14, 18, 255));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    constexpr ImGuiWindowFlags kFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs;
-    if (ImGui::Begin("##rex_game_files", nullptr, kFlags)) {
-      const auto centred = [&](const std::string& text, ImU32 colour) {
-        const f32 width = size.x * 0.72f;
-        const f32 w = std::min(ImGui::CalcTextSize(text.c_str()).x, width);
-        ImGui::SetCursorPosX((size.x - w) * 0.5f);
-        ImGui::PushTextWrapPos((size.x + w) * 0.5f + 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-      };
-      constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
-      constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
-      constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
-      // The game's name where every screen has it; the rest where it was under the old title.
-      ui::DrawMenuTitle(title_, kText);
-      ImGui::SetCursorPosY(size.y * 0.16f + 84.0f * unit);
-      ImGui::PushFont(nullptr, 30.0f * unit);
-      centred(report_.heading, kWarn);
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 24.0f * unit));
-      ImGui::PushFont(nullptr, 24.0f * unit);
-      for (const std::string& line : report_.lines) {
-        centred(line, kText);
-        ImGui::Dummy(ImVec2(0.0f, 12.0f * unit));
-      }
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 24.0f * unit));
-      // Smaller, so that the digests stay on one line.
-      ImGui::PushFont(nullptr, 15.0f * unit);
-      centred(report_.detail, kDim);
-      ImGui::PopFont();
-      ImGui::PushFont(nullptr, 24.0f * unit);
-      ImGui::SetCursorPosY(size.y - 60.0f * unit);
-      centred("Press any button to quit", kDim);
-      ImGui::PopFont();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
+    DrawGameFilesScreen(report_, title_);
     return true;
   }
 

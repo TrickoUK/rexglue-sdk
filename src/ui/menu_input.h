@@ -24,20 +24,9 @@
 #include <rex/hid/pad.h>
 #include <rex/launch_menu.h>
 #include <rex/types.h>
+#include <rex/ui/menu_style.h>
 
 namespace rex::ui {
-
-/** The colours of the menus. */
-namespace menu_colors {
-inline constexpr ImU32 kPanel = IM_COL32(12, 14, 18, 255);
-inline constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
-inline constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
-inline constexpr ImU32 kAccent = IM_COL32(90, 165, 240, 255);
-inline constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
-inline constexpr ImU32 kRule = IM_COL32(60, 64, 72, 255);
-inline constexpr ImU32 kButton = IM_COL32(40, 44, 52, 255);
-inline constexpr ImU32 kButtonFocused = IM_COL32(60, 130, 210, 255);
-}  // namespace menu_colors
 
 /** The time the menus run on, in seconds. */
 inline f64 MenuNow() {

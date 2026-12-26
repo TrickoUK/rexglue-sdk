@@ -70,10 +70,12 @@ ButtonMouse DrawMenuButton(const char* id, const std::string& label, f32 font_si
   mouse.clicked = ImGui::InvisibleButton(id, size);
   const ImVec2 moved = ImGui::GetIO().MouseDelta;
   mouse.hovered = ImGui::IsItemHovered() && (moved.x != 0.0f || moved.y != 0.0f);
-  ImGui::GetWindowDrawList()->AddRectFilled(
-      at, ImVec2(at.x + size.x, at.y + size.y),
-      focused ? menu_colors::kButtonFocused : menu_colors::kButton, 6.0f * unit);
-  DrawCentered(label, font_size, at, size, wrap_width, menu_colors::kText);
+  const MenuStyle style = GetMenuStyle();
+  ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y),
+                                            focused ? style.accent : menu_colors::kButton,
+                                            6.0f * unit);
+  DrawCentered(label, font_size, at, size, wrap_width,
+               focused ? style.on_accent : menu_colors::kText);
   return mouse;
 }
 
@@ -152,7 +154,7 @@ void DrawField(const PromptState& state, const PromptLayout& layout, ImVec2 at) 
   const ImVec2 end(at.x + layout.inner, at.y + kFieldHeight * unit);
   ImDrawList* draw = ImGui::GetWindowDrawList();
   draw->AddRectFilled(at, end, menu_colors::kButton, 6.0f * unit);
-  draw->AddRect(at, end, menu_colors::kAccent, 6.0f * unit, 0, 1.5f * unit);
+  draw->AddRect(at, end, GetMenuStyle().accent_text, 6.0f * unit, 0, 1.5f * unit);
   const std::string count = std::format("{}/{}", state.GetTextLength(), state.GetMaxLength());
   const f32 pad = 14.0f * unit;
   f32 right = end.x - pad;
@@ -174,7 +176,7 @@ void DrawField(const PromptState& state, const PromptLayout& layout, ImVec2 at) 
   if (std::fmod(MenuNow(), 1.0) < 0.6) {
     draw->AddRectFilled(ImVec2(x + size.x + 1.0f * unit, y),
                         ImVec2(x + size.x + 3.0f * unit, y + kFieldFont * unit),
-                        menu_colors::kAccent);
+                        GetMenuStyle().accent_text);
   }
   draw->PopClipRect();
 }
@@ -320,7 +322,8 @@ f32 PromptDialog::DrawKeys(const PromptLayout& layout, ImVec2 at) {
           size, 0.0f, keys.GetFocus() == position, unit);
       if (action == KeyGrid::Action::kShift && keys.GetShift() != KeyGrid::Shift::kOff) {
         ImGui::GetWindowDrawList()->AddRect(corner, ImVec2(corner.x + size.x, corner.y + size.y),
-                                            menu_colors::kAccent, 6.0f * unit, 0, 2.0f * unit);
+                                            GetMenuStyle().accent_text, 6.0f * unit, 0,
+                                            2.0f * unit);
       }
       if (mouse.clicked) {
         state_.PressKey(position);

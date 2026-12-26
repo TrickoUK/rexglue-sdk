@@ -35,8 +35,9 @@
 #include <rex/string/text.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/menu_font.h>
-#include <rex/ui/menu_title.h>
 #include <rex/ui/ui_system.h>
+
+#include "app/boot_screens.h"
 
 namespace rex::app {
 
@@ -70,11 +71,7 @@ InstallSettings& GetInstallSettings() {
 /** What the install thread tells the screen. */
 struct Status {
   std::mutex mutex;
-  std::string what;
-  std::string error;
-  u64 done = 0;
-  u64 total = 0;
-  bool preparing = false; /**< done and total count items, not bytes. */
+  InstallView view;
   bool finished = false;
 };
 
@@ -87,84 +84,16 @@ class InstallDialog final : public ui::DialogBase {
   bool TakeAccept() { return std::exchange(accept_, false); }
   bool TakeBack() { return std::exchange(back_, false); }
 
-  bool Draw(ImGuiIO& io) override {
+  bool Draw(ImGuiIO&) override {
     const ui::MenuFontScope menu_font;
     accept_ = accept_ || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     back_ = back_ || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    const ImVec2 size = io.DisplaySize;
-    const f32 unit = std::max(size.y / 720.0f, 0.5f);
-    std::string what, error;
-    u64 done = 0, total = 0;
-    bool preparing = false;
+    InstallView view;
     {
       std::lock_guard lock(status_.mutex);
-      what = status_.what;
-      error = status_.error;
-      done = status_.done;
-      total = status_.total;
-      preparing = status_.preparing;
+      view = status_.view;
     }
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(size);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(12, 14, 18, 255));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    constexpr ImGuiWindowFlags kFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs;
-    if (ImGui::Begin("##rex_install", nullptr, kFlags)) {
-      const auto centred = [&](const std::string& text, ImU32 colour) {
-        const f32 width = size.x * 0.72f;
-        const f32 w = std::min(ImGui::CalcTextSize(text.c_str()).x, width);
-        ImGui::SetCursorPosX((size.x - w) * 0.5f);
-        ImGui::PushTextWrapPos((size.x + w) * 0.5f + 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-      };
-      constexpr ImU32 kText = IM_COL32(230, 232, 236, 255);
-      constexpr ImU32 kDim = IM_COL32(140, 146, 156, 255);
-      constexpr ImU32 kWarn = IM_COL32(230, 190, 90, 255);
-      // The game's name where every screen has it; the rest where it was under the old title.
-      ui::DrawMenuTitle(title_, kText);
-      ImGui::SetCursorPosY(size.y * 0.18f + 92.0f * unit);
-      ImGui::PushFont(nullptr, 24.0f * unit);
-      if (!error.empty()) {
-        centred(error, kWarn);
-        ImGui::Dummy(ImVec2(0.0f, 24.0f * unit));
-        centred("Game files are read from:", kDim);
-        // Smaller, so that a long folder name stays on one line.
-        ImGui::PushFont(nullptr, 17.0f * unit);
-        centred(source_, kDim);
-        ImGui::PopFont();
-        ImGui::SetCursorPosY(size.y - 60.0f * unit);
-        centred("A: Try again     B: Quit", kDim);
-      } else if (total == 0 && !preparing) {
-        centred("Looking for the game files...", kText);
-      } else {
-        centred(preparing ? what : std::format("Installing {}", what), kText);
-        ImGui::Dummy(ImVec2(0.0f, 16.0f * unit));
-        const f32 fraction =
-            total == 0 ? 0.0f
-                       : static_cast<f32>(static_cast<f64>(done) / static_cast<f64>(total));
-        ImGui::SetCursorPosX(size.x * 0.2f);
-        ImGui::ProgressBar(fraction, ImVec2(size.x * 0.6f, 30.0f * unit));
-        if (!preparing) {
-          centred(std::format("{:.1f} of {:.1f} GB", static_cast<f64>(done) / (1 << 30),
-                              static_cast<f64>(total) / (1 << 30)),
-                  kDim);
-        } else if (total != 0) {
-          centred(std::format("{} of {}", done, total), kDim);
-        }
-        ImGui::SetCursorPosY(size.y - 60.0f * unit);
-        centred("This happens once. B: stop and quit", kDim);
-      }
-      ImGui::PopFont();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
+    DrawInstallScreen(view, title_, source_);
     return true;
   }
 
@@ -252,9 +181,9 @@ bool TitleApp::RunInstall() {
           *spec, install::Select(*spec, scan), *files, dir,
           [&](u64 done, u64 total, std::string_view what) {
             std::lock_guard lock(status.mutex);
-            status.done = done;
-            status.total = total;
-            status.what = what;
+            status.view.done = done;
+            status.view.total = total;
+            status.view.what = what;
             return !cancel.load(std::memory_order_relaxed);
           });
       Result<void> prepared = Ok();
@@ -269,19 +198,19 @@ bool TitleApp::RunInstall() {
         }
         prepared = PrepareInstall(paths, [&](std::string_view what, u64 done, u64 total) {
           std::lock_guard lock(status.mutex);
-          status.preparing = true;
-          status.what = what;
-          status.done = done;
-          status.total = total;
+          status.view.preparing = true;
+          status.view.what = what;
+          status.view.done = done;
+          status.view.total = total;
           return !cancel.load(std::memory_order_relaxed);
         });
       }
       std::lock_guard lock(status.mutex);
       if (!prepared) {
-        status.error = prepared.error().message;
+        status.view.error = prepared.error().message;
       }
       if (!report) {
-        status.error = report.error().message;
+        status.view.error = report.error().message;
       } else {
         if (report->installed_game) {
           REXLOG_INFO("install: the game was installed into {}", rex::string::PathToUTF8(dir));
@@ -339,10 +268,10 @@ bool TitleApp::RunInstall() {
       if (IsShutdownRequested()) {
         return false;
       }
-      if (status.error.empty()) {
+      if (status.view.error.empty()) {
         break;
       }
-      REXLOG_WARN("install: {}", status.error);
+      REXLOG_WARN("install: {}", status.view.error);
       if (!open) {
         shown = ui->AddDialog(dialog);
       }
@@ -376,10 +305,10 @@ bool TitleApp::RunInstall() {
       }
     } else {
       worker.join();
-      if (status.error.empty()) {
+      if (status.view.error.empty()) {
         break;
       }
-      ReportError(std::format("install: {}", status.error));
+      ReportError(std::format("install: {}", status.view.error));
       return false;
     }
   }

@@ -62,6 +62,10 @@ class REX_API LaunchSettings final : public SettingOwner {
               "The title shown at the top of the launch menu; the window title or the app name "
               "when empty",
               kNoSave);
+  REX_SETTING(std::string, accent, "#FF7A30",
+              "The accent colour of the launch menu and the other screens around the game, as "
+              "#RRGGBB; a title may set its own",
+              kNoSave);
 };
 
 /**

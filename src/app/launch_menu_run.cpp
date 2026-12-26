@@ -15,8 +15,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cfloat>
-#include <cmath>
 #include <ctime>
 #include <functional>
 #include <filesystem>
@@ -28,9 +26,6 @@
 #include <string>
 #include <system_error>
 #include <vector>
-
-#include <imgui.h>
-#include <imgui_internal.h>
 
 #include <rex/hid/input_system.h>
 #include <rex/kernel/title_paths.h>
@@ -46,13 +41,10 @@
 #include <rex/path_settings.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
-#include <rex/ui/dialog.h>
-#include <rex/ui/menu_font.h>
-#include <rex/ui/menu_title.h>
-#include <rex/ui/wrap_text.h>
 #include <rex/ui/ui_system.h>
 #include <rex/version.h>
 
+#include "app/launch_menu_dialog.h"
 #include "app/save_sets_page.h"
 #include "lifecycle.h"
 #include "xam/save_sets.h"
@@ -96,21 +88,6 @@ std::string SizeText(u64 bytes) {
     return std::format("{:.1f} KB", static_cast<f64>(bytes) / 1024.0);
   }
   return std::format("{:.1f} MB", static_cast<f64>(bytes) / (1024.0 * 1024.0));
-}
-
-// "2026-12-18 15:30:12" as "18 Dec 2026 15:30".
-std::string ShortTime(std::string_view text) {
-  static constexpr std::string_view kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  if (text.size() < 16) {
-    return std::string(text);
-  }
-  const i32 month = (text[5] - '0') * 10 + (text[6] - '0');
-  if (month < 1 || month > 12) {
-    return std::string(text);
-  }
-  const std::string_view day = text[8] == '0' ? text.substr(9, 1) : text.substr(8, 2);
-  return std::format("{} {} {} {}", day, kMonths[month - 1], text.substr(0, 4), text.substr(11, 5));
 }
 
 /** The page's view of the store, with what an import needs. */
@@ -280,10 +257,10 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
     } else if (set.active && wanted.empty()) {
       value.clear();
     }
-    std::string choice_note =
-        std::format("{}player: {}", set.active ? "active, " : "", saves::PlayerNameOf(set));
+    // Its player name is in the menu's "Playing as".
+    std::string choice_note = set.active ? std::string("active") : std::string();
     if (!note.empty()) {
-      choice_note += std::format(", {}", note);
+      choice_note += choice_note.empty() ? note : std::format(", {}", note);
     }
     row.option.choices.push_back(
         {.label = set.name, .values = {{"saves.active", value}}, .note = choice_note});
@@ -291,637 +268,6 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
   }
   return row;
 }
-
-/** Draws the menu state; keyboard keys read here go to the state too (both on the UI thread). */
-class LaunchMenuDialog final : public ui::DialogBase {
- public:
-  LaunchMenuDialog(launch::LaunchMenuState& state, std::string title,
-                   std::vector<std::pair<std::string, std::string>> info,
-                   std::unique_ptr<SaveSetsPage>& page, std::function<size_t()> waiting)
-      : state_(state),
-        title_(std::move(title)),
-        info_(std::move(info)),
-        page_(page),
-        waiting_(std::move(waiting)) {}
-
-  bool Draw(ImGuiIO& io) override {
-    if (!state_.IsOpen()) {
-      return false;
-    }
-    // The keyboard is read once a frame, by the page while it is open, else by the main menu: an
-    // Esc or Enter that closes the page is not seen by the main menu too.
-    const bool on_page = page_ && page_->IsOpen();
-    const std::vector<launch::MenuKey> keys =
-        on_page ? ReadPageKeyboard(io) : ui::ReadMenuKeyboard();
-    RouteMenuKeys(on_page ? page_.get() : nullptr, state_, keys, MenuNow());
-    const ui::MenuFontScope menu_font;
-    if (page_ && page_->IsOpen()) {
-      DrawPage(io);
-    } else {
-      DrawMenu(io);
-    }
-    return true;
-  }
-
- private:
-  // The page's keys from a keyboard. On the on-screen keyboard typed text goes in directly,
-  // Backspace erases, the arrows move the cursor, Enter is Done and Esc cancels.
-  std::vector<launch::MenuKey> ReadPageKeyboard(ImGuiIO& io) {
-    using launch::MenuKey;
-    const f64 now = MenuNow();
-    std::vector<MenuKey> keys;
-    if (page_->GetView() == SaveSetsPage::View::kKeyboard) {
-      // Asks the window for characters, as ImGui's own text field does.
-      ImGuiPlatformImeData& ime = ImGui::GetCurrentContext()->PlatformImeData;
-      ime.WantVisible = true;
-      ime.WantTextInput = true;
-      ime.ViewportId = ImGui::GetMainViewport()->ID;
-      std::string typed;
-      for (const ImWchar character : io.InputQueueCharacters) {
-        if (character >= 0x20 && character < 0x7F) {
-          typed.push_back(static_cast<char>(character));
-        }
-      }
-      io.InputQueueCharacters.resize(0);
-      if (!typed.empty()) {
-        page_->Type(typed);
-        state_.Touch(now);
-      }
-      static constexpr std::pair<ImGuiKey, MenuKey> kKeys[] = {
-          {ImGuiKey_Backspace, MenuKey::kX},
-          {ImGuiKey_LeftArrow, MenuKey::kLeftShoulder},
-          {ImGuiKey_RightArrow, MenuKey::kRightShoulder},
-          {ImGuiKey_Enter, MenuKey::kStart},
-          {ImGuiKey_KeypadEnter, MenuKey::kStart},
-          {ImGuiKey_Escape, MenuKey::kBack},
-      };
-      for (const auto& [key, menu_key] : kKeys) {
-        const bool repeat = menu_key != MenuKey::kStart && menu_key != MenuKey::kBack;
-        if (ImGui::IsKeyPressed(key, repeat)) {
-          keys.push_back(menu_key);
-        }
-      }
-    } else {
-      keys = ui::ReadMenuKeyboard();
-    }
-    return keys;
-  }
-
-  void DrawPage(ImGuiIO& io) {
-    using ui::menu_colors::kAccent;
-    using ui::menu_colors::kDim;
-    using ui::menu_colors::kText;
-    using ui::menu_colors::kWarn;
-    const ImVec2 size = io.DisplaySize;
-    const f32 unit = ui::MenuUnit(size);
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(size);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::menu_colors::kPanel);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    constexpr ImGuiWindowFlags kFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollWithMouse;
-    if (ImGui::Begin("##rex_game_management", nullptr, kFlags)) {
-      ImDrawList* draw = ImGui::GetWindowDrawList();
-      const f32 left = size.x * 0.12f;
-      const f32 right = size.x * 0.88f;
-      const auto centred = [&](const std::string& text, ImU32 colour) {
-        const f32 w = ImGui::CalcTextSize(text.c_str()).x;
-        ImGui::SetCursorPosX(std::max((size.x - w) * 0.5f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-      };
-      const auto rule = [&] {
-        const f32 y = ImGui::GetCursorScreenPos().y;
-        draw->AddLine(ImVec2(left, y), ImVec2(right, y), ui::menu_colors::kRule, 1.5f * unit);
-        ImGui::Dummy(ImVec2(0.0f, 10.0f * unit));
-      };
-      const auto text_at = [&](f32 x, const std::string& text, ImU32 colour) {
-        ImGui::SameLine(x);
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-      };
-      // `extra` makes the bar cover what follows the first line.
-      const auto highlight = [&](bool focused, f32 x0, f32 x1, f32 extra = 0.0f) {
-        if (focused) {
-          const ImVec2 at = ImGui::GetCursorScreenPos();
-          draw->AddRectFilled(
-              ImVec2(x0 - 8.0f * unit, at.y - 2.0f * unit),
-              ImVec2(x1 + 8.0f * unit,
-                     at.y + ImGui::GetTextLineHeightWithSpacing() + extra + 2.0f * unit),
-              IM_COL32(40, 62, 92, 255), 6.0f * unit);
-        }
-      };
-
-      ui::DrawMenuTitle(title_, kText);
-      ImGui::PushFont(nullptr, 20.0f * unit);
-      centred("Game management: save sets", kDim);
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
-      rule();
-
-      const SaveSetsPage::View view = page_->GetView();
-      std::string legend;
-      if (view == SaveSetsPage::View::kKeyboard) {
-        DrawKeyboard(*page_->GetKeyboard(), unit, left, right);
-        legend = std::format(
-            "A: type   X: backspace   Y: space   LT: shift   RT: symbols   LB/RB: cursor   "
-            "Start: done   B: {}",
-            page_->IsSecondStep() ? "back" : "cancel");
-      } else {
-        // The list, scrolled to keep the focus in view.
-        ImGui::PushFont(nullptr, 22.0f * unit);
-        const auto& sets = page_->GetSets();
-        // Two lines a set: a name and a "copy of <name>" note can each be 32 characters or more,
-        // so one line has no room for both beside the play time.
-        const i32 shown = 6;
-        const i32 count = static_cast<i32>(sets.size());
-        const i32 first = std::clamp(page_->GetFocus() - shown / 2, 0, std::max(count - shown, 0));
-        if (first > 0) {
-          centred(std::format("{} more above", first), kDim);
-        }
-        for (i32 i = first; i < std::min(count, first + shown); ++i) {
-          const saves::SetInfo& set = sets[static_cast<size_t>(i)];
-          ImGui::PushFont(nullptr, 17.0f * unit);
-          const f32 second_line = ImGui::GetTextLineHeightWithSpacing();
-          ImGui::PopFont();
-          highlight(page_->GetFocus() == i, left, right, second_line);
-          ImGui::SetCursorPosX(left + 16.0f * unit);
-          ImGui::PushStyleColor(ImGuiCol_Text, kText);
-          ImGui::TextUnformatted(set.name.c_str());
-          ImGui::PopStyleColor();
-          std::string mark;
-          if (set.active) {
-            mark = "ACTIVE";
-          }
-          if (set.id == page_->GetPicked() && !set.active) {
-            mark = "FOR THIS START *";
-          }
-          if (!mark.empty()) {
-            text_at(right - 16.0f * unit - ImGui::CalcTextSize(mark.c_str()).x, mark, kAccent);
-          }
-          std::string about = set.last_played.empty()
-                                  ? std::string("     never played")
-                                  : std::format("     played {}", ShortTime(set.last_played));
-          if (!set.source_note.empty()) {
-            about += std::format("     {}", set.source_note);
-          }
-          ImGui::PushFont(nullptr, 17.0f * unit);
-          ImGui::SetCursorPosX(left + 32.0f * unit);
-          ImGui::PushStyleColor(ImGuiCol_Text, kText);
-          ImGui::TextUnformatted(std::format("Player: {}", saves::PlayerNameOf(set)).c_str());
-          ImGui::PopStyleColor();
-          ImGui::SameLine(0.0f, 0.0f);
-          ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-          ImGui::TextUnformatted(about.c_str());
-          ImGui::PopStyleColor();
-          ImGui::PopFont();
-        }
-        if (first + shown < count) {
-          centred(std::format("{} more below", count - first - shown), kDim);
-        }
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * unit));
-        rule();
-        ImGui::PushFont(nullptr, 22.0f * unit);
-        highlight(page_->IsNewFocused(), left, right);
-        ImGui::SetCursorPosX(left + 16.0f * unit);
-        ImGui::TextUnformatted("New empty save set");
-        highlight(page_->IsImportFocused(), left, right);
-        ImGui::SetCursorPosX(left + 16.0f * unit);
-        ImGui::TextUnformatted("Import from Xbox 360");
-        if (const size_t waiting = waiting_ ? waiting_() : 0; waiting > 0) {
-          text_at(size.x * 0.58f, std::format("{} save{} waiting", waiting, waiting == 1 ? "" : "s"),
-                  kWarn);
-        }
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * unit));
-        rule();
-        ImGui::PushFont(nullptr, 18.0f * unit);
-        if (std::string details = page_->GetDetails(); !details.empty()) {
-          ImGui::SetCursorPosX(left);
-          ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-          ImGui::PushTextWrapPos(right);
-          ImGui::TextWrapped("%s", details.c_str());
-          ImGui::PopTextWrapPos();
-          ImGui::PopStyleColor();
-        }
-        if (!page_->GetStatus().empty()) {
-          ImGui::SetCursorPosX(left);
-          ImGui::PushStyleColor(ImGuiCol_Text, page_->IsStatusError() ? kWarn : kAccent);
-          ImGui::PushTextWrapPos(right);
-          ImGui::TextWrapped("%s", page_->GetStatus().c_str());
-          ImGui::PopTextWrapPos();
-          ImGui::PopStyleColor();
-        }
-        ImGui::PopFont();
-        legend = "A: options     B: back to the menu";
-        if (view != SaveSetsPage::View::kList) {
-          DrawChoices(view, size, unit);
-          legend = "A: choose     B: cancel";
-        }
-      }
-      ImGui::PushFont(nullptr, 17.0f * unit);
-      ImGui::SetCursorPosY(size.y - 40.0f * unit);
-      centred(legend, kDim);
-      ImGui::PopFont();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
-  }
-
-  // The action list, confirmation and import choices, in a box over the list.
-  void DrawChoices(SaveSetsPage::View view, const ImVec2& size, f32 unit) {
-    using ui::menu_colors::kDim;
-    using ui::menu_colors::kText;
-    using ui::menu_colors::kWarn;
-    ImDrawList* draw = ImGui::GetForegroundDrawList();
-    std::vector<std::pair<std::string, ImU32>> lines;
-    lines.emplace_back(page_->GetPrompt(), kText);
-    if (!page_->GetChoiceNote().empty()) {
-      lines.emplace_back(page_->GetChoiceNote(), kDim);
-    }
-    if (view == SaveSetsPage::View::kImport) {
-      const SaveSetsImport& waiting = page_->GetImport();
-      for (const std::string& line : waiting.lines) {
-        lines.emplace_back(line, kDim);
-      }
-      if (waiting.ignored > 0) {
-        lines.emplace_back(std::format("{} package{} for other games, profiles or add-ons are "
-                                       "left where they are.",
-                                       waiting.ignored, waiting.ignored == 1 ? "" : "s"),
-                           kDim);
-      }
-      if (waiting.partial) {
-        lines.emplace_back(
-            "This game also keeps progress in its profile, which is not imported: only "
-            "its saved games are.",
-            kWarn);
-      }
-    }
-    const f32 font = 22.0f * unit;
-    const f32 line_h = font * 1.4f;
-    const auto& choices = page_->GetChoices();
-    const f32 w = size.x * 0.64f;
-    // Long lines wrap inside the box (draw list text does not wrap by itself).
-    const f32 text_w = w - 48.0f * unit;
-    ImFont* face = ImGui::GetFont();
-    const auto measure = [&](std::string_view s) {
-      return face->CalcTextSizeA(font, FLT_MAX, 0.0f, s.data(), s.data() + s.size()).x;
-    };
-    std::vector<std::pair<std::string, ImU32>> wrapped;
-    for (const auto& [text, colour] : lines) {
-      for (std::string& part : ui::WrapText(text, text_w, measure)) {
-        wrapped.emplace_back(std::move(part), colour);
-      }
-    }
-    lines = std::move(wrapped);
-    const f32 h = line_h * static_cast<f32>(lines.size() + choices.size()) + 40.0f * unit;
-    const ImVec2 p0((size.x - w) * 0.5f, (size.y - h) * 0.5f);
-    draw->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(24, 28, 36, 255), 10.0f * unit);
-    draw->AddRect(p0, ImVec2(p0.x + w, p0.y + h), ui::menu_colors::kRule, 10.0f * unit, 0,
-                  1.5f * unit);
-    f32 y = p0.y + 16.0f * unit;
-    for (const auto& [text, colour] : lines) {
-      draw->AddText(nullptr, font, ImVec2(p0.x + 24.0f * unit, y), colour, text.c_str());
-      y += line_h;
-    }
-    for (size_t i = 0; i < choices.size(); ++i) {
-      const bool focused = static_cast<i32>(i) == page_->GetChoiceFocus();
-      const bool locked = page_->IsChoiceLocked(static_cast<i32>(i));
-      if (focused) {
-        draw->AddRectFilled(ImVec2(p0.x + 16.0f * unit, y - 2.0f * unit),
-                            ImVec2(p0.x + w - 16.0f * unit, y + line_h - 4.0f * unit),
-                            // Grey text cannot be read on the bright bar: a locked row gets the
-                            // main menu's darker one.
-                            locked ? IM_COL32(40, 62, 92, 255) : ui::menu_colors::kButtonFocused,
-                            6.0f * unit);
-      }
-      draw->AddText(nullptr, font, ImVec2(p0.x + 40.0f * unit, y), locked ? kDim : kText,
-                    choices[i].c_str());
-      y += line_h;
-    }
-  }
-
-  void DrawKeyboard(const NameKeyboard& keyboard, f32 unit, f32 left, f32 right) {
-    using ui::menu_colors::kDim;
-    using ui::menu_colors::kText;
-    using ui::menu_colors::kWarn;
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImGui::PushFont(nullptr, 24.0f * unit);
-    ImGui::SetCursorPosX(left);
-    ImGui::TextUnformatted(keyboard.GetTitle().c_str());
-    if (!keyboard.GetHint().empty()) {
-      ImGui::PushFont(nullptr, 18.0f * unit);
-      ImGui::SetCursorPosX(left);
-      ImGui::TextColored(ImColor(kDim), "%s", keyboard.GetHint().c_str());
-      ImGui::PopFont();
-    }
-    std::string shown = keyboard.GetText();
-    size_t at = 0;
-    for (size_t chars = 0; at < shown.size() && chars < keyboard.GetCursor(); ++chars) {
-      do {
-        ++at;
-      } while (at < shown.size() && (static_cast<u8>(shown[at]) & 0xC0) == 0x80);
-    }
-    shown.insert(at, "|");
-    ImGui::SetCursorPosX(left);
-    ImGui::TextUnformatted(std::format("Name:  {}", shown).c_str());
-    ImGui::SameLine(right - 90.0f * unit);
-    ImGui::TextColored(ImColor(kDim), "%zu / %zu", keyboard.GetLength(), keyboard.GetMaxLength());
-    ImGui::PopFont();
-    ImGui::PushFont(nullptr, 18.0f * unit);
-    ImGui::SetCursorPosX(left);
-    ImGui::TextColored(ImColor(kWarn), "%s", keyboard.GetError().c_str());
-    std::string mode = keyboard.IsShift() ? "Shift on" : "";
-    if (keyboard.IsSymbols()) {
-      mode += mode.empty() ? "Symbols" : ", symbols";
-    }
-    ImGui::SetCursorPosX(left);
-    ImGui::TextColored(ImColor(kDim), "%s", mode.c_str());
-    ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
-
-    const f32 key_h = 46.0f * unit;
-    const f32 font = 24.0f * unit;
-    f32 y = ImGui::GetCursorScreenPos().y;
-    for (u32 row = 0; row < NameKeyboard::kRows; ++row) {
-      const u32 keys = NameKeyboard::GetKeyCount(row);
-      const f32 w = (right - left) / static_cast<f32>(keys);
-      for (u32 key = 0; key < keys; ++key) {
-        const bool focused = keyboard.GetFocusRow() == row && keyboard.GetFocusKey() == key;
-        const ImVec2 p0(left + w * static_cast<f32>(key) + 3.0f * unit, y);
-        const ImVec2 p1(p0.x + w - 6.0f * unit, y + key_h - 6.0f * unit);
-        draw->AddRectFilled(p0, p1,
-                            focused ? ui::menu_colors::kButtonFocused : ui::menu_colors::kButton,
-                            6.0f * unit);
-        const std::string label = keyboard.GetLabel(row, key);
-        const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.0f, label.c_str());
-        draw->AddText(
-            nullptr, font,
-            ImVec2(p0.x + (p1.x - p0.x - text.x) * 0.5f, p0.y + (p1.y - p0.y - text.y) * 0.5f),
-            kText, label.c_str());
-      }
-      y += key_h;
-    }
-    ImGui::SetCursorScreenPos(ImVec2(left, y + 8.0f * unit));
-  }
-
-  void DrawMenu(ImGuiIO& io) {
-    const ImVec2 size = io.DisplaySize;
-    const f32 unit = ui::MenuUnit(size);
-    const f64 now = MenuNow();
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(size);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::menu_colors::kPanel);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    constexpr ImGuiWindowFlags kFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollWithMouse;
-    if (ImGui::Begin("##rex_launch_menu", nullptr, kFlags)) {
-      using ui::menu_colors::kAccent;
-      using ui::menu_colors::kDim;
-      using ui::menu_colors::kText;
-      using ui::menu_colors::kWarn;
-      ImDrawList* draw = ImGui::GetWindowDrawList();
-      const auto centred = [&](const std::string& text, ImU32 colour) {
-        const f32 w = ImGui::CalcTextSize(text.c_str()).x;
-        ImGui::SetCursorPosX(std::max((size.x - w) * 0.5f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-      };
-      const f32 left = size.x * 0.14f;
-      const f32 value_x = size.x * 0.44f;
-      const f32 right = size.x * 0.86f;
-
-      ui::DrawMenuTitle(title_, kText);
-      // The first info line (the version) on its own, the rest side by side under it.
-      ImGui::PushFont(nullptr, 17.0f * unit);
-      std::string shared;
-      for (size_t i = 0; i < info_.size(); ++i) {
-        const std::string line = std::format("{}: {}", info_[i].first, info_[i].second);
-        if (i == 0) {
-          centred(line, kDim);
-        } else {
-          shared += shared.empty() ? line : "      " + line;
-        }
-      }
-      if (!shared.empty()) {
-        centred(shared, kDim);
-      }
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
-      const auto rule = [&] {
-        const f32 y = ImGui::GetCursorScreenPos().y;
-        draw->AddLine(ImVec2(left, y), ImVec2(right, y), ui::menu_colors::kRule, 1.5f * unit);
-        ImGui::Dummy(ImVec2(0.0f, 12.0f * unit));
-      };
-      rule();
-
-      ImGui::PushFont(nullptr, 22.0f * unit);
-      const auto& rows = state_.GetRows();
-      std::string group;
-      for (size_t i = 0; i < rows.size(); ++i) {
-        const launch::LaunchRow& row = rows[i];
-        if (row.beside_play) {
-          continue;  // A tick box beside Play, drawn there.
-        }
-        if (row.group != group) {
-          group = row.group;
-          ImGui::PushFont(nullptr, 18.0f * unit);
-          ImGui::SetCursorPosX(left);
-          ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
-          ImGui::TextUnformatted(group.c_str());
-          ImGui::PopStyleColor();
-          ImGui::PopFont();
-        }
-        const bool focused = state_.GetFocus() == static_cast<i32>(i);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const f32 h = ImGui::GetTextLineHeightWithSpacing() + 4.0f * unit;
-        if (focused) {
-          draw->AddRectFilled(ImVec2(left - 8.0f * unit, at.y - 2.0f * unit),
-                              ImVec2(right + 8.0f * unit, at.y + h - 4.0f * unit),
-                              IM_COL32(40, 62, 92, 255), 6.0f * unit);
-        }
-        // Greyed out: locked, or of no use with what another row shows.
-        const bool locked = !row.locked.empty() || !state_.IsEnabled(i);
-        ImGui::SetCursorPosX(left + 24.0f * unit);
-        ImGui::PushStyleColor(ImGuiCol_Text, locked ? kDim : kText);
-        ImGui::TextUnformatted(row.label.c_str());
-        ImGui::SameLine(value_x);
-        const i32 value = state_.GetValue(i);
-        const std::string shown =
-            value >= 0 ? row.labels[static_cast<size_t>(value)] : row.custom;
-        if (locked) {
-          ImGui::TextUnformatted(shown.c_str());
-        } else {
-          const bool first = value == 0;
-          const bool last = value == static_cast<i32>(row.labels.size()) - 1;
-          ImGui::TextColored(ImColor(first ? IM_COL32(70, 74, 82, 255) : kDim), "<");
-          ImGui::SameLine();
-          ImGui::TextUnformatted(std::format(" {} ", shown).c_str());
-          ImGui::SameLine();
-          ImGui::TextColored(ImColor(last ? IM_COL32(70, 74, 82, 255) : kDim), ">");
-        }
-        ImGui::PopStyleColor();
-        std::string tail;
-        if (locked) {
-          if (!row.locked.empty()) {
-            tail = std::format("({})", row.locked);
-          }
-        } else if (value >= 0 && !row.notes[static_cast<size_t>(value)].empty()) {
-          tail = std::format("({})", row.notes[static_cast<size_t>(value)]);
-        }
-        if (row.restart) {
-          tail += tail.empty() ? "[restart]" : " [restart]";
-        }
-        if (state_.IsChanged(i)) {
-          tail += tail.empty() ? "*" : " *";
-        }
-        if (!tail.empty()) {
-          ImGui::SameLine();
-          ImGui::PushFont(nullptr, 16.0f * unit);
-          ImGui::TextColored(ImColor(locked ? kDim : kWarn), "  %s", tail.c_str());
-          ImGui::PopFont();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
-      }
-      ImGui::PopFont();
-      ImGui::Dummy(ImVec2(0.0f, 8.0f * unit));
-      rule();
-
-      // Play, and the tick boxes beside it (LaunchRow::beside_play) to its right.
-      ImGui::PushFont(nullptr, 30.0f * unit);
-      const std::string play = "Play";
-      const ImVec2 text = ImGui::CalcTextSize(play.c_str());
-      const f32 bw = std::max(text.x + 80.0f * unit, size.x * 0.18f);
-      const f32 bh = text.y + 18.0f * unit;
-      const ImVec2 b0((size.x - bw) * 0.5f, ImGui::GetCursorScreenPos().y);
-      const bool play_focused = state_.IsPlayFocused();
-      draw->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh),
-                          play_focused ? ui::menu_colors::kButtonFocused : ui::menu_colors::kButton,
-                          8.0f * unit);
-      draw->AddText(nullptr, 30.0f * unit,
-                    ImVec2(b0.x + (bw - text.x) * 0.5f, b0.y + (bh - text.y) * 0.5f), kText,
-                    play.c_str());
-      ImGui::PopFont();
-      {
-        const f32 font = 20.0f * unit;
-        const f32 box = 20.0f * unit;
-        f32 x = b0.x + bw + 28.0f * unit;
-        for (size_t i = 0; i < rows.size(); ++i) {
-          const launch::LaunchRow& row = rows[i];
-          if (!row.beside_play) {
-            continue;
-          }
-          const bool focused = state_.GetFocus() == static_cast<i32>(i);
-          const bool locked = !row.locked.empty() || !state_.IsEnabled(i);
-          const bool ticked = state_.GetValue(i) == 0;
-          std::string label = row.label;
-          if (state_.IsChanged(i)) {
-            label += " *";
-          }
-          const ImVec2 label_size =
-              ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.0f, label.c_str());
-          const f32 w = box + 10.0f * unit + label_size.x;
-          const f32 cy = b0.y + bh * 0.5f;
-          if (focused) {
-            draw->AddRectFilled(ImVec2(x - 10.0f * unit, b0.y),
-                                ImVec2(x + w + 10.0f * unit, b0.y + bh), IM_COL32(40, 62, 92, 255),
-                                6.0f * unit);
-          }
-          const ImVec2 q0(x, cy - box * 0.5f);
-          const ImVec2 q1(x + box, cy + box * 0.5f);
-          draw->AddRect(q0, q1, locked ? kDim : kText, 3.0f * unit, 0, 2.0f * unit);
-          if (ticked) {
-            const ImVec2 tick[3] = {ImVec2(q0.x + box * 0.22f, cy),
-                                    ImVec2(q0.x + box * 0.42f, q1.y - box * 0.24f),
-                                    ImVec2(q1.x - box * 0.2f, q0.y + box * 0.24f)};
-            draw->AddPolyline(tick, 3, locked ? kDim : kAccent, 0, 3.0f * unit);
-          }
-          draw->AddText(nullptr, font, ImVec2(x + box + 10.0f * unit, cy - label_size.y * 0.5f),
-                        locked ? kDim : (state_.IsChanged(i) ? kWarn : kText), label.c_str());
-          x += w + 32.0f * unit;
-        }
-      }
-      ImGui::Dummy(ImVec2(0.0f, bh + 14.0f * unit));
-
-      ImGui::PushFont(nullptr, 18.0f * unit);
-      std::string help = "Start the game with these settings.";
-      if (!play_focused) {
-        const launch::LaunchRow& row = rows[static_cast<size_t>(state_.GetFocus())];
-        help = row.help;
-        if (row.beside_play && !row.locked.empty()) {
-          help = std::format("{} ({})", help, row.locked);
-        }
-      }
-      if (state_.IsConfirmingDefaults()) {
-        centred("Press Y again to set every row to its default.", kWarn);
-      } else {
-        centred(help, kDim);
-      }
-      ImGui::PopFont();
-
-      // Work going on behind the menu (stage 6: the renderer's shader compile), in the space
-      // between the help text and the countdown: one line each, with a bar when it reports a
-      // fraction. Never above the end of the help text (a tall menu or a long help line pushed
-      // the old fixed position over it); the countdown and the legend move down if needed.
-      f32 bottom_y = ImGui::GetCursorPosY() + 16.0f * unit;
-      const std::vector<launch::LaunchStatus> status = launch::GetLaunchMenu().GetStatusLines();
-      if (!status.empty()) {
-        ImGui::PushFont(nullptr, 18.0f * unit);
-        const f32 line_h = ImGui::GetTextLineHeightWithSpacing() + 10.0f * unit;
-        f32 y = std::max(bottom_y, size.y - 150.0f * unit - line_h * static_cast<f32>(status.size() - 1));
-        for (const launch::LaunchStatus& line : status) {
-          ImGui::SetCursorPosY(y);
-          centred(line.text, kDim);
-          if (line.fraction >= 0.0f) {
-            const f32 bar_w = size.x * 0.30f;
-            const f32 x0 = (size.x - bar_w) * 0.5f;
-            const f32 y0 = ImGui::GetCursorScreenPos().y + 2.0f * unit;
-            const f32 fill = std::clamp(line.fraction, 0.0f, 1.0f);
-            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bar_w, y0 + 5.0f * unit),
-                                IM_COL32(40, 44, 52, 255), 2.0f * unit);
-            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bar_w * fill, y0 + 5.0f * unit),
-                                kAccent, 2.0f * unit);
-          }
-          y += line_h;
-        }
-        bottom_y = y + 4.0f * unit;
-        ImGui::PopFont();
-      }
-
-      // Countdown, then the button legend at the bottom, each below whatever is above it.
-      if (const auto left_s = state_.GetSecondsLeft(now)) {
-        ImGui::PushFont(nullptr, 24.0f * unit);
-        const f32 y = std::max(bottom_y, size.y - 96.0f * unit);
-        ImGui::SetCursorPosY(y);
-        centred(std::format("Starting in {} s", static_cast<i32>(std::ceil(*left_s))), kWarn);
-        bottom_y = ImGui::GetCursorPosY() + 6.0f * unit;
-        ImGui::PopFont();
-      }
-      ImGui::PushFont(nullptr, 17.0f * unit);
-      ImGui::SetCursorPosY(std::max(bottom_y, size.y - 44.0f * unit));
-      centred("A / Start: Play     D-pad: move, change     B: undo changes     Y: defaults", kDim);
-      ImGui::PopFont();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
-  }
-
-  launch::LaunchMenuState& state_;
-  std::string title_;
-  std::vector<std::pair<std::string, std::string>> info_;
-  std::unique_ptr<SaveSetsPage>& page_;
-  std::function<size_t()> waiting_;
-};
 
 std::string CountPacks(const std::filesystem::path& folder) {
   std::error_code ec;
@@ -1135,8 +481,34 @@ bool TitleApp::RunLaunchMenu() {
   const i32 timeout = first_time ? 0 : settings.menu_timeout.Get();
   launch::LaunchMenuState state(std::move(rows), timeout, MenuNow());
   std::unique_ptr<SaveSetsPage> page;
-  LaunchMenuDialog dialog(state, title, menu.GetInfoLines(), page,
-                          [&model] { return model ? model->WaitingCount() : size_t{0}; });
+  // The set the row shows, or one by its id (the page's pick).
+  const auto player_of = [&](std::string_view set_id) -> LaunchMenuPlayer {
+    std::string id(set_id);
+    for (size_t i = 0; id.empty() && i < state.GetRows().size(); ++i) {
+      const i32 value = state.GetValue(i);
+      if (state.GetRows()[i].id == kSaveSetRow && value >= 0 &&
+          static_cast<size_t>(value) < save_row.ids.size()) {
+        id = save_row.ids[static_cast<size_t>(value)];
+      }
+    }
+    if (!store) {
+      return {};
+    }
+    const saves::SetInfo* set = store->Find(id.empty() ? store->GetActiveId() : id);
+    return set ? LaunchMenuPlayer{.name = saves::PlayerNameOf(*set), .set = set->name}
+               : LaunchMenuPlayer{};
+  };
+  if (const std::string accent = settings.accent.Get(); !ui::ParseMenuColor(accent)) {
+    REXLOG_WARN("launch menu: launch.accent '{}' is no #RRGGBB colour; {} is used", accent,
+                ui::kDefaultMenuAccent);
+  }
+  LaunchMenuDialog dialog(
+      state,
+      {.title = title,
+       .info = menu.GetInfoLines(),
+       .player = player_of,
+       .waiting = [&model] { return model ? model->WaitingCount() : size_t{0}; }},
+      page);
   std::atomic<bool> connected{false};
   ScopeGuard connection;
   if (input) {
