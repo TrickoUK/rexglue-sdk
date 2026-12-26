@@ -9,7 +9,6 @@
  */
 
 #include "rex_test.h"
-#include "rex_test.h"
 
 #include "gpu/xenos/display_scan.h"
 

@@ -47,7 +47,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "With no graphics driver (a project that presents with its own renderer), still "
               "raise the guest's vblank interrupts at gpu.vblank_rate, as the console's display "
               "controller does. Titles that count vblanks for game time run slow without them. "
-              "Read when the title attaches");
+              "Off, the scanline counter stands still too, and a title that waits for the "
+              "blank to end hangs. Read when the title attaches");
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, anisotropic_override, 3,

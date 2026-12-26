@@ -107,6 +107,31 @@ struct Fixture {
   }
 };
 
+// What D3DDevice_GetRasterStatus does: a title that waits for the vertical blank polls the line
+// counter until it is past the picture, and one that waits for the next blank first polls until it
+// is back inside.
+void CheckLineCounterMoves() {
+  constexpr rex::u32 kBase = rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::kGPU);
+  constexpr rex::u32 kCounter =
+      kBase + static_cast<rex::u32>(rex::xenos::Register::D1MODE_V_COUNTER) * 4;
+  constexpr rex::u32 kViewport =
+      kBase + static_cast<rex::u32>(rex::xenos::Register::AVIVO_D1MODE_VIEWPORT_SIZE) * 4;
+  const rex::u32 height = rex::ppc::MMIOLoad32(kViewport) & 0xFFF;
+  const auto wait_for = [&](bool blank) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      if ((rex::ppc::MMIOLoad32(kCounter) >= height) == blank) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int frame = 0; frame < 3; ++frame) {
+    CHECK(wait_for(false));
+    CHECK(wait_for(true));
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][headless]") {
@@ -175,6 +200,23 @@ REX_TEST_CASE_METHOD(Fixture, "required graphics missing stops the app with its 
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexgpu-xenos-nosuch") != std::string::npos);
   app.Finish();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "with the null Xenos driver the line counter enters and leaves the blank",
+                     "[gpu][headless][vblank]") {
+  HeadlessApp app("null");
+  app.body = [](HeadlessApp&) {
+    rex::kernel::RecompiledModule runtime_code(
+        "test_code", rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime runtime;
+    rex::test::UseImage(runtime, runtime_code);
+    REQUIRE(runtime.Load());
+    REQUIRE(runtime.Launch());
+    CheckLineCounterMoves();
+    rex::test::UnloadWithin(runtime, std::chrono::seconds(5));
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
 }
 
 namespace no_driver_tests {
@@ -277,33 +319,10 @@ REX_TEST_CASE_METHOD(Fixture, "no graphics driver writes the write pointer back"
   CHECK(app.Finish() == 0);
 }
 
-// What D3DDevice_GetRasterStatus does: a title that waits for the vertical blank polls the line counter until it is past
-// the picture, and one that waits for the next blank first polls until it is back inside.
 REX_TEST_CASE_METHOD(Fixture, "with no graphics driver the line counter enters and leaves the blank",
                      "[gpu][vblank]") {
   NoDriverApp app;
-  app.body = [](NoDriverApp&, rex::kernel::TitleRuntime&) {
-    const rex::u32 counter =
-        rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::kGPU) +
-        static_cast<rex::u32>(rex::xenos::Register::D1MODE_V_COUNTER) * 4;
-    const rex::u32 viewport =
-        rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::kGPU) +
-        static_cast<rex::u32>(rex::xenos::Register::AVIVO_D1MODE_VIEWPORT_SIZE) * 4;
-    const rex::u32 height = rex::ppc::MMIOLoad32(viewport) & 0xFFF;
-    const auto wait_for = [&](bool blank) {
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (std::chrono::steady_clock::now() < deadline) {
-        if ((rex::ppc::MMIOLoad32(counter) >= height) == blank) {
-          return true;
-        }
-      }
-      return false;
-    };
-    for (int frame = 0; frame < 3; ++frame) {
-      CHECK(wait_for(false));
-      CHECK(wait_for(true));
-    }
-  };
+  app.body = [](NoDriverApp&, rex::kernel::TitleRuntime&) { CheckLineCounterMoves(); };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
 }

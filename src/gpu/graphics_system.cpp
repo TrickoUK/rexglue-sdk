@@ -103,7 +103,8 @@ u32 GraphicsSystem::State::ReadNullRegister(u32 index) {
   }
   if (index == static_cast<u32>(xenos::Register::D1MODE_V_COUNTER) && IsScanLineCounterOn()) {
     if (const auto line =
-            display_scan.Read(Clock::QueryGuestTickCount(), title_info.video_mode.height)) {
+            display_scan.Read(Clock::QueryGuestTickCount(),
+                              std::min(title_info.video_mode.height, xenos::kViewportLimit))) {
       return *line;
     }
   }

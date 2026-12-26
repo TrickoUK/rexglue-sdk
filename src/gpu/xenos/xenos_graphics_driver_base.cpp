@@ -244,7 +244,8 @@ u32 XenosGraphicsDriverBase::ReadRegister(u32 r) {
 
   if (r == static_cast<u32>(xenos::Register::D1MODE_V_COUNTER) && IsScanLineCounterOn()) {
     if (const auto line =
-            display_scan_.Read(Clock::QueryGuestTickCount(), title_info_.video_mode.height)) {
+            display_scan_.Read(Clock::QueryGuestTickCount(),
+                              std::min(title_info_.video_mode.height, xenos::kViewportLimit))) {
       return *line;
     }
   }
