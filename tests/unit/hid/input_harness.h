@@ -18,6 +18,7 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <string>
 #include <vector>
@@ -50,6 +51,8 @@ struct FakeState {
   std::map<u64, u64> reads;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
+  /** What SetDeviceVibration answers instead of Ok. */
+  std::optional<rex::Error> vibration_error;
   std::function<void()> on_pump;
   /** The context of the running driver, to wait for the UI thread in on_pump as SDL's does. */
   rex::IDriverContext* context = nullptr;
@@ -100,6 +103,9 @@ class FakeDriver final : public rex::hid::IInputDriver {
   rex::Result<void> SetDeviceVibration(rex::hid::PadDeviceID,
                                        const rex::hid::PadVibration& vibration) override {
     g_fake[N].vibrations.push_back(vibration);
+    if (g_fake[N].vibration_error) {
+      return std::unexpected(*g_fake[N].vibration_error);
+    }
     return {};
   }
 };

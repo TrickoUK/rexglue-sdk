@@ -13,6 +13,7 @@
 #include <rex/hid/pad.h>
 #include <rex/utility.h>
 
+#include "base/env_switch.h"
 #include "hid/binding_set.h"
 #include "hid/input_internal.h"
 #include "hid/key_capture.h"
@@ -589,6 +590,7 @@ Result<void> InputSystem::SetVibration(u32 user, const rex::hid::PadVibration& m
       bool any_pad = false;
       bool any_synthetic = false;
       bool pad_rumbled = false;
+      bool pad_refused = false;
       Error pad_error = NotFound("no pad is assigned to the user");
       if (user < detail::kMaxUsers) {
         for (const detail::DeviceKey& key : state.users[user]) {
@@ -606,11 +608,17 @@ Result<void> InputSystem::SetVibration(u32 user, const rex::hid::PadVibration& m
             pad_rumbled = true;
           } else {
             pad_error = set.error();
+            pad_refused |= set.error().category != ErrorCategory::kNotFound;
           }
         }
       }
       if (any_pad) {
-        result = pad_rumbled ? Result<void>{} : Result<void>(std::unexpected(pad_error));
+        // A pad that is there but has no motors, or refuses them for now, still answers Ok: a title
+        // may take any other error than "not connected" as busy, and wait and try again.
+        static const bool refusal_is_ok = ReadEnvSwitch("REX_PAD_RUMBLE_REFUSAL_OK");
+        result = pad_rumbled || (pad_refused && refusal_is_ok)
+                     ? Result<void>{}
+                     : Result<void>(std::unexpected(pad_error));
       } else if (any_synthetic) {
         result = {};
       }

@@ -275,6 +275,24 @@ REX_TEST_CASE("vibration follows the setting", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a pad that refuses its motors is still connected", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    rex::hid::PadVibration motors;
+    motors.left_motor = 100;
+
+    g_fake[0].vibration_error = rex::Error{rex::ErrorCategory::kPlatform, "no motors"};
+    CHECK(input.SetVibration(0, motors).has_value());
+    CHECK(g_fake[0].vibrations.size() == 1);
+
+    g_fake[0].vibration_error = rex::Error{rex::ErrorCategory::kNotFound, "gone"};
+    auto gone = input.SetVibration(0, motors);
+    REQUIRE_FALSE(gone.has_value());
+    CHECK(gone.error().category == rex::ErrorCategory::kNotFound);
+  });
+}
+
 REX_TEST_CASE("API serves the input system only while the app runs", "[hid]") {
   g_fake = {};
   InputApp app("none");
