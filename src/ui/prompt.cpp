@@ -22,6 +22,7 @@ using launch::MenuKey;
  */
 struct PromptLayout {
   f32 unit = 1.0f;
+  MenuStyle style;
   ImVec2 panel;       /**< The size of the panel. */
   f32 inner = 0.0f;   /**< The width between the margins. */
   f32 body_font = 0.0f;
@@ -64,13 +65,13 @@ struct ButtonMouse {
 };
 
 ButtonMouse DrawMenuButton(const char* id, const std::string& label, f32 font_size, ImVec2 at,
-                           ImVec2 size, f32 wrap_width, bool focused, f32 unit) {
+                           ImVec2 size, f32 wrap_width, bool focused, f32 unit,
+                           const MenuStyle& style) {
   ImGui::SetCursorScreenPos(at);
   ButtonMouse mouse;
   mouse.clicked = ImGui::InvisibleButton(id, size);
   const ImVec2 moved = ImGui::GetIO().MouseDelta;
   mouse.hovered = ImGui::IsItemHovered() && (moved.x != 0.0f || moved.y != 0.0f);
-  const MenuStyle style = GetMenuStyle();
   ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y),
                                             focused ? style.accent : menu_colors::kButton,
                                             6.0f * unit);
@@ -154,7 +155,7 @@ void DrawField(const PromptState& state, const PromptLayout& layout, ImVec2 at) 
   const ImVec2 end(at.x + layout.inner, at.y + kFieldHeight * unit);
   ImDrawList* draw = ImGui::GetWindowDrawList();
   draw->AddRectFilled(at, end, menu_colors::kButton, 6.0f * unit);
-  draw->AddRect(at, end, GetMenuStyle().accent_text, 6.0f * unit, 0, 1.5f * unit);
+  draw->AddRect(at, end, layout.style.accent_text, 6.0f * unit, 0, 1.5f * unit);
   const std::string count = std::format("{}/{}", state.GetTextLength(), state.GetMaxLength());
   const f32 pad = 14.0f * unit;
   f32 right = end.x - pad;
@@ -176,7 +177,7 @@ void DrawField(const PromptState& state, const PromptLayout& layout, ImVec2 at) 
   if (std::fmod(MenuNow(), 1.0) < 0.6) {
     draw->AddRectFilled(ImVec2(x + size.x + 1.0f * unit, y),
                         ImVec2(x + size.x + 3.0f * unit, y + kFieldFont * unit),
-                        GetMenuStyle().accent_text);
+                        layout.style.accent_text);
   }
   draw->PopClipRect();
 }
@@ -285,7 +286,7 @@ f32 PromptDialog::DrawButtons(const PromptLayout& layout, ImVec2 at) {
     const ButtonMouse mouse =
         DrawMenuButton(std::format("##button{}", i).c_str(), buttons[i], kButtonFont * unit,
                        ImVec2(x, y), ImVec2(layout.button_width, height), wrap,
-                       state_.GetFocus() == i, unit);
+                       state_.GetFocus() == i, unit, layout.style);
     if (mouse.clicked) {
       state_.ChooseButton(i);
     } else if (mouse.hovered) {
@@ -319,10 +320,10 @@ f32 PromptDialog::DrawKeys(const PromptLayout& layout, ImVec2 at) {
       const f32 font = action == KeyGrid::Action::kCharacter ? kKeyFont : kWideKeyFont;
       const ButtonMouse mouse = DrawMenuButton(
           std::format("##key{}-{}", row, key).c_str(), keys.GetLabel(position), font * unit, corner,
-          size, 0.0f, keys.GetFocus() == position, unit);
+          size, 0.0f, keys.GetFocus() == position, unit, layout.style);
       if (action == KeyGrid::Action::kShift && keys.GetShift() != KeyGrid::Shift::kOff) {
         ImGui::GetWindowDrawList()->AddRect(corner, ImVec2(corner.x + size.x, corner.y + size.y),
-                                            GetMenuStyle().accent_text, 6.0f * unit, 0,
+                                            layout.style.accent_text, 6.0f * unit, 0,
                                             2.0f * unit);
       }
       if (mouse.clicked) {
@@ -343,7 +344,8 @@ bool PromptDialog::Draw(ImGuiIO& io) {
     ImGui::OpenPopup(label_.c_str());
     opened_ = true;
   }
-  const PromptLayout layout = MakeLayout(state_, io.DisplaySize);
+  PromptLayout layout = MakeLayout(state_, io.DisplaySize);
+  layout.style = GetMenuStyle();
   const f32 unit = layout.unit;
   ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - layout.panel.x) * 0.5f,
                                  std::max((io.DisplaySize.y - layout.panel.y) * 0.5f, 0.0f)));

@@ -224,7 +224,7 @@ class REX_API LaunchMenu {
   /**
    * Adds a line under the title ("Version", "Add-on packs"), or replaces the line with the same
    * label. The function runs when the menu opens; an empty result hides the line. The menu shows
-   * the first line shown (by order) on its own and the others side by side on one line under it.
+   * the first line shown (by order) at the foot of its panel and the others under the title.
    */
   void SetInfoLine(std::string label, std::function<std::string()> text, i32 order = 0);
 

@@ -44,6 +44,7 @@ void DrawInstallScreen(const InstallView& view, const std::string& title,
       ImGui::PushTextWrapPos((size.x + w) * 0.5f + 1.0f);
       ImGui::PushStyleColor(ImGuiCol_Text, colour);
       ImGui::TextUnformatted(text.c_str());
+      ui::RecordMenuItem(text);
       ImGui::PopStyleColor();
       ImGui::PopTextWrapPos();
     };
@@ -58,6 +59,7 @@ void DrawInstallScreen(const InstallView& view, const std::string& title,
     };
     // The game's name where every screen has it; the rest where it was under the old title.
     ui::DrawMenuTitle(title, kText);
+    ui::RecordMenuItem(title);
     ImGui::SetCursorPosY(size.y * 0.18f + 92.0f * unit);
     ImGui::PushFont(nullptr, 24.0f * unit);
     if (!view.error.empty()) {
@@ -124,6 +126,7 @@ void DrawGameFilesScreen(const GameFilesReport& report, const std::string& title
       ImGui::PushTextWrapPos((size.x + w) * 0.5f + 1.0f);
       ImGui::PushStyleColor(ImGuiCol_Text, colour);
       ImGui::TextUnformatted(text.c_str());
+      ui::RecordMenuItem(text);
       ImGui::PopStyleColor();
       ImGui::PopTextWrapPos();
     };
@@ -134,6 +137,7 @@ void DrawGameFilesScreen(const GameFilesReport& report, const std::string& title
                            ui::GetMenuStyle().accent);
     // The game's name where every screen has it; the rest where it was under the old title.
     ui::DrawMenuTitle(title, kText);
+    ui::RecordMenuItem(title);
     ImGui::SetCursorPosY(size.y * 0.16f + 84.0f * unit);
     ImGui::PushFont(nullptr, 30.0f * unit);
     centred(report.heading, kError);

@@ -16,6 +16,7 @@
 #include <cfloat>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,8 +37,16 @@ struct DrawnMenuText {
   i32 layer = 0; /**< MenuPainter::SetLayer: a box over the page is a layer of its own. */
 };
 
-/** Set by the layout tests: every text drawn is added, clipped as it is drawn. */
+/** Set by the layout tests: every text drawn is added, also where it is off the screen. */
 inline std::vector<DrawnMenuText>* g_drawn_menu_text = nullptr;
+
+/** Adds ImGui's last item, a text drawn without a MenuPainter, for the layout tests. */
+inline void RecordMenuItem(std::string_view text) {
+  if (g_drawn_menu_text) {
+    g_drawn_menu_text->push_back(
+        {std::string(text), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), 0});
+  }
+}
 
 enum class Align : u8 { kLeft, kCentre, kRight };
 
@@ -55,6 +64,16 @@ class MenuPainter {
   f32 GetUnit() const { return unit_; }
   ImDrawList* GetList() const { return draw_; }
   void SetLayer(i32 layer) { layer_ = layer; }
+
+  /** Clips to a part of the screen, until PopClip. */
+  void PushClip(f32 x0, f32 y0, f32 x1, f32 y1) {
+    clip_.emplace(x0 * unit_, y0 * unit_, x1 * unit_, y1 * unit_);
+    draw_->PushClipRect(At(x0, y0), At(x1, y1), true);
+  }
+  void PopClip() {
+    draw_->PopClipRect();
+    clip_.reset();
+  }
   ImVec2 At(f32 x, f32 y) const { return {x * unit_, y * unit_}; }
 
   void Box(f32 x, f32 y, f32 w, f32 h, ImU32 color, f32 radius = 0.0f) {
@@ -124,16 +143,30 @@ class MenuPainter {
     const ImVec2 at(std::round(x * unit_), std::round((middle - size * 0.5f) * unit_));
     draw_->AddText(nullptr, size * unit_, at, color, text.data(), text.data() + text.size());
     if (g_drawn_menu_text) {
-      const ImVec2 clip_low = draw_->GetClipRectMin();
-      const ImVec2 clip_high = draw_->GetClipRectMax();
-      const ImVec2 low(std::max(at.x, clip_low.x), std::max(at.y, clip_low.y));
-      const ImVec2 high(std::min(at.x + width * unit_, clip_high.x),
-                        std::min(at.y + size * unit_, clip_high.y));
-      if (low.x < high.x && low.y < high.y) {
-        g_drawn_menu_text->push_back({std::string(text), low, high, layer_});
+      ImVec2 low = at;
+      ImVec2 high(at.x + width * unit_, at.y + size * unit_);
+      if (clip_) {
+        low = ImVec2(std::max(low.x, clip_->x), std::max(low.y, clip_->y));
+        high = ImVec2(std::min(high.x, clip_->z), std::min(high.y, clip_->w));
       }
+      g_drawn_menu_text->push_back({std::string(text), low, high, layer_});
     }
     return width;
+  }
+
+  /** Wrap, at most `max_lines` lines: the last one then ends in "...". */
+  std::vector<std::string> WrapFit(std::string_view text, f32 size, f32 width,
+                                   size_t max_lines) const {
+    std::vector<std::string> lines = Wrap(text, size, width);
+    if (max_lines > 0 && lines.size() > max_lines) {
+      std::string rest;
+      for (size_t i = max_lines - 1; i < lines.size(); ++i) {
+        rest += (rest.empty() ? "" : " ") + lines[i];
+      }
+      lines[max_lines - 1] = Fit(rest, size, width);
+    }
+    lines.resize(std::min(lines.size(), max_lines));
+    return lines;
   }
 
   /**
@@ -143,18 +176,7 @@ class MenuPainter {
    */
   f32 Paragraph(f32 x, f32 middle, f32 size, ImU32 color, std::string_view text, f32 width,
                 f32 pitch, size_t max_lines) {
-    std::vector<std::string> lines = Wrap(text, size, width);
-    if (lines.size() > max_lines) {
-      std::string rest;
-      for (size_t i = max_lines > 0 ? max_lines - 1 : 0; i < lines.size(); ++i) {
-        rest += (rest.empty() ? "" : " ") + lines[i];
-      }
-      lines.resize(max_lines);
-      if (!lines.empty()) {
-        lines.back() = Fit(rest, size, width);
-      }
-    }
-    for (const std::string& line : lines) {
+    for (const std::string& line : WrapFit(text, size, width, max_lines)) {
       Text(x, middle, size, color, line);
       middle += pitch;
     }
@@ -273,6 +295,7 @@ class MenuPainter {
   ImDrawList* draw_;
   f32 unit_;
   i32 layer_ = 0;
+  std::optional<ImVec4> clip_;
 };
 
 }  // namespace rex::ui

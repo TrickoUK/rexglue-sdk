@@ -56,29 +56,22 @@ f32 ScrollFor(f32 focus_top, f32 focus_bottom, f32 total, f32 room) {
   return std::clamp((focus_top + focus_bottom - room) * 0.5f, 0.0f, std::max(total - room, 0.0f));
 }
 
-// The marks that a scrolled list goes on, above and below it.
-void DrawScrollMarks(MenuPainter& paint, f32 middle, f32 top, f32 bottom, f32 scroll, f32 total) {
-  if (scroll > 0.5f) {
-    paint.Chevron(middle, top - 10.0f, 7.0f, 0, -1, colors::kDim);
-  }
-  if (scroll < total - (bottom - top) - 0.5f) {
-    paint.Chevron(middle, bottom + 10.0f, 7.0f, 0, 1, colors::kDim);
-  }
-}
-
-// A clip rectangle over a part of the screen given in units, while it lives.
-class Clip {
- public:
-  Clip(MenuPainter& paint, f32 x0, f32 y0, f32 x1, f32 y1) : list_(paint.GetList()) {
-    list_->PushClipRect(paint.At(x0, y0), paint.At(x1, y1), true);
-  }
-  ~Clip() { list_->PopClipRect(); }
-  Clip(const Clip&) = delete;
-  Clip& operator=(const Clip&) = delete;
-
- private:
-  ImDrawList* list_;
+// How many parts of a list are left out above and below what shows.
+struct LeftOut {
+  size_t above = 0;
+  size_t below = 0;
 };
+
+void DrawLeftOut(MenuPainter& paint, f32 middle, f32 top, f32 bottom, const LeftOut& out) {
+  const auto mark = [&](f32 y, i32 direction, size_t count) {
+    if (count > 0) {
+      paint.Chevron(middle - 34.0f, y, 5.0f, 0, direction, colors::kDim);
+      paint.Text(middle - 20.0f, y, 13.0f, colors::kDim, std::format("{} more", count));
+    }
+  };
+  mark(top - 12.0f, -1, out.above);
+  mark(bottom + 11.0f, 1, out.below);
+}
 
 // A row whose choices are Off and On, in either order: both are shown.
 bool IsSwitch(const launch::LaunchRow& row) {
@@ -256,9 +249,8 @@ f32 LaunchMenuDialog::DrawPanelFoot(MenuPainter& paint, const Layout& at) {
   f32 y = at.height - 28.0f;
   if (!content_.info.empty()) {
     const auto& [name, value] = content_.info[0];
-    std::vector<std::string> lines =
-        paint.Wrap(std::format("{}: {}", name, value), 12.0f, width);
-    lines.resize(std::min<size_t>(lines.size(), 3));
+    const std::vector<std::string> lines =
+        paint.WrapFit(std::format("{}: {}", name, value), 12.0f, width, 3);
     y -= 15.0f * static_cast<f32>(lines.size() - 1);
     f32 line_y = y;
     for (const std::string& line : lines) {
@@ -275,7 +267,12 @@ f32 LaunchMenuDialog::DrawPanelFoot(MenuPainter& paint, const Layout& at) {
   y -= 18.0f + kPitch * static_cast<f32>(count);
   for (size_t i = 0; i < count; ++i) {
     const f32 line = y + kPitch * static_cast<f32>(i) + 8.0f;
-    paint.Text(x, line, 14.0f, colors::kDim, paint.Fit(status[i].text, 14.0f, width));
+    std::string more;
+    if (i + 1 == count && status.size() > count) {
+      more = std::format("  +{} more", status.size() - count);
+    }
+    paint.Text(x, line, 14.0f, colors::kDim,
+               paint.Fit(status[i].text, 14.0f, width - paint.Width(more, 14.0f)) + more);
     if (status[i].fraction >= 0.0f) {
       paint.Bar(x, line + 13.0f, width, 4.0f, status[i].fraction, style_.accent_text);
     }
@@ -391,10 +388,12 @@ void LaunchMenuDialog::DrawRows(MenuPainter& paint, const Layout& at, f32 top, f
       break;
     }
   }
+  LeftOut out;
   for (const Item& item : items) {
     const f32 y = top + item.y - scroll;
     const f32 height = item.heading ? kGroupHeight + kRowHeight : kRowHeight;
     if (y < top - 0.01f || y + height > bottom + 0.01f) {
+      (y < top ? out.above : out.below) += item.heading ? 0 : 1;
       continue;
     }
     if (item.heading) {
@@ -406,7 +405,7 @@ void LaunchMenuDialog::DrawRows(MenuPainter& paint, const Layout& at, f32 top, f
       DrawRow(paint, at, item.row, y);
     }
   }
-  DrawScrollMarks(paint, (at.left + at.right) * 0.5f, top, bottom, scroll, total);
+  DrawLeftOut(paint, (at.left + at.right) * 0.5f, top, bottom, out);
 }
 
 void LaunchMenuDialog::DrawRow(MenuPainter& paint, const Layout& at, size_t index, f32 y) {
@@ -446,9 +445,7 @@ void LaunchMenuDialog::DrawRow(MenuPainter& paint, const Layout& at, size_t inde
     const f32 centre = (box_left + box_right) * 0.5f;
     paint.Text(centre, marks ? middle - 2.0f : middle, 20.0f, locked ? colors::kDim : colors::kText,
                paint.Fit(shown, 20.0f, box_width - 60.0f), Align::kCentre);
-    if (!row.page.empty()) {
-      paint.Chevron(box_right - 15.0f, middle, 5.0f, 1, 0, locked ? colors::kRule : colors::kText);
-    } else if (!locked) {
+    if (!locked) {
       paint.Chevron(box_left + 15.0f, middle, 5.0f, -1, 0,
                     value == 0 ? colors::kRule : colors::kText);
       paint.Chevron(box_right - 15.0f, middle, 5.0f, 1, 0,
@@ -476,6 +473,11 @@ void LaunchMenuDialog::DrawRow(MenuPainter& paint, const Layout& at, size_t inde
     about += about.empty() ? "" : ", ";
     about += part;
   };
+  // First, so that it shows also when the note is cut off.
+  if (state_.IsChanged(index)) {
+    add("changed");
+    about_color = colors::kWarn;
+  }
   if (!row.locked.empty()) {
     add("locked");
   } else if (!locked && value >= 0 && !row.notes[static_cast<size_t>(value)].empty()) {
@@ -483,10 +485,6 @@ void LaunchMenuDialog::DrawRow(MenuPainter& paint, const Layout& at, size_t inde
   }
   if (row.restart) {
     add("restarts");
-  }
-  if (state_.IsChanged(index)) {
-    add("changed");
-    about_color = colors::kWarn;
   }
   paint.Text(box_left - 18.0f, middle, 14.0f, about_color,
              paint.Fit(about, 14.0f, room - label_width - 16.0f), Align::kRight);
@@ -514,7 +512,9 @@ void LaunchMenuDialog::DrawPlay(MenuPainter& paint, const Layout& at, f32 y) {
       continue;
     }
     const bool locked = !rows[i].locked.empty() || !state_.IsEnabled(i);
-    const std::string label = paint.Fit(rows[i].label, 17.0f, at.right - x - 40.0f);
+    const std::string label =
+        paint.Fit(state_.IsChanged(i) ? std::format("{} *", rows[i].label) : rows[i].label, 17.0f,
+                  at.right - x - 40.0f);
     const f32 box = 20.0f + 9.0f + paint.Width(label, 17.0f);
     if (state_.GetFocus() == static_cast<i32>(i)) {
       paint.Box(x - 12.0f, y + 8.0f, box + 24.0f, kPlayHeight - 16.0f, colors::kFocus, 4.0f);
@@ -551,8 +551,7 @@ void LaunchMenuDialog::DrawPage(MenuPainter& paint, const Layout& at) {
   f32 bottom = at.height - 28.0f;
   if (const std::string& status = page_->GetStatus(); !status.empty()) {
     const bool error = page_->IsStatusError();
-    std::vector<std::string> lines = paint.Wrap(status, 16.0f, width - 28.0f);
-    lines.resize(std::min<size_t>(lines.size(), 9));
+    const std::vector<std::string> lines = paint.WrapFit(status, 16.0f, width - 28.0f, 9);
     const ImU32 color = error ? colors::kError : colors::kText;
     bottom -= 21.0f * static_cast<f32>(lines.size() - 1);
     paint.GetList()->AddCircleFilled(paint.At(x + 9.0f, bottom), 9.0f * at.unit,
@@ -619,6 +618,7 @@ void LaunchMenuDialog::DrawSets(MenuPainter& paint, const Layout& at, f32 top, f
     focus_top = kSetPitch * static_cast<f32>(focus);
     focus_bottom = focus_top + kSetHeight;
   }
+  LeftOut out;
   // Whole cards only, as the main menu's rows.
   const f32 scroll =
       std::ceil(ScrollFor(focus_top, focus_bottom, total, bottom - top) / kSetPitch - 0.001f) *
@@ -630,11 +630,14 @@ void LaunchMenuDialog::DrawSets(MenuPainter& paint, const Layout& at, f32 top, f
     const f32 y = top - scroll + kSetPitch * static_cast<f32>(i);
     if (fits(y, kSetHeight)) {
       DrawSet(paint, at, sets[i], focus == static_cast<i32>(i), y);
+    } else {
+      ++(y < top ? out.above : out.below);
     }
   }
   f32 y = top - scroll + list + 8.0f;
   const auto action = [&](const char* label, bool focused, const std::string& note) {
     if (!fits(y, kActionHeight)) {
+      ++(y < top ? out.above : out.below);
       y += kActionPitch;
       return;
     }
@@ -657,7 +660,7 @@ void LaunchMenuDialog::DrawSets(MenuPainter& paint, const Layout& at, f32 top, f
   action("Import from Xbox 360", page_->IsImportFocused(),
          waiting == 0 ? std::string()
                       : std::format("{} save{} waiting", waiting, waiting == 1 ? "" : "s"));
-  DrawScrollMarks(paint, (at.left + at.right) * 0.5f, top, bottom, scroll, total);
+  DrawLeftOut(paint, (at.left + at.right) * 0.5f, top, bottom, out);
 }
 
 void LaunchMenuDialog::DrawSet(MenuPainter& paint, const Layout& at, const saves::SetInfo& set,
@@ -820,10 +823,10 @@ void LaunchMenuDialog::DrawKeyboard(MenuPainter& paint, const Layout& at) {
   const f32 before = paint.Width(std::string_view(text).substr(0, cursor), kNameFont);
   const f32 shift = std::max(before - room, 0.0f);
   {
-    const Clip clip(paint, at.left + 14.0f, kFieldTop, at.left + 18.0f + room,
-                    kFieldTop + kFieldHeight);
+    paint.PushClip(at.left + 14.0f, kFieldTop, at.left + 18.0f + room, kFieldTop + kFieldHeight);
     paint.Text(at.left + 16.0f - shift, middle, kNameFont, colors::kText, text);
     paint.Box(at.left + 16.0f - shift + before, middle - 15.0f, 2.0f, 30.0f, style_.accent_text);
+    paint.PopClip();
   }
 
   std::string mode = keyboard.IsShift() ? "Shift on" : "";

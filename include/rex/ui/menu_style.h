@@ -32,7 +32,7 @@ inline constexpr ImU32 kPanel = IM_COL32(17, 18, 22, 255);
 inline constexpr ImU32 kText = IM_COL32(242, 242, 245, 255);
 inline constexpr ImU32 kDim = IM_COL32(172, 171, 179, 255);
 /** Off, locked: still readable on kPanel. */
-inline constexpr ImU32 kFaint = IM_COL32(122, 122, 132, 255);
+inline constexpr ImU32 kFaint = IM_COL32(136, 136, 146, 255);
 inline constexpr ImU32 kWarn = IM_COL32(240, 200, 110, 255);
 inline constexpr ImU32 kError = IM_COL32(255, 118, 108, 255);
 inline constexpr ImU32 kRule = IM_COL32(58, 59, 67, 255);

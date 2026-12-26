@@ -2,7 +2,8 @@
  * @file        tests/unit/app/menu_look_test.cpp
  * @brief       The launch menu, its Game management page and the screens around the game, drawn
  *              without a window: at every size and state no text leaves the screen, crosses the
- *              panel's edge or covers another text. With REX_MENU_PICTURES=<folder> each one is
+ *              panel's edge or covers another text (prompts: tests/unit/ui/prompt_dialog_test.cpp).
+ *              With REX_MENU_PICTURES=<folder> each one is
  *              also written there as a picture (.ppm), to look at.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -243,7 +244,8 @@ float PanelEdge(ImVec2 size) {
   return std::clamp(size.x / unit * 0.3125f, 300.0f, 400.0f) * unit;
 }
 
-constexpr std::array<ImVec2, 5> kSizes = {ImVec2(1280, 720), ImVec2(1920, 1080), ImVec2(3840, 2160),
+constexpr std::array<ImVec2, 7> kSizes = {ImVec2(2560, 1080), ImVec2(640, 480),
+                                          ImVec2(1280, 720), ImVec2(1920, 1080), ImVec2(3840, 2160),
                                           ImVec2(1280, 800), ImVec2(1024, 768)};
 
 LaunchRow Row(std::string label, std::string group, std::vector<std::string> labels, int value,
@@ -468,9 +470,14 @@ REX_TEST_CASE("menu look: the Game management page fits in every view", "[app][m
       CHECK(Shows(texts, "There is a save set"));
       page->Press(MenuKey::kBack);
       model.name_refusal.clear();
-      while (!page->IsImportFocused()) {
+      REQUIRE(page->GetView() == SaveSetsPage::View::kList);
+      for (int i = 0; i < page->GetItemCount() && !page->IsImportFocused(); ++i) {
         page->Press(MenuKey::kDown);
+        if (i == count / 2) {
+          check("middle");
+        }
       }
+      REQUIRE(page->IsImportFocused());
       texts = check("import-row");
       CHECK(Shows(texts, "2 saves waiting"));
       page->Press(MenuKey::kAccept);
@@ -484,6 +491,29 @@ REX_TEST_CASE("menu look: the Game management page fits in every view", "[app][m
       CHECK(Shows(texts, "Nothing was imported."));
     }
   }
+}
+
+REX_TEST_CASE("menu look: a menu without rows, and the check itself", "[app][menu_look]") {
+  std::unique_ptr<SaveSetsPage> page;
+  const ImVec2 size(1280, 720);
+  LaunchMenuState state({}, 0, 0.0);
+  const auto texts = CheckMenu("menu-empty", size, state, Content("Blur", "User", "Main"), page);
+  CHECK(Shows(texts, "Play"));
+  Screen screen(size);
+  const auto faults = [&](float x, float width) {
+    return Faults(screen.Draw("broken",
+                              [&] {
+                                rex::ui::MenuPainter paint(ImGui::GetBackgroundDrawList(), 1.0f);
+                                paint.Text(x, 100.0f, 20.0f, colors::kText, "one text");
+                                paint.Text(x + width, 100.0f, 20.0f, colors::kText, "another");
+                              }),
+                  size, 400.0f);
+  };
+  CHECK(faults(500.0f, 200.0f) == "");
+  CHECK(faults(500.0f, 20.0f).find("covers") != std::string::npos);
+  CHECK(faults(1250.0f, 200.0f).find("off the screen: 'another'") != std::string::npos);
+  CHECK(faults(-20.0f, 200.0f).find("off the screen: 'one text'") != std::string::npos);
+  CHECK(faults(380.0f, 200.0f).find("over the panel's edge") != std::string::npos);
 }
 
 REX_TEST_CASE("menu look: the accent colour can always be read", "[app][menu_look]") {
@@ -505,6 +535,7 @@ REX_TEST_CASE("menu look: the accent colour can always be read", "[app][menu_loo
       }
     }
   }
+  CHECK(Contrast(colors::kFaint, colors::kFocus) >= 3.0f);
   for (const ImU32 color : {colors::kText, colors::kDim, colors::kWarn, colors::kError}) {
     CHECK(Contrast(color, colors::kFocus) >= 4.5f);
   }
@@ -512,7 +543,9 @@ REX_TEST_CASE("menu look: the accent colour can always be read", "[app][menu_loo
 
 REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app][menu_look]") {
   auto& accent = rex::launch::GetLaunchMenu().GetSettings().accent;
-  const std::string before = accent.Get();
+  const struct Restore {
+    ~Restore() { (void)rex::launch::GetLaunchMenu().GetSettings().accent.Reset(); }
+  } restore;
   const ImVec2 size(1280, 720);
   std::unique_ptr<SaveSetsPage> page;
   for (const char* color : {"#FF7A30", "#F5E663", "#1B2A6B"}) {
@@ -526,6 +559,7 @@ REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app]
     const auto check = [&](const std::string& what, const std::function<void()>& draw) {
       const auto texts = screen.Draw(what + "-" + name, draw);
       INFO(what);
+      CHECK(texts.size() >= 3);
       CHECK(Faults(texts, size, -1.0f) == "");
     };
     using rex::app::InstallView;
@@ -553,8 +587,7 @@ REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app]
       rex::ui::PromptDialog prompt(
           {.title = "Save the game?", .body = "It takes 1 MB.", .buttons = {"Yes", "No"}},
           rex::ui::PromptDone([](rex::ui::PromptResult) {}));
-      check("prompt", [&] { CHECK(prompt.Draw(ImGui::GetIO())); });
+      screen.Draw("prompt-" + name, [&] { CHECK(prompt.Draw(ImGui::GetIO())); });
     }
   }
-  CHECK(accent.Set(before));
 }

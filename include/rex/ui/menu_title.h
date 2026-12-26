@@ -1,8 +1,8 @@
 /**
  * @file        ui/menu_title.h
- * @brief       The game's name at the top of every full-screen screen: the launch menu, its game
- *              management page, the install and game-files screens, and the renderer's compile
- *              screen all put it at the same place and size.
+ * @brief       The game's name at the top of the screens before a game: the install and
+ *              game-files screens and the renderer's compile screen all put it at the same place
+ *              and size (the launch menu has it in its side panel).
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
