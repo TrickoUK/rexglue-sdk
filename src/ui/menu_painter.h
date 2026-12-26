@@ -65,7 +65,7 @@ class MenuPainter {
   ImDrawList* GetList() const { return draw_; }
   void SetLayer(i32 layer) { layer_ = layer; }
 
-  /** Clips to a part of the screen, until PopClip. */
+  /** Clips to a part of the screen, until PopClip. One at a time. */
   void PushClip(f32 x0, f32 y0, f32 x1, f32 y1) {
     clip_.emplace(x0 * unit_, y0 * unit_, x1 * unit_, y1 * unit_);
     draw_->PushClipRect(At(x0, y0), At(x1, y1), true);

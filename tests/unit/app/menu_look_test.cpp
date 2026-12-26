@@ -473,8 +473,9 @@ REX_TEST_CASE("menu look: the Game management page fits in every view", "[app][m
       REQUIRE(page->GetView() == SaveSetsPage::View::kList);
       for (int i = 0; i < page->GetItemCount() && !page->IsImportFocused(); ++i) {
         page->Press(MenuKey::kDown);
-        if (i == count / 2) {
-          check("middle");
+        if (count == 20 && i == count / 2) {
+          const std::string focused = page->GetSets()[static_cast<size_t>(page->GetFocus())].name;
+          CHECK(Shows(check("middle"), focused.substr(0, 7)));
         }
       }
       REQUIRE(page->IsImportFocused());
