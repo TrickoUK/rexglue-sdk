@@ -28,6 +28,8 @@
 
 /** LaunchMenu has AddOpenHook and SetStatusLine (LAUNCH-MENU-PLAN.md stage 6). */
 #define REX_LAUNCH_MENU_STATUS_LINES 1
+/** LaunchMenu has SetAccent. */
+#define REX_LAUNCH_MENU_ACCENT 1
 
 namespace rex::launch {
 
@@ -220,6 +222,9 @@ class REX_API LaunchMenu {
 
   /** Sets launch.title_name at the title layer. */
   void SetTitleName(std::string_view name);
+
+  /** Sets launch.accent ("#RRGGBB") at the title layer: the game's own menu colour. */
+  void SetAccent(std::string_view color);
 
   /**
    * Adds a line under the title ("Version", "Add-on packs"), or replaces the line with the same

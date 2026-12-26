@@ -547,6 +547,8 @@ REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app]
   const struct Restore {
     ~Restore() { (void)rex::launch::GetLaunchMenu().GetSettings().accent.Reset(); }
   } restore;
+  rex::launch::GetLaunchMenu().SetAccent("#102030");
+  CHECK(rex::ui::GetMenuStyle().accent == IM_COL32(0x10, 0x20, 0x30, 255));
   const ImVec2 size(1280, 720);
   std::unique_ptr<SaveSetsPage> page;
   for (const char* color : {"#FF7A30", "#F5E663", "#1B2A6B"}) {
@@ -591,4 +593,34 @@ REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app]
       screen.Draw("prompt-" + name, [&] { CHECK(prompt.Draw(ImGui::GetIO())); });
     }
   }
+}
+
+// Not a check: draws the menu for tools/accent/accent.py, which picks a colour for a game. Each line
+// of the file REX_MENU_PREVIEW names is "<picture name>|<title>|#RRGGBB".
+REX_TEST_CASE("menu preview", "[.menu_preview]") {
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing sets the environment meanwhile
+  const char* list = std::getenv("REX_MENU_PREVIEW");
+  REQUIRE(list != nullptr);
+  auto& accent = rex::launch::GetLaunchMenu().GetSettings().accent;
+  std::vector<LaunchRow> rows;
+  rows.push_back(Row("Save set", "Game", {"Main save", "New save"}, 0));
+  rows.push_back(Row("Frame rate", "Graphics", {"30 fps", "60 fps"}, 1));
+  rows.push_back(Row("Resolution scale", "Graphics", {"1x", "1.25x", "1.5x", "2x"}, 2));
+  rows.push_back(Row("Dynamic resolution", "Graphics", {"Off", "On"}, 0));
+  rows.push_back(Row("Vertical sync", "Graphics", {"Off", "On"}, 1));
+  rows.push_back(Row("Show this menu at start", "This menu", {"Off", "On"}, 1));
+  std::unique_ptr<SaveSetsPage> page;
+  std::ifstream file(list);
+  for (std::string line; std::getline(file, line);) {
+    const size_t first = line.find('|');
+    const size_t last = line.rfind('|');
+    INFO(line);
+    REQUIRE((first != std::string::npos && last > first));
+    REQUIRE(accent.Set(line.substr(last + 1)));
+    LaunchMenuState state(rows, 0, 0.0);
+    auto content = Content(line.substr(first + 1, last - first - 1), "User", "Main save");
+    content.info.resize(1);
+    CheckMenu(line.substr(0, first), ImVec2(1280, 720), state, std::move(content), page);
+  }
+  (void)accent.Reset();
 }

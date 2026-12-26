@@ -216,6 +216,12 @@ void LaunchMenu::SetTitleName(std::string_view name) {
   }
 }
 
+void LaunchMenu::SetAccent(std::string_view color) {
+  if (auto set = GetSettings().accent.SetText(SettingLayer::kTitle, color); !set) {
+    REXLOG_WARN("launch menu: {}", set.error().GetDescription());
+  }
+}
+
 void LaunchMenu::SetInfoLine(std::string label, std::function<std::string()> text, i32 order) {
   std::lock_guard lock(mutex_);
   for (Info& info : info_) {
