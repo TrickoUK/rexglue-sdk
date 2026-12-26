@@ -277,6 +277,37 @@ REX_TEST_CASE_METHOD(Fixture, "no graphics driver writes the write pointer back"
   CHECK(app.Finish() == 0);
 }
 
+// What D3DDevice_GetRasterStatus does: a title that waits for the vertical blank polls the line counter until it is past
+// the picture, and one that waits for the next blank first polls until it is back inside.
+REX_TEST_CASE_METHOD(Fixture, "with no graphics driver the line counter enters and leaves the blank",
+                     "[gpu][vblank]") {
+  NoDriverApp app;
+  app.body = [](NoDriverApp&, rex::kernel::TitleRuntime&) {
+    const rex::u32 counter =
+        rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::kGPU) +
+        static_cast<rex::u32>(rex::xenos::Register::D1MODE_V_COUNTER) * 4;
+    const rex::u32 viewport =
+        rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::kGPU) +
+        static_cast<rex::u32>(rex::xenos::Register::AVIVO_D1MODE_VIEWPORT_SIZE) * 4;
+    const rex::u32 height = rex::ppc::MMIOLoad32(viewport) & 0xFFF;
+    const auto wait_for = [&](bool blank) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < deadline) {
+        if ((rex::ppc::MMIOLoad32(counter) >= height) == blank) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (int frame = 0; frame < 3; ++frame) {
+      CHECK(wait_for(false));
+      CHECK(wait_for(true));
+    }
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
 REX_TEST_CASE("The fixed registers report the display mode and canned values", "[gpu]") {
   rex::VideoMode mode;
   mode.width = 1920;

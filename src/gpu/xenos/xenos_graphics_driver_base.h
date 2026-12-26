@@ -31,6 +31,7 @@
 #include <rex/types.h>
 #include <rex/xenos/register.h>
 #include <rex/settings_registry.h>
+#include "gpu/xenos/display_scan.h"
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
@@ -172,6 +173,8 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   static inline GraphicsSettings* provided_settings = nullptr;
   std::atomic<bool> vsync_worker_running_;
   ScopeGuard vsync_worker_thread_;
+  /** Written by the vsync thread, read for D1MODE_V_COUNTER. */
+  DisplayScan display_scan_;
 
   xenos::RegisterFile register_file_;
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;

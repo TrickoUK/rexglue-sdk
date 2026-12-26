@@ -179,6 +179,7 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
       DeliverVblanks(
           Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
           [this] { MarkVblank(); }, [this] { return vsync_worker_running_.load(); });
+      display_scan_.Publish(last_frame_time, interval_ticks);
       const u64 current_time = Clock::QueryGuestTickCount();
       const u64 next_time = last_frame_time + interval_ticks;
       const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
@@ -205,6 +206,7 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
 void XenosGraphicsDriverBase::DetachTitle() {
   vsync_worker_running_ = false;
   vsync_worker_thread_ = ScopeGuard();
+  display_scan_.Reset();
 
   if (command_processor_) {
     command_processor_->Shutdown();
@@ -240,6 +242,12 @@ u32 XenosGraphicsDriverBase::ReadRegister(u32 r) {
     return 0;
   }
 
+  if (r == static_cast<u32>(xenos::Register::D1MODE_V_COUNTER) && IsScanLineCounterOn()) {
+    if (const auto line =
+            display_scan_.Read(Clock::QueryGuestTickCount(), title_info_.video_mode.height)) {
+      return *line;
+    }
+  }
   if (const auto fixed = xenos::ReadFixedRegister(r, title_info_.video_mode)) {
     return *fixed;
   }

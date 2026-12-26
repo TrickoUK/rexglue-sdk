@@ -29,6 +29,8 @@
 #include <rex/title.h>
 #include <rex/utility.h>
 
+#include "gpu/xenos/display_scan.h"
+
 namespace rex::gpu {
 
 struct GraphicsSystem::State {
@@ -81,6 +83,8 @@ struct GraphicsSystem::State {
   [[nodiscard]] Result<void> StartNullVblanks(IGuestInterrupts& interrupts, f64 refresh_rate_hz);
 
   std::atomic<u64> null_vblanks{0};
+  /** Written by the null vblank thread, read for D1MODE_V_COUNTER. */
+  DisplayScan display_scan;
   /** Declared last, so the thread stops before the state it reads goes away. */
   ScopeGuard null_vblank_thread;
 };

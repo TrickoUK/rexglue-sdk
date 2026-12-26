@@ -101,6 +101,12 @@ u32 GraphicsSystem::State::ReadNullRegister(u32 index) {
   if (memory == nullptr || index >= null_registers.size()) {
     return 0;
   }
+  if (index == static_cast<u32>(xenos::Register::D1MODE_V_COUNTER) && IsScanLineCounterOn()) {
+    if (const auto line =
+            display_scan.Read(Clock::QueryGuestTickCount(), title_info.video_mode.height)) {
+      return *line;
+    }
+  }
   if (const auto fixed = xenos::ReadFixedRegister(index, title_info.video_mode)) {
     return *fixed;
   }
@@ -177,6 +183,7 @@ void GraphicsSystem::DetachTitle() {
     state_->driver->DetachTitle();
   } else {
     state_->null_vblank_thread.Reset();
+    state_->display_scan.Reset();
     state_->memory = nullptr;
   }
 }
@@ -217,6 +224,7 @@ Result<void> GraphicsSystem::State::StartNullVblanks(IGuestInterrupts& interrupt
                 }
               },
               [&] { return !stop.stop_requested(); });
+          display_scan.Publish(last_frame_time, interval_ticks);
           const u64 current_time = Clock::QueryGuestTickCount();
           if (current_time - report_start >= report_ticks) {
             const u64 count = null_vblanks.load(std::memory_order_relaxed);
