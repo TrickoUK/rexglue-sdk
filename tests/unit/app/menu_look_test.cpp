@@ -395,6 +395,11 @@ struct StatusLines {
   bool on = true;
 };
 
+/** Gives the accent its default back when it ends. */
+struct AccentRestore {
+  ~AccentRestore() { (void)rex::launch::GetLaunchMenu().GetSettings().accent.Reset(); }
+};
+
 }  // namespace
 
 REX_TEST_CASE("menu look: the main menu fits with every row focused", "[app][menu_look]") {
@@ -544,9 +549,7 @@ REX_TEST_CASE("menu look: the accent colour can always be read", "[app][menu_loo
 
 REX_TEST_CASE("menu look: light and dark accents, and the other screens", "[app][menu_look]") {
   auto& accent = rex::launch::GetLaunchMenu().GetSettings().accent;
-  const struct Restore {
-    ~Restore() { (void)rex::launch::GetLaunchMenu().GetSettings().accent.Reset(); }
-  } restore;
+  const AccentRestore restore;
   rex::launch::GetLaunchMenu().SetAccent("#102030");
   CHECK(rex::ui::GetMenuStyle().accent == IM_COL32(0x10, 0x20, 0x30, 255));
   const ImVec2 size(1280, 720);
@@ -601,6 +604,7 @@ REX_TEST_CASE("menu preview", "[.menu_preview]") {
   // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing sets the environment meanwhile
   const char* list = std::getenv("REX_MENU_PREVIEW");
   REQUIRE(list != nullptr);
+  const AccentRestore restore;
   auto& accent = rex::launch::GetLaunchMenu().GetSettings().accent;
   std::vector<LaunchRow> rows;
   rows.push_back(Row("Save set", "Game", {"Main save", "New save"}, 0));
@@ -622,5 +626,4 @@ REX_TEST_CASE("menu preview", "[.menu_preview]") {
     content.info.resize(1);
     CheckMenu(line.substr(0, first), ImVec2(1280, 720), state, std::move(content), page);
   }
-  (void)accent.Reset();
 }
