@@ -306,6 +306,14 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
   }
 }
 
+u32 XMADecoder::CountDecoders() {
+  u32 count = 0;
+  for (XMAContext& context : contexts_) {
+    count += context.HasDecoder() ? 1 : 0;
+  }
+  return count;
+}
+
 void XMADecoder::LogStats() {
   if (!options_.stats) {
     return;
