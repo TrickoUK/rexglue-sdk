@@ -91,6 +91,9 @@ class XMADecoder {
   /** Logs the stats of every context that did work since its last line (apu.xma_stats). */
   void LogStats();
 
+  /** Number of contexts that hold an FFmpeg decoder. */
+  u32 CountDecoders();
+
   bool IsPaused() const { return paused_; }
   void Pause();
   void Resume();

@@ -284,6 +284,8 @@ class XMAContext {
   u32 GetID() const { return id_; }
   u32 GetGuestPtr() const { return guest_ptr_; }
   bool IsAllocated() { return is_allocated_.load(std::memory_order_acquire); }
+  /** Whether the context holds an FFmpeg decoder: from a stream's first frame to Clear or Release. */
+  bool HasDecoder();
   bool IsEnabled() { return is_enabled_.load(std::memory_order_acquire); }
 
   void SetAllocated(bool is_allocated) {
@@ -402,7 +404,8 @@ class XMAContext {
 
   AVPacket* av_packet_ = nullptr;
   AVCodec* av_codec_ = nullptr;
-  AVCodecContext* av_context_ = nullptr;
+  AVCodecContext* av_context_ = nullptr; /**< Null while no stream is open (lazy). */
+  bool keeps_decoder_ = false;           /**< REX_XMA_LAZY_DECODER=0 */
   AVFrame* av_frame_ = nullptr;
 
   /** Holds two packets of data for split frame handling. */

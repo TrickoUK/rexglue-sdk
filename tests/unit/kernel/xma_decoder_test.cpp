@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -28,6 +29,7 @@
 #include <rex/ppc/mmio.h>
 #include <rex/kernel/title_runtime.h>
 
+#include "../../scoped_env.h"
 #include "../kernel/kernel_fixture.h"
 #include "kernel/title_state.h"
 
@@ -1050,4 +1052,180 @@ REX_TEST_CASE("An XMA frame keeps its channels when the title changes them befor
   after = run.Kick();
   const std::vector<rex::u8> output(run.Output(), run.Output() + 512);
   CHECK(output == std::vector<rex::u8>(512, 0));
+}
+
+namespace {
+
+constexpr rex::u32 kClearBase = 0x06A0 * 4;
+
+// Made-up noise bits as the frames of one packet. Few seeds give frames FFmpeg decodes to sound,
+// so the tests name theirs and check that there is sound.
+void PutNoisePacket(rex::u8* packet, rex::u32 seed, rex::u32 frame_count, rex::u8 skip,
+                    bool stereo) {
+  constexpr rex::u32 kFrameBits = 2000;
+  PutPacketHeader(packet, 0, skip, true, frame_count);
+  for (rex::u32 bit = 0; bit < frame_count * kFrameBits; ++bit) {
+    seed = seed * 1664525 + 1013904223;
+    PutBits(packet + 4, bit, 1, seed >> 31);
+  }
+  for (rex::u32 i = 0; i < frame_count; ++i) {
+    PutFrame(packet + 4, i * kFrameBits, kFrameBits, i + 1 < frame_count);
+    // Frame header: one subframe (stereo: the same in both channels), no gain, no start or end skip.
+    PutBits(packet + 4, i * kFrameBits + 15, stereo ? 12 : 11, stereo ? 0x800 : 0);
+  }
+}
+
+// A stream of input buffer 0 for one context, and the output buffer of that context.
+struct Voice {
+  rex::u32 context = 0;
+  rex::u32 output = 0;
+  rex::u32 first_packet = 0;
+  bool stereo = false;
+};
+
+constexpr rex::u32 kVoiceBlocks = 28;
+
+Voice MakeVoice(StreamFixture& f, rex::u32 first_packet, bool stereo) {
+  Voice voice{f.decoder->AllocateContext(),
+              f.memory->SystemHeapAlloc(kVoiceBlocks * 256, 256, rex::kernel::kSystemHeapPhysical),
+              first_packet, stereo};
+  REQUIRE(voice.context != 0);
+  REQUIRE(voice.output != 0);
+  return voice;
+}
+
+std::vector<rex::u8> Play(StreamFixture& f, const Voice& voice, rex::u32 packets) {
+  auto* output = f.memory->TranslateVirtual<rex::u8*>(voice.output);
+  std::memset(output, 0, kVoiceBlocks * 256);
+  const std::array<rex::u8, 64> zeros{};
+  rex::kernel::XMA_CONTEXT_DATA data(zeros.data());
+  data.input_buffer_0_ptr = f.memory->GetPhysicalAddress(f.buffers[0]);
+  data.input_buffer_0_packet_count = packets;
+  data.input_buffer_0_valid = 1;
+  data.input_buffer_1_ptr = f.memory->GetPhysicalAddress(f.buffers[1]);
+  data.input_buffer_1_packet_count = packets;  // Not valid yet, GoOn fills it.
+  data.input_buffer_read_offset = voice.first_packet * kPacketBits + kHeaderBits;
+  data.output_buffer_ptr = f.memory->GetPhysicalAddress(voice.output);
+  data.output_buffer_block_count = kVoiceBlocks;
+  data.output_buffer_valid = 1;
+  data.subframe_decode_count = 1;
+  data.sample_rate = 3;
+  data.is_stereo = voice.stereo;
+  data.Store(f.memory->TranslateVirtual<rex::u8*>(voice.context));
+  REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
+  f.decoder->BlockOnContext(voice.context, false);
+  return {output, output + kVoiceBlocks * 256};
+}
+
+// Goes on with a stream whose packets end in input buffer 0: the title fills input buffer 1.
+std::vector<rex::u8> GoOn(StreamFixture& f, const Voice& voice) {
+  auto* guest = f.memory->TranslateVirtual<rex::u8*>(voice.context);
+  rex::kernel::XMA_CONTEXT_DATA data(guest);
+  REQUIRE(data.current_buffer == 1);
+  data.input_buffer_1_valid = 1;
+  data.output_buffer_valid = 1;
+  data.Store(guest);
+  REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
+  f.decoder->BlockOnContext(voice.context, false);
+  const auto* output = f.memory->TranslateVirtual<rex::u8*>(voice.output);
+  return {output, output + kVoiceBlocks * 256};
+}
+
+void Clear(StreamFixture& f, const Voice& voice) {
+  REQUIRE(f.decoder->SignalContext(kClearBase, f.memory->GetPhysicalAddress(voice.context)));
+}
+
+}  // namespace
+
+REX_TEST_CASE("An XMA context has a decoder only while a stream uses it", "[kernel][xma]") {
+  for (const bool lazy : {true, false}) {
+    INFO("lazy " << lazy);
+    rex::test::ScopedEnv env("REX_XMA_LAZY_DECODER", lazy ? "1" : "0");
+    StreamFixture f(true);
+    const Voice voice = MakeVoice(f, 0, false);
+    PutNoisePacket(f.Packet(0, 0), 32, 2, 0, false);
+    const rex::u32 idle = f.decoder->CountDecoders();
+    CHECK((lazy ? idle == 0 : idle > 1));
+
+    Play(f, voice, 1);
+    CHECK(f.decoder->CountDecoders() == (lazy ? 1 : idle));
+    Clear(f, voice);
+    CHECK(f.decoder->CountDecoders() == idle);
+    Clear(f, voice);
+    CHECK(f.decoder->CountDecoders() == idle);
+
+    Play(f, voice, 1);
+    CHECK(f.decoder->CountDecoders() == (lazy ? 1 : idle));
+    f.decoder->ReleaseContext(voice.context);
+    CHECK(f.decoder->CountDecoders() == idle);
+  }
+}
+
+// A 5.1 stream is three stereo contexts, each on every third packet of the same input buffer.
+REX_TEST_CASE("XMA streams sound the same after a restart and with a decoder kept per context",
+              "[kernel][xma]") {
+  constexpr rex::u32 kPairs = 3;
+  constexpr std::array<rex::u32, kPairs> kStereoSeeds{1594, 1833, 4518};
+  constexpr rex::u32 kMonoSeed = 32;
+  std::array<std::vector<std::vector<rex::u8>>, 2> sound;
+  for (const bool lazy : {true, false}) {
+    INFO("lazy " << lazy);
+    rex::test::ScopedEnv env("REX_XMA_LAZY_DECODER", lazy ? "1" : "0");
+    StreamFixture f(true);
+    std::vector<Voice> pairs;
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      pairs.push_back(MakeVoice(f, i, true));
+    }
+    std::vector<std::vector<rex::u8>>& out = sound[lazy ? 1 : 0];
+
+    const auto play_surround = [&] {
+      for (rex::u32 i = 0; i < kPairs; ++i) {
+        PutNoisePacket(f.Packet(0, i), kStereoSeeds[i], 2, kPairs - 1, true);
+        PutNoisePacket(f.Packet(0, i + kPairs), kStereoSeeds[i] + 1000000, 2, kPairs - 1, true);
+      }
+      for (const Voice& pair : pairs) {
+        out.push_back(Play(f, pair, 2 * kPairs));
+        // Three frames of 8 blocks: the fourth waits for the next one (start padding).
+        CHECK(std::ranges::count_if(out.back(), [](rex::u8 b) { return b != 0; }) > 12 * 256);
+        CHECK(std::ranges::all_of(out.back().begin() + 24 * 256, out.back().end(),
+                                  [](rex::u8 b) { return b == 0; }));
+      }
+    };
+    play_surround();
+    for (const Voice& pair : pairs) {
+      Clear(f, pair);
+    }
+    play_surround();
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      INFO("pair " << i);
+      CHECK(out[i] == out[kPairs + i]);
+    }
+    CHECK(out[0] != out[1]);
+    CHECK(out[1] != out[2]);
+
+    // The same streams in two kicks each, the contexts taking turns, as a title streams them.
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      Clear(f, pairs[i]);
+      std::memcpy(f.Packet(1, i), f.Packet(0, i + kPairs), kPacketBytes);
+    }
+    for (const Voice& pair : pairs) {
+      Play(f, pair, kPairs);
+    }
+    CHECK(f.decoder->CountDecoders() >= kPairs);
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      INFO("pair " << i);
+      CHECK(GoOn(f, pairs[i]) == out[i]);
+    }
+
+    // The same context goes on with a mono stream, first without a Clear and then after one.
+    Voice mono = pairs[0];
+    mono.stereo = false;
+    PutNoisePacket(f.Packet(0, 0), kMonoSeed, 2, 0, false);
+    out.push_back(Play(f, mono, 1));
+    CHECK(std::ranges::any_of(out.back(), [](rex::u8 b) { return b != 0; }));
+    Clear(f, mono);
+    out.push_back(Play(f, mono, 1));
+    CHECK(out[out.size() - 1] == out[out.size() - 2]);
+  }
+  CHECK(sound[0] == sound[1]);
 }

@@ -82,13 +82,18 @@ int XMAContext::Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr) 
     REXAPU_FAIL(1, "XMAContext {}: Codec not found", id);
   }
 
-  av_context_ = avcodec_alloc_context3(av_codec_);
-  if (!av_context_) {
-    REXAPU_FAIL(1, "XMAContext {}: Couldn't allocate context", id);
-  }
+  // An FFmpeg decoder takes about half a megabyte, so a context has one only while a stream uses it.
+  // With REX_XMA_LAZY_DECODER=0 every context gets one here and keeps one (kill switch).
+  keeps_decoder_ = !ReadEnvSwitch("REX_XMA_LAZY_DECODER");
+  if (keeps_decoder_) {
+    av_context_ = avcodec_alloc_context3(av_codec_);
+    if (!av_context_) {
+      REXAPU_FAIL(1, "XMAContext {}: Couldn't allocate context", id);
+    }
 
-  av_context_->channels = 0;
-  av_context_->sample_rate = 0;
+    av_context_->channels = 0;
+    av_context_->sample_rate = 0;
+  }
 
   av_frame_ = av_frame_alloc();
   if (!av_frame_) {
@@ -215,6 +220,11 @@ bool XMAContext::WaitIdle(bool poll) {
   return true;
 }
 
+bool XMAContext::HasDecoder() {
+  std::lock_guard<std::mutex> lock(lock_);
+  return av_context_ != nullptr;
+}
+
 void XMAContext::Clear() {
   std::lock_guard<std::mutex> lock(lock_);
   REXAPU_DEV("XMAContext: reset context {}", GetID());
@@ -239,7 +249,11 @@ void XMAContext::ClearLocked(XMA_CONTEXT_DATA* data) {
 }
 
 void XMAContext::ResetDecoderState() {
-  if (av_context_) {
+  if (!keeps_decoder_) {
+    // The frame holds a buffer of the decoder.
+    av_frame_unref(av_frame_);
+    avcodec_free_context(&av_context_);
+  } else if (av_context_) {
     av_context_->sample_rate = 0;
     av_context_->channels = 0;
   }
@@ -546,12 +560,16 @@ int XMAContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
   sample_rate = GetSampleRate(sample_rate);
 
   u32 channels = is_two_channel ? 2 : 1;
-  if (av_context_->sample_rate != sample_rate ||
+  if (!av_context_ || av_context_->sample_rate != sample_rate ||
       av_context_->channels != static_cast<int>(channels)) {
     REXAPU_DEV("XMAContext {}: Codec reinit, rate {} to {}, channels {} to {}", GetID(),
-               av_context_->sample_rate, sample_rate, av_context_->channels, channels);
+               av_context_ ? av_context_->sample_rate : 0, sample_rate,
+               av_context_ ? av_context_->channels : 0, channels);
     avcodec_free_context(&av_context_);
     av_context_ = avcodec_alloc_context3(av_codec_);
+    if (!av_context_) {
+      REXAPU_FAIL(-1, "XMAContext {}: Couldn't allocate context", GetID());
+    }
 
     av_context_->sample_rate = sample_rate;
     av_context_->channels = static_cast<int>(channels);
@@ -782,7 +800,7 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
     carry_valid_ = false;
   }
   PreparePacket(packet_info.current_frame_size, padding_start);
-  const bool decoded = DecodePacket(av_context_, av_packet_, av_frame_);
+  const bool decoded = av_context_ && DecodePacket(av_context_, av_packet_, av_frame_);
   if (decoded) {
     ++stats_.frames_decoded;
     ConvertFrame(reinterpret_cast<const u8**>(&av_frame_->data), static_cast<bool>(data->is_stereo),
