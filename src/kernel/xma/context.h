@@ -404,7 +404,7 @@ class XMAContext {
 
   AVPacket* av_packet_ = nullptr;
   AVCodec* av_codec_ = nullptr;
-  AVCodecContext* av_context_ = nullptr; /**< Null while no stream is open. */
+  AVCodecContext* av_context_ = nullptr; /**< Null while no stream is open (lazy). */
   bool keeps_decoder_ = false;           /**< REX_XMA_LAZY_DECODER=0 */
   AVFrame* av_frame_ = nullptr;
 

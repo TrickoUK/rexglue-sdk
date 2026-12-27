@@ -1102,6 +1102,8 @@ std::vector<rex::u8> Play(StreamFixture& f, const Voice& voice, rex::u32 packets
   data.input_buffer_0_ptr = f.memory->GetPhysicalAddress(f.buffers[0]);
   data.input_buffer_0_packet_count = packets;
   data.input_buffer_0_valid = 1;
+  data.input_buffer_1_ptr = f.memory->GetPhysicalAddress(f.buffers[1]);
+  data.input_buffer_1_packet_count = packets;  // Not valid yet, GoOn fills it.
   data.input_buffer_read_offset = voice.first_packet * kPacketBits + kHeaderBits;
   data.output_buffer_ptr = f.memory->GetPhysicalAddress(voice.output);
   data.output_buffer_block_count = kVoiceBlocks;
@@ -1112,6 +1114,20 @@ std::vector<rex::u8> Play(StreamFixture& f, const Voice& voice, rex::u32 packets
   data.Store(f.memory->TranslateVirtual<rex::u8*>(voice.context));
   REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
   f.decoder->BlockOnContext(voice.context, false);
+  return {output, output + kVoiceBlocks * 256};
+}
+
+// Goes on with a stream whose packets end in input buffer 0: the title fills input buffer 1.
+std::vector<rex::u8> GoOn(StreamFixture& f, const Voice& voice) {
+  auto* guest = f.memory->TranslateVirtual<rex::u8*>(voice.context);
+  rex::kernel::XMA_CONTEXT_DATA data(guest);
+  REQUIRE(data.current_buffer == 1);
+  data.input_buffer_1_valid = 1;
+  data.output_buffer_valid = 1;
+  data.Store(guest);
+  REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
+  f.decoder->BlockOnContext(voice.context, false);
+  const auto* output = f.memory->TranslateVirtual<rex::u8*>(voice.output);
   return {output, output + kVoiceBlocks * 256};
 }
 
@@ -1171,6 +1187,8 @@ REX_TEST_CASE("XMA streams sound the same after a restart and with a decoder kep
         out.push_back(Play(f, pair, 2 * kPairs));
         // Three frames of 8 blocks: the fourth waits for the next one (start padding).
         CHECK(std::ranges::count_if(out.back(), [](rex::u8 b) { return b != 0; }) > 12 * 256);
+        CHECK(std::ranges::all_of(out.back().begin() + 24 * 256, out.back().end(),
+                                  [](rex::u8 b) { return b == 0; }));
       }
     };
     play_surround();
@@ -1184,6 +1202,20 @@ REX_TEST_CASE("XMA streams sound the same after a restart and with a decoder kep
     }
     CHECK(out[0] != out[1]);
     CHECK(out[1] != out[2]);
+
+    // The same streams in two kicks each, the contexts taking turns, as a title streams them.
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      Clear(f, pairs[i]);
+      std::memcpy(f.Packet(1, i), f.Packet(0, i + kPairs), kPacketBytes);
+    }
+    for (const Voice& pair : pairs) {
+      Play(f, pair, kPairs);
+    }
+    CHECK(f.decoder->CountDecoders() >= kPairs);
+    for (rex::u32 i = 0; i < kPairs; ++i) {
+      INFO("pair " << i);
+      CHECK(GoOn(f, pairs[i]) == out[i]);
+    }
 
     // The same context goes on with a mono stream, first without a Clear and then after one.
     Voice mono = pairs[0];
