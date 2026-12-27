@@ -234,6 +234,10 @@ Reading the dumps: clean `xma/` files and a noisy `guest_client` file point at t
 
 ## Fix kill switches
 
+`REX_XMA_LAZY_DECODER=0` (environment): an FFmpeg decoder for each of the 320 contexts from the start, as before 2026-12-27. By
+default a context has one from a stream's first frame to Clear or Release. Each takes 469 KB, and Blur used about 110 of the 320 in 10 minutes: its
+process is 163 MB smaller after 10 minutes of races. A 5.1 stream is three stereo contexts. Sound compared in Blur and Split/Second (6 channel host mix, on and off).
+
 `apu.xma_substream_skip`, `apu.xma_split_header`, `apu.xma_drain_frame`, `apu.pace_render_callbacks`
 (all default `true`).
 Tests: `tests/unit/kernel/xma_decoder_test.cpp` ("keeps its stream across the input buffer
