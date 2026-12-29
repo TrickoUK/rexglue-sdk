@@ -426,6 +426,19 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |
 | `title.required_update` | `string` | `""` | locked in game | The title update the recompiled code was built against, as the player should see it named, such as "Title Update 2 (XEX 1.0.2.0)". The screen that stops a launch with game files that do not match names it. Empty: the screen gives a generic message. |
 
+### saves
+
+Programs that derive from `TitleApp` use these settings. Declared by `SaveSettings` in `rexbase`. See [Central Save Folder](../filesystem/folders-and-storage.md#central-save-folder).
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `saves.root` | `path` | `""` | locked in game | One folder for the saves of every game, as `<root>/<game>/<profile>`. When empty, the first line of `saves.root_file` is used, and with neither the saves stay in `app.user_root`. |
+| `saves.root_file` | `path` | `"~/.xr-saves-root"` | locked in game | Text file whose first line is the `saves.root` of every game. `~/` is the home folder. Empty reads no file. |
+| `saves.game_name` | `string` | `""` | locked in game | Name of the game's folder under `saves.root`. When empty, it is `app.name`. |
+| `saves.active` | `string` | `""` | locked in game | Save set to use at this start, by ID or name. When empty, the active one is kept. |
+| `saves.default_player_name_file` | `path` | `"~/.xr-default-username"` | locked in game | Text file whose first line is the player name of new saves in every game, in place of `User`. |
+| `saves.player_name_editable` | `bool` | `false` | locked in game | Set by a title that was tested with a changed player name. The name of a save set already played can then be changed. |
+
 ### ui
 
 Every program has these settings. Declared by [`UISettings`](../devices/ui.md).

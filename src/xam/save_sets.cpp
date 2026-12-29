@@ -18,6 +18,7 @@
 #include <ctime>
 #include <format>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -46,6 +47,9 @@ constexpr std::string_view kStoreFile = "store.toml";
 constexpr std::string_view kSwitchFile = "switch.toml";
 constexpr std::string_view kSetFile = "set.toml";
 constexpr std::string_view kDataDir = "data";
+constexpr std::string_view kCentralStateFile = "central.toml";  // in the user folder's saves/
+constexpr std::string_view kProfileFile = "profile.toml";       // set.toml of a central set
+constexpr std::string_view kAchievementsDir = "achievements";
 constexpr std::string_view kLockFile = ".lock";
 constexpr std::string_view kTmpPrefix = ".tmp-";
 constexpr std::string_view kBackupsDir = "backups";
@@ -163,6 +167,35 @@ std::string FirstCharacters(std::string_view text, size_t count) {
 
 // ---- files ----
 
+void FlushTree(const std::filesystem::path& path);
+
+// A move between file systems (the central folder may be on another drive): copied beside the
+// target, flushed and renamed into place before the source goes.
+std::error_code MoveAcross(const std::filesystem::path& from, const std::filesystem::path& to) {
+  std::filesystem::path copy = to;
+  copy += ".moving";
+  std::error_code ec;
+  std::filesystem::remove_all(copy, ec);
+  std::filesystem::copy(
+      from, copy,
+      std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks, ec);
+  if (!ec) {
+    FlushTree(copy);
+    std::filesystem::rename(copy, to, ec);
+  }
+  if (ec) {
+    std::error_code removed;
+    std::filesystem::remove_all(copy, removed);
+    return ec;
+  }
+  std::filesystem::remove_all(from, ec);
+  if (ec) {
+    REXSYS_WARN("save sets: '{}' was copied to '{}' and cannot be removed, {}",
+                rex::string::PathToUTF8(from), rex::string::PathToUTF8(to), ec.message());
+  }
+  return {};
+}
+
 std::error_code RenameNow(const std::filesystem::path& from, const std::filesystem::path& to) {
   std::error_code ec;
   std::filesystem::create_directories(to.parent_path(), ec);
@@ -183,6 +216,9 @@ std::error_code RenameNow(const std::filesystem::path& from, const std::filesyst
 #else
     (void)deadline;
 #endif
+    if (moved == std::errc::cross_device_link) {
+      return MoveAcross(from, to);
+    }
     return moved;
   }
 }
@@ -242,6 +278,10 @@ std::optional<toml::table> ReadToml(const std::filesystem::path& path, std::stri
 // Makes a tree durable before it is renamed into place: every file and folder, the folders last.
 void FlushTree(const std::filesystem::path& path) {
   std::error_code ec;
+  if (std::filesystem::is_regular_file(path, ec)) {
+    (void)platform::detail::FlushHostEntry(path);
+    return;
+  }
   std::vector<std::filesystem::path> folders{path};
   const std::filesystem::recursive_directory_iterator end;
   for (std::filesystem::recursive_directory_iterator it(path, ec); !ec && it != end;
@@ -641,6 +681,10 @@ std::filesystem::path HeaderFileOf(const SaveTree& tree, u32 title_id, std::stri
       xam::detail::kGameContentHeaderDirName, kSavedGameDir, std::string(name) + ".header");
 }
 
+std::filesystem::path StagingOf(const SaveTree& tree) {
+  return tree.staging.empty() ? tree.backups / "staging" : tree.staging;
+}
+
 // Replaces the save `data` names with the package's files, keeping the old one under
 // `backup_dir`. Sets `backup` when there was an old save.
 Result<void> ImportOnePackage(filesystem::IFileSystemFactory& files,
@@ -667,7 +711,7 @@ Result<void> ImportOnePackage(filesystem::IFileSystemFactory& files,
   };
 
   // Extracted outside the save tree, so a half written folder is never listed as a save.
-  const std::filesystem::path staging = NewStampedPath(tree.backups / "staging");
+  const std::filesystem::path staging = NewStampedPath(StagingOf(tree));
   std::error_code ec;
   const rex::ScopeGuard remove_staging([&staging] {
     std::error_code removed;
@@ -920,7 +964,13 @@ std::vector<xam::SaveImportEntry> ImportSavePackages(
   const std::filesystem::path title_backups = tree.backups / std::format("{:08X}", title_id);
   std::optional<std::filesystem::path> backup_dir;
   std::optional<std::filesystem::path> done_dir;
-  RemoveStale(tree.backups / "staging", "");
+  RemoveStale(StagingOf(tree), "");
+  const rex::ScopeGuard remove_staging([&tree] {
+    if (!tree.staging.empty()) {
+      std::error_code removed;
+      std::filesystem::remove(tree.staging, removed);  // only when empty
+    }
+  });
   // The saves imported in this run, name and file: two profiles' saves share a name.
   std::vector<std::pair<std::string, std::filesystem::path>> taken;
   bool changed = false;
@@ -1103,6 +1153,61 @@ void ConsumeImported(const std::filesystem::path& source, u32 title_id,
   }
 }
 
+// ---- the central folder ----
+
+namespace {
+
+std::string RandomId() {
+  std::random_device random;
+  return std::format("{:08x}{:08x}", random(), random());
+}
+
+// What this machine knows of its central sets, in saves/central.toml of the user folder: another
+// machine that shares the central folder may play another set.
+struct CentralState {
+  std::string origin; /**< This user folder, in the sets copied from it. */
+  std::string folder; /**< The central folder, for messages. */
+  std::string active;
+  std::string active_folder;
+  bool copied = false; /**< The sets of the user folder are in the central one. */
+};
+
+Result<void> WriteCentralState(const std::filesystem::path& root, const CentralState& state) {
+  toml::table table;
+  table.insert("format", kFormat);
+  table.insert("origin", state.origin);
+  table.insert("folder", state.folder);
+  table.insert("active", state.active);
+  table.insert("active_folder", state.active_folder);
+  table.insert("copied", state.copied);
+  return WriteText(SavesDirOf(root) / kCentralStateFile, TomlText(table));
+}
+
+// Empty when there is none yet.
+Result<std::optional<CentralState>> ReadCentralState(const std::filesystem::path& root) {
+  const std::filesystem::path file = SavesDirOf(root) / kCentralStateFile;
+  if (!Exists(file)) {
+    return std::optional<CentralState>();
+  }
+  std::string why;
+  const std::optional<toml::table> table = ReadToml(file, &why);
+  if (!table) {
+    // Taken as missing, the sets of the user folder would be copied a second time.
+    return Err<std::optional<CentralState>>(
+        ErrorCategory::kFormat,
+        std::format("'{}' cannot be read ({})", rex::string::PathToUTF8(file), why));
+  }
+  CentralState state;
+  state.origin = (*table)["origin"].value_or<std::string>("");
+  state.folder = (*table)["folder"].value_or<std::string>("");
+  state.active = (*table)["active"].value_or<std::string>("");
+  state.active_folder = (*table)["active_folder"].value_or<std::string>("");
+  state.copied = (*table)["copied"].value_or(false);
+  return std::optional<CentralState>(std::move(state));
+}
+
+}  // namespace
+
 // ---- the store ----
 
 SaveSetStore::SaveSetStore(std::filesystem::path root, platform::InstanceLock lock)
@@ -1111,11 +1216,57 @@ SaveSetStore::SaveSetStore(std::filesystem::path root, platform::InstanceLock lo
 SaveSetStore::~SaveSetStore() = default;
 
 std::filesystem::path SaveSetStore::SavesDir() const {
-  return SavesDirOf(root_);
+  return IsCentral() ? central_ : SavesDirOf(root_);
+}
+
+std::filesystem::path SaveSetStore::DirOf(const SetInfo& info) const {
+  return SavesDir() / rex::string::to_path(info.folder);
 }
 
 std::filesystem::path SaveSetStore::SetDir(std::string_view id) const {
-  return SavesDir() / std::string(id);
+  if (IsCentral()) {
+    for (const SetInfo& info : sets_) {
+      if (info.id == id) {
+        return DirOf(info);
+      }
+    }
+  }
+  return SavesDir() / rex::string::to_path(id);
+}
+
+std::filesystem::path SaveSetStore::SetFile(const std::filesystem::path& dir) const {
+  return dir / (IsCentral() ? kProfileFile : kSetFile);
+}
+
+std::filesystem::path SaveSetStore::FilesDir(const SetInfo& info) const {
+  if (IsCentral()) {
+    return DirOf(info);
+  }
+  return info.id == active_ ? root_ : DirOf(info) / kDataDir;
+}
+
+std::filesystem::path SaveSetStore::NewFilesDir(const std::filesystem::path& dir) const {
+  return IsCentral() ? dir : dir / kDataDir;
+}
+
+std::filesystem::path SaveSetStore::NewSetDir(std::string_view id, std::string_view name,
+                                              std::string_view own) const {
+  if (!IsCentral()) {
+    return SetDir(id);
+  }
+  const std::string base = platform::SanitizeFolderName(name, "Profile");
+  const std::vector<std::string> taken = ListNames(central_);
+  std::string folder = base;
+  // Ignoring case: the folder may be synchronised to a host that does.
+  for (int n = 2; std::ranges::any_of(taken,
+                                      [&](const std::string& other) {
+                                        return other != own &&
+                                               rex::string::utf8_equal_case(other, folder);
+                                      });
+       ++n) {
+    folder = std::format("{} ({})", base, n);
+  }
+  return central_ / rex::string::to_path(folder);
 }
 
 bool SaveSetStore::HasPendingSwitch(const std::filesystem::path& user_root) {
@@ -1133,7 +1284,8 @@ Result<bool> SaveSetStore::FinishPendingSwitch(const std::filesystem::path& user
 
 Result<std::unique_ptr<SaveSetStore>> SaveSetStore::Open(const std::filesystem::path& user_root,
                                                          f64 lock_wait_seconds,
-                                                         std::string_view default_player_name) {
+                                                         std::string_view default_player_name,
+                                                         const std::filesystem::path& central) {
   using Store = std::unique_ptr<SaveSetStore>;
   if (user_root.empty()) {
     return Err<Store>(ErrorCategory::kConfig, "there is no user folder (app.user_root)");
@@ -1142,6 +1294,13 @@ Result<std::unique_ptr<SaveSetStore>> SaveSetStore::Open(const std::filesystem::
   Store store(new SaveSetStore(user_root, std::move(lock)));
   if (CheckPlayerName(default_player_name).empty()) {
     store->default_player_name_ = TrimName(default_player_name);
+  }
+  if (!central.empty()) {
+    store->central_ = central;
+    if (auto opened = store->OpenCentral(); !opened) {
+      return Err<Store>(opened.error());
+    }
+    return store;
   }
   if (auto finished = FinishLocked(user_root); !finished) {
     return Err<Store>(finished.error());
@@ -1154,6 +1313,9 @@ Result<std::unique_ptr<SaveSetStore>> SaveSetStore::Open(const std::filesystem::
 }
 
 std::string SaveSetStore::NewId() const {
+  if (IsCentral()) {
+    return RandomId();  // another machine may make a set in the same second
+  }
   const std::string stamp = FormatTime(LocalTime(std::time(nullptr)), "%Y%m%d-%H%M%S");
   std::string id = stamp;
   for (int i = 2; Exists(SetDir(id)) || Exists(SavesDir() / (std::string(kTmpPrefix) + id)); ++i) {
@@ -1166,6 +1328,9 @@ Result<void> SaveSetStore::WriteSet(const std::filesystem::path& dir, const SetI
                                     const std::string& extra) const {
   toml::table table;
   table.insert("format", kFormat);
+  if (IsCentral()) {
+    table.insert("id", info.id);
+  }
   table.insert("name", info.name);
   table.insert("created", info.created);
   table.insert("source", info.source);
@@ -1183,11 +1348,26 @@ Result<void> SaveSetStore::WriteSet(const std::filesystem::path& dir, const SetI
   }
   std::string text = TomlText(table);
   text += extra;
-  return WriteText(dir / kSetFile, text);
+  return WriteText(SetFile(dir), text);
 }
 
 Result<void> SaveSetStore::WriteStore(std::string_view active) const {
-  return WriteStoreFile(root_, active);
+  if (!IsCentral()) {
+    return WriteStoreFile(root_, active);
+  }
+  CentralState state;
+  REX_TRY(std::optional<CentralState> before, ReadCentralState(root_));
+  if (before) {
+    state = std::move(*before);
+  }
+  state.folder = rex::string::PathToUTF8(central_);
+  state.active = active;
+  for (const SetInfo& info : sets_) {
+    if (info.id == active) {
+      state.active_folder = info.folder;
+    }
+  }
+  return WriteCentralState(root_, state);
 }
 
 namespace {
@@ -1209,18 +1389,24 @@ std::string SourceNote(std::string_view source, std::string_view note) {
 }
 
 // Reads one set's folder; empty when it is no set (no set.toml, no data/, not the active one).
-std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::string& id,
-                               bool active) {
+// A central one's id is its folder's name until its file gives another.
+std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::string& id, bool active,
+                               bool central = false) {
   SetInfo info;
   info.id = id;
+  info.folder = id;
   info.active = active;
-  const bool has_data = IsDirectory(dir / kDataDir);
+  const bool has_data = central ? !ListSetPaths(dir).empty() : IsDirectory(dir / kDataDir);
   info.data_missing = !active && !has_data;
-  const std::filesystem::path file = dir / kSetFile;
+  const std::filesystem::path file = dir / (central ? kProfileFile : kSetFile);
   if (Exists(file)) {
     std::string why;
     if (const std::optional<toml::table> table = ReadToml(file, &why)) {
       // Read before the name: a set with no name is rewritten from this by Rename.
+      if (const std::string own = (*table)["id"].value_or<std::string>("");
+          central && !own.empty()) {
+        info.id = own;
+      }
       const std::string player = TrimName((*table)["player_name"].value_or<std::string>(""));
       if (CheckPlayerName(player).empty()) {
         info.player_name = player;
@@ -1244,7 +1430,7 @@ std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::stri
     REXSYS_WARN("save sets: '{}' is not read ({}); listed as unnamed",
                 rex::string::PathToUTF8(file), why);
     info.metadata_damaged = true;
-    info.name = std::format("Unnamed save ({})", id);
+    info.name = central ? id : std::format("Unnamed save ({})", id);
     info.created = StampText(id);
     return info;
   }
@@ -1263,8 +1449,12 @@ std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::stri
     }
   }
   info.created = date;
-  info.name = date.empty() ? std::format("Recovered save ({})", id)
-                           : std::format("Recovered save {}", date.substr(0, 16));
+  if (central) {
+    info.name = id;
+  } else {
+    info.name = date.empty() ? std::format("Recovered save ({})", id)
+                             : std::format("Recovered save {}", date.substr(0, 16));
+  }
   info.source = "recovered";
   info.source_note = "recovered";
   return info;
@@ -1275,10 +1465,15 @@ std::optional<SetInfo> ReadSet(const std::filesystem::path& dir, const std::stri
 void SaveSetStore::Reload() {
   sets_.clear();
   for (const std::string& name : ListNames(SavesDir())) {
-    if (!IsSetId(name) || !IsDirectory(SetDir(name))) {
+    const std::filesystem::path dir = SavesDir() / rex::string::to_path(name);
+    if (!(IsCentral() ? name.front() != '.' : IsSetId(name)) || !IsDirectory(dir)) {
       continue;
     }
-    if (std::optional<SetInfo> info = ReadSet(SetDir(name), name, name == active_)) {
+    if (std::optional<SetInfo> info =
+            ReadSet(dir, name, !IsCentral() && name == active_, IsCentral())) {
+      if (IsCentral()) {
+        info->active = info->id == active_;
+      }
       info->played = ReadPlayed(*info);
       // Not a set with files either, though never played: an import from before sets had player
       // names, which would count as played, and so as User, once active.
@@ -1300,6 +1495,11 @@ bool SaveSetStore::ReadPlayed(const SetInfo& info) const {
 }
 
 bool SaveSetStore::HoldsFiles(const SetInfo& info) const {
+  if (IsCentral()) {
+    const std::filesystem::path dir = DirOf(info);
+    return std::ranges::any_of(ListSetPaths(dir),
+                               [&dir](const std::string& name) { return HasFiles(dir / name); });
+  }
   // The active set's files are the live ones, but a cut-off switch may have left some parked.
   if (HasFiles(SetDir(info.id) / kDataDir)) {
     return true;
@@ -1392,6 +1592,203 @@ Result<void> SaveSetStore::Repair() {
   return Ok();
 }
 
+Result<void> SaveSetStore::OpenCentral() {
+  REX_TRY(std::optional<CentralState> known, ReadCentralState(root_));
+  CentralState state = known ? std::move(*known) : CentralState{};
+  Reload();
+  if (!state.active.empty() && sets_.empty()) {
+    return Err(ErrorCategory::kIO,
+               std::format("this game's save sets were in '{}' and '{}' has none. If they are on "
+                           "another drive, connect it; if they were moved, set saves.root to where "
+                           "they are. To start again without them, remove '{}'",
+                           state.folder, rex::string::PathToUTF8(central_),
+                           rex::string::PathToUTF8(SavesDirOf(root_) / kCentralStateFile)));
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(central_, ec);
+  if (ec) {
+    return Err(ErrorCategory::kIO, std::format("cannot create '{}', {}",
+                                               rex::string::PathToUTF8(central_), ec.message()));
+  }
+  RemoveStale(central_, kTmpPrefix);
+  GiveIds();
+  if (!state.copied) {
+    if (state.origin.empty()) {
+      // On disk before the first copy, which carries it: a copy cut off is not made twice.
+      state.origin = RandomId();
+      REX_TRY_VOID(WriteCentralState(root_, state));
+    }
+    REX_TRY_VOID(CopyLocalSets(state.origin));
+    if (state.active.empty()) {
+      state.active = active_;
+    }
+  }
+  active_.clear();
+  Reload();
+  if (sets_.empty()) {
+    SetInfo info = NewSetInfo(NewId(), std::string(kMainSetName), "new", {});
+    const std::filesystem::path dir = NewSetDir(info.id, info.name);
+    REX_TRY_VOID(WriteSet(dir, info, {}));
+    Reload();
+  }
+  // By its id, which a rename on another machine keeps, then by its folder.
+  const SetInfo* playing = nullptr;
+  for (const SetInfo& info : sets_) {
+    if (info.id == state.active) {
+      playing = &info;
+    }
+  }
+  for (const SetInfo& info : sets_) {
+    if (!playing && !state.active_folder.empty() && info.folder == state.active_folder) {
+      playing = &info;
+    }
+  }
+  if (!playing) {
+    playing = &sets_.front();  // the one played last
+    if (!state.active.empty()) {
+      REXSYS_WARN("save sets: the set last played here ('{}') is gone; '{}' is active",
+                  state.active_folder, playing->name);
+    }
+  }
+  const std::string folder = rex::string::PathToUTF8(central_);
+  if (!state.copied || state.active != playing->id || state.active_folder != playing->folder ||
+      state.folder != folder) {
+    state.copied = true;
+    state.folder = folder;
+    state.active = playing->id;
+    state.active_folder = playing->folder;
+    REX_TRY_VOID(Step("the central state"));
+    REX_TRY_VOID(WriteCentralState(root_, state));
+  }
+  active_ = state.active;
+  Reload();
+  REXSYS_INFO("save sets: {} in the central folder '{}'", sets_.size(), folder);
+  return Ok();
+}
+
+void SaveSetStore::GiveIds() {
+  std::vector<std::string> seen;
+  for (const SetInfo& info : std::vector<SetInfo>(sets_)) {
+    const bool taken = std::ranges::find(seen, info.id) != seen.end();
+    const std::filesystem::path file = SetFile(DirOf(info));
+    std::optional<toml::table> table = ReadToml(file, nullptr);
+    seen.push_back(info.id);
+    if (Exists(file) && (!table || (table->contains("id") && !taken))) {
+      continue;  // unreadable: left as it is, until it is renamed
+    }
+    SetInfo named = info;
+    named.id = NewId();
+    Result<void> written = Ok();
+    if (table) {
+      table->insert_or_assign("id", named.id);
+      written = WriteText(file, TomlText(*table));
+    } else {
+      written = WriteSet(DirOf(info), named, {});
+    }
+    if (!written) {
+      REXSYS_WARN("save sets: '{}' not updated, {}", rex::string::PathToUTF8(file),
+                  written.error().GetDescription());
+    }
+  }
+  Reload();
+}
+
+Result<void> SaveSetStore::CopyLocalSets(std::string_view origin) {
+  // Only what is there: a user folder never played from gets no store of its own.
+  const bool any = Exists(SavesDirOf(root_) / kStoreFile) || HasPendingSwitch(root_) ||
+                   HasFiles(root_ / kAchievementsDir) ||
+                   std::ranges::any_of(ListSetPaths(root_), [this](const std::string& name) {
+                     return HasFiles(root_ / name);
+                   });
+  if (!any) {
+    return Ok();
+  }
+  SaveSetStore local(root_, std::move(lock_));
+  const rex::ScopeGuard take_lock_back([&] { lock_ = std::move(local.lock_); });
+  local.default_player_name_ = default_player_name_;
+  REX_TRY_VOID(FinishLocked(root_));
+  REX_TRY_VOID(local.Repair());
+
+  // The sets of this user folder that an earlier start, cut off, has copied: by their id here.
+  const auto find_copy = [&](const std::string& id) -> std::string {
+    const std::string from = std::format("{}/{}", origin, id);
+    for (const SetInfo& info : sets_) {
+      const std::optional<toml::table> table = ReadToml(SetFile(DirOf(info)), nullptr);
+      if (table && (*table)["copied_from"].value_or<std::string>("") == from) {
+        return info.id;
+      }
+    }
+    return {};
+  };
+  // With sets there already, from another machine, one that holds nothing adds nothing.
+  const bool others = std::ranges::any_of(sets_, [&](const SetInfo& info) {
+    const std::optional<toml::table> table = ReadToml(SetFile(DirOf(info)), nullptr);
+    return !table || !(*table)["copied_from"].value_or<std::string>("").starts_with(origin);
+  });
+  std::string active;
+  for (const SetInfo& source : local.sets_) {
+    std::string id = find_copy(source.id);
+    if (id.empty()) {
+      const bool holds_files = local.HoldsFiles(source);
+      const bool holds_achievements = source.active && HasFiles(root_ / kAchievementsDir);
+      if (others && !holds_files && !holds_achievements) {
+        continue;
+      }
+      id = NewId();
+      const std::filesystem::path tmp = central_ / (std::string(kTmpPrefix) + id);
+      const rex::ScopeGuard remove_tmp([&tmp] {
+        std::error_code removed;
+        std::filesystem::remove_all(tmp, removed);
+      });
+      std::error_code ec;
+      std::filesystem::create_directories(tmp, ec);
+      const std::filesystem::path from = local.FilesDir(source);
+      const auto copy = [&](const std::filesystem::path& path) -> Result<void> {
+        REX_TRY_VOID(Step("a copy into the central folder"));
+        // Links are followed, as in Duplicate.
+        std::filesystem::copy(path, tmp / path.filename(), std::filesystem::copy_options::recursive,
+                              ec);
+        if (ec) {
+          return Err(ErrorCategory::kIO,
+                     std::format("'{}' cannot be copied to '{}', {}", rex::string::PathToUTF8(path),
+                                 rex::string::PathToUTF8(central_), ec.message()));
+        }
+        return Ok();
+      };
+      for (const std::string& name : ListSetPaths(from)) {
+        REX_TRY_VOID(copy(from / name));
+      }
+      // They were shared by the sets of a game; each central set has its own.
+      if (IsDirectory(root_ / kAchievementsDir)) {
+        REX_TRY_VOID(copy(root_ / kAchievementsDir));
+      }
+      SetInfo info = source;
+      info.id = id;
+      info.name = UniqueName(source.name);
+      info.used = source.played;
+      info.player_name = source.pending_player_name.empty() ? PlayerNameOf(source) : std::string();
+      if (info.source.empty()) {
+        info.source = "recovered";
+      }
+      REX_TRY_VOID(
+          WriteSet(tmp, info, std::format("copied_from = \"{}/{}\"\n", origin, source.id)));
+      FlushTree(tmp);
+      REX_TRY_VOID(Step("a copied set's rename"));
+      const std::filesystem::path to = NewSetDir(id, info.name);
+      REX_TRY_VOID(MoveEntry(tmp, to));
+      FlushFolders({central_});
+      REXSYS_INFO("save sets: copied '{}' ({}) of the user folder to '{}'", source.name, source.id,
+                  rex::string::PathToUTF8(to));
+      Reload();
+    }
+    if (source.active) {
+      active = id;
+    }
+  }
+  active_ = active;
+  return Ok();
+}
+
 const SetInfo* SaveSetStore::Find(std::string_view id_or_name) const {
   for (const SetInfo& info : sets_) {
     if (info.id == id_or_name) {
@@ -1464,10 +1861,11 @@ std::string SaveSetStore::CheckCanAdd() const {
 }
 
 u64 SaveSetStore::GetSize(std::string_view id) const {
-  if (id == active_) {
+  if (IsCentral() || id == active_) {
+    const std::filesystem::path live = IsCentral() ? SetDir(id) : root_;
     u64 size = 0;
-    for (const std::string& name : ListSetPaths(root_)) {
-      size += TreeSize(root_ / name);
+    for (const std::string& name : ListSetPaths(live)) {
+      size += TreeSize(live / name);
     }
     return size;
   }
@@ -1487,14 +1885,14 @@ Result<std::string> SaveSetStore::Create(std::string_view name, std::string_view
   std::string id = NewId();
   const std::filesystem::path tmp = SavesDir() / (std::string(kTmpPrefix) + id);
   std::error_code ec;
-  std::filesystem::create_directories(tmp / kDataDir, ec);
+  std::filesystem::create_directories(NewFilesDir(tmp), ec);
   SetInfo info = NewSetInfo(id, TrimName(name), "new", {});
   info.player_name = TrimName(player_name);
   if (auto written = WriteSet(tmp, info, {}); !written || ec) {
     std::filesystem::remove_all(tmp, ec);
     return Err<std::string>(ErrorCategory::kIO, "the new save set cannot be written");
   }
-  if (auto moved = MoveEntry(tmp, SetDir(id)); !moved) {
+  if (auto moved = MoveEntry(tmp, NewSetDir(id, info.name)); !moved) {
     std::filesystem::remove_all(tmp, ec);
     return Err<std::string>(moved.error());
   }
@@ -1527,14 +1925,17 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
     std::error_code removed;
     std::filesystem::remove_all(tmp, removed);
   });
-  std::filesystem::create_directories(tmp / kDataDir, ec);
-  const bool active = source->active;
-  const std::filesystem::path from = active ? root_ : SetDir(id) / kDataDir;
-  const std::vector<std::string> names = active ? ListSetPaths(root_) : ListNames(from);
+  std::filesystem::create_directories(NewFilesDir(tmp), ec);
+  const std::filesystem::path from = FilesDir(*source);
+  std::vector<std::string> names =
+      IsCentral() || source->active ? ListSetPaths(from) : ListNames(from);
+  if (IsCentral() && IsDirectory(from / kAchievementsDir)) {
+    names.emplace_back(kAchievementsDir);
+  }
   for (const std::string& entry : names) {
     // Links are followed: a copy holds the files themselves, never a link back into the source
     // set (a later write through it would change both). A link to nothing fails the copy.
-    std::filesystem::copy(from / entry, tmp / kDataDir / entry,
+    std::filesystem::copy(from / entry, NewFilesDir(tmp) / entry,
                           std::filesystem::copy_options::recursive, ec);
     if (ec) {
       return Err<std::string>(ErrorCategory::kIO,
@@ -1550,7 +1951,7 @@ Result<std::string> SaveSetStore::Duplicate(std::string_view id, std::string_vie
   const std::string extra = std::format("source_set = \"{}\"\n", source->id);
   REX_TRY_VOID(WriteSet(tmp, info, extra));
   FlushTree(tmp);
-  REX_TRY_VOID(MoveEntry(tmp, SetDir(new_id)));
+  REX_TRY_VOID(MoveEntry(tmp, NewSetDir(new_id, info.name)));
   FlushFolders({SavesDir()});
   REXSYS_INFO("save sets: copied '{}' ({}) to '{}' ({})", source->name, source->id, info.name,
               new_id);
@@ -1568,7 +1969,9 @@ Result<void> SaveSetStore::Rename(std::string_view id, std::string_view name) {
   }
   const std::string old_name = set->name;
   const std::string trimmed = TrimName(name);
-  const std::filesystem::path file = SetDir(id) / kSetFile;
+  const std::string wanted(id);  // id may refer into sets_, which Reload replaces
+  const std::string old_folder = set->folder;
+  const std::filesystem::path file = SetFile(DirOf(*set));
   std::optional<toml::table> table;
   if (!set->metadata_damaged) {
     table = ReadToml(file, nullptr);
@@ -1582,9 +1985,25 @@ Result<void> SaveSetStore::Rename(std::string_view id, std::string_view name) {
     if (info.source.empty()) {
       info.source = "recovered";
     }
-    REX_TRY_VOID(WriteSet(SetDir(id), info, {}));
+    REX_TRY_VOID(WriteSet(DirOf(*set), info, {}));
   }
-  REXSYS_INFO("save sets: renamed '{}' ({}) to '{}'", old_name, id, trimmed);
+  if (IsCentral()) {
+    // The folder follows the name. The id finds the set again should this stop half way.
+    const std::filesystem::path from = central_ / rex::string::to_path(old_folder);
+    const std::filesystem::path to = NewSetDir(wanted, trimmed, old_folder);
+    if (from != to) {
+      // On a host that ignores case, a name that differs in case alone is already there.
+      if (auto moved = MoveEntry(from, to); !moved) {
+        REXSYS_WARN("save sets: the folder keeps its name, {}", moved.error().GetDescription());
+      }
+      FlushFolders({central_});
+    }
+    Reload();
+    if (wanted == active_) {
+      REX_TRY_VOID(WriteStore(active_));
+    }
+  }
+  REXSYS_INFO("save sets: renamed '{}' ({}) to '{}'", old_name, wanted, trimmed);
   Reload();
   return Ok();
 }
@@ -1603,7 +2022,7 @@ Result<void> SaveSetStore::SetPlayerName(std::string_view id, std::string_view n
   if (std::string why = CheckPlayerName(name); !why.empty()) {
     return Err(ErrorCategory::kConfig, std::move(why));
   }
-  const std::filesystem::path file = SetDir(wanted) / kSetFile;
+  const std::filesystem::path file = SetFile(SetDir(wanted));
   std::optional<toml::table> table = ReadToml(file, nullptr);
   if (!table) {
     return Err(ErrorCategory::kConfig, std::string(kPlayerNameDamaged));
@@ -1649,7 +2068,7 @@ void SaveSetStore::KeepLock() {
       !ReadPlayed(*set)) {
     return;
   }
-  const std::filesystem::path file = SetDir(active_) / kSetFile;
+  const std::filesystem::path file = SetFile(SetDir(active_));
   std::optional<toml::table> table = ReadToml(file, nullptr);
   if (!table) {
     return;
@@ -1672,6 +2091,17 @@ Result<void> SaveSetStore::Switch(std::string_view id) {
   const SetInfo* target = Find(id);
   if (!target || target->id != id) {
     return Err(ErrorCategory::kConfig, std::format("there is no save set '{}'", id));
+  }
+  if (IsCentral()) {
+    // Every set stays where it is: only which one is played changes.
+    const std::string wanted = target->id;
+    const std::string name = target->name;
+    KeepLock();
+    REX_TRY_VOID(WriteStore(wanted));
+    REXSYS_INFO("save sets: switched {} -> {} ('{}')", active_, wanted, name);
+    active_ = wanted;
+    Reload();
+    return Ok();
   }
   // Parking must not meet older copies of the live files: which one is right is not known here.
   if (const std::vector<std::string> left = ListSetPaths(SetDir(active_) / kDataDir);
@@ -1733,40 +2163,92 @@ std::string ReadActivePlayerName(const std::filesystem::path& user_root) {
   return info ? PlayerNameOf(*info) : fallback;
 }
 
-std::string ReadDefaultPlayerName(const std::filesystem::path& file) {
-  if (file.empty()) {
-    return {};
+namespace {
+
+// "~/" at the start of a path as the home folder; empty when there is none.
+std::filesystem::path ExpandHome(const std::filesystem::path& path) {
+  if (path.empty() || *path.begin() != "~") {
+    return path;
   }
-  std::filesystem::path path = file;
-  if (*file.begin() == "~") {
-    const std::filesystem::path home = platform::GetHomeFolder();
-    if (home.empty()) {
-      return {};
-    }
-    path = home / file.lexically_relative("~");
-  }
-  std::error_code ec;
-  if (!Exists(path)) {
-    return {};
-  }
+  const std::filesystem::path home = platform::GetHomeFolder();
+  return home.empty() ? home : home / path.lexically_relative("~");
+}
+
+// The first line of a file, of at most `limit` bytes; empty when the file cannot be read.
+std::optional<std::string> ReadFirstLine(const std::filesystem::path& path, size_t limit) {
   // A regular file only: a pipe would hold up the start.
-  std::string text;
+  std::error_code ec;
   std::ifstream stream;
   if (std::filesystem::is_regular_file(path, ec)) {
     stream.open(path, std::ios::binary);
   }
   if (!stream.is_open()) {
-    REXSYS_WARN("player name: '{}' cannot be read; the default name is not used",
-                rex::string::PathToUTF8(path));
-    return {};
+    return std::nullopt;
   }
-  text.resize(256);
+  std::string text(limit, '\0');
   stream.read(text.data(), static_cast<std::streamsize>(text.size()));
   text.resize(static_cast<size_t>(stream.gcount()));
   if (text.starts_with("\xEF\xBB\xBF")) {
     text.erase(0, 3);
   }
   text.resize(std::min(text.find_first_of("\r\n"), text.size()));
+  return text;
+}
+
+}  // namespace
+
+Result<std::filesystem::path> ResolveCentralFolder(const std::filesystem::path& root,
+                                                   const std::filesystem::path& root_file,
+                                                   std::string_view game_name) {
+  using Path = std::filesystem::path;
+  Path folder = root;
+  std::string from = "saves.root";
+  if (folder.empty()) {
+    const Path file = ExpandHome(root_file);
+    if (file.empty() || !Exists(file)) {
+      return Path();
+    }
+    from = rex::string::PathToUTF8(file);
+    const std::optional<std::string> line = ReadFirstLine(file, 4096);
+    if (!line) {
+      return Err<Path>(ErrorCategory::kConfig, std::format("'{}' cannot be read", from));
+    }
+    folder = rex::string::to_path(TrimName(*line));
+    if (folder.empty()) {
+      return Path();
+    }
+  }
+  folder = ExpandHome(folder);
+  if (!folder.is_absolute()) {
+    return Err<Path>(ErrorCategory::kConfig, std::format("the folder '{}' in {} is not a full path",
+                                                         rex::string::PathToUTF8(folder), from));
+  }
+  folder = folder.lexically_normal();
+  if (!folder.has_filename()) {
+    folder = folder.parent_path();
+  }
+  if (!IsDirectory(folder) && !IsDirectory(folder.parent_path())) {
+    return Err<Path>(
+        ErrorCategory::kIO,
+        std::format("neither the folder '{}' in {} nor the one above it is there; is its drive "
+                    "connected?",
+                    rex::string::PathToUTF8(folder), from));
+  }
+  return folder / rex::string::to_path(platform::SanitizeFolderName(game_name, "game"));
+}
+
+std::string ReadDefaultPlayerName(const std::filesystem::path& file) {
+  const std::filesystem::path path = ExpandHome(file);
+  if (path.empty() || !Exists(path)) {
+    return {};
+  }
+  const std::optional<std::string> line = ReadFirstLine(path, 256);
+  if (!line) {
+    REXSYS_WARN("player name: '{}' cannot be read; the default name is not used",
+                rex::string::PathToUTF8(path));
+    return {};
+  }
+  const std::string& text = *line;
   if (std::string why = CheckPlayerName(text); !why.empty()) {
     REXSYS_WARN("player name: the first line of '{}' is not used as the default name. {}",
                 rex::string::PathToUTF8(path), why);
@@ -1805,6 +2287,10 @@ Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted) {
 }
 
 Result<bool> SaveSetStore::FinishPending() {
+  if (IsCentral()) {
+    Reload();
+    return false;
+  }
   REX_TRY(const bool finished, FinishLocked(root_));
   REX_TRY_VOID(Repair());
   return finished;
@@ -1817,7 +2303,7 @@ void SaveSetStore::MarkPlayed(std::string_view id) {
   if (!set || set->id != wanted || set->metadata_damaged) {
     return;
   }
-  const std::filesystem::path file = SetDir(wanted) / kSetFile;
+  const std::filesystem::path file = SetFile(SetDir(wanted));
   std::optional<toml::table> table = ReadToml(file, nullptr);
   if (!table) {
     return;
@@ -1872,9 +2358,12 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
       std::filesystem::remove_all(tmp, removed);
     });
     std::error_code ec;
-    std::filesystem::create_directories(tmp / kDataDir, ec);
-    const SaveTree tree{
-        .root = tmp / kDataDir, .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
+    std::filesystem::create_directories(NewFilesDir(tmp), ec);
+    SaveTree tree{
+        .root = NewFilesDir(tmp), .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
+    if (IsCentral()) {
+      tree.staging = tmp / kStagingDirName;
+    }
     bool changed = false;
     // The packages stay in the drop folder until the set is in place: a set that cannot be
     // written, or a crash before it is, leaves them there to import again.
@@ -1903,7 +2392,7 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
     REX_TRY_VOID(Step("the imported set's details"));
     REX_TRY_VOID(WriteSet(tmp, info, TomlText(extra)));
     FlushTree(tmp);
-    REX_TRY_VOID(MoveEntry(tmp, SetDir(id)));
+    REX_TRY_VOID(MoveEntry(tmp, NewSetDir(id, set_name)));
     FlushFolders({SavesDir()});
     ConsumeImported(folder, title_id, entries);
     REXSYS_INFO("save sets: imported {} save(s) of profile {:016X} into '{}' ({})", imported,
@@ -1932,12 +2421,15 @@ Result<ImportIntoSetsResult> SaveSetStore::ImportIntoNewSets(filesystem::IFileSy
 Result<ImportIntoSetsResult> SaveSetStore::ImportIntoActive(filesystem::IFileSystemFactory& files,
                                                             const std::filesystem::path& folder,
                                                             u32 title_id) {
-  const SaveTree tree{.root = root_, .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
   Reload();
+  SaveTree tree{.root = GetLiveRoot(), .backups = root_ / kBackupsDir, .xuid = xam::kSignedInXuid};
+  if (IsCentral()) {
+    tree.staging = tree.root / kStagingDirName;
+  }
   if (const SetInfo* before = Find(active_); before && !before->pending_player_name.empty()) {
     // An empty set that waits for the default name takes it now, before there are files in it: with
     // files and no name it would count as played under User.
-    const std::filesystem::path file = SetDir(active_) / kSetFile;
+    const std::filesystem::path file = SetFile(SetDir(active_));
     Result<void> written = Err(ErrorCategory::kIO, "it cannot be read");
     if (std::optional<toml::table> table = ReadToml(file, nullptr)) {
       table->insert_or_assign("player_name", before->pending_player_name);

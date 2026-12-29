@@ -1254,9 +1254,9 @@ void TitleState::LoadAchievements() {
     }
   }
 
-  const auto user_root = user_data_root_;
-  if (!user_root.empty()) {
-    xam_managers_->GetAchievementManager().LoadUnlockStateFrom(user_root,
+  const std::filesystem::path& save_root = save_root_.empty() ? user_data_root_ : save_root_;
+  if (!save_root.empty()) {
+    xam_managers_->GetAchievementManager().LoadUnlockStateFrom(save_root,
                                                                xam_managers_->GetTitleID());
   }
 }
@@ -1271,6 +1271,15 @@ Result<void> TitleState::CreateXAM() {
                             std::format("user data root cannot be resolved, {}", ec.message())));
     }
   }
+  std::filesystem::path save_root = user_data_root;
+  if (!save_root_.empty()) {
+    std::error_code ec;
+    save_root = std::filesystem::absolute(save_root_, ec);
+    if (ec) {
+      return Err(SetupError(X_STATUS_UNSUCCESSFUL,
+                            std::format("save root cannot be resolved, {}", ec.message())));
+    }
+  }
   xam_ = GetKernelServices()->xam;
   xam_managers_ = GetKernelServices()->managers;
   if (auto attached = xam_->AttachTitle(rex::xam::XAMKernelInterfaces{
@@ -1283,6 +1292,7 @@ Result<void> TitleState::CreateXAM() {
           .file_system_factory = *GetKernelServices()->file_system,
           .membase = memory_->GetMembase(),
           .user_data_root = std::move(user_data_root),
+          .save_root = std::move(save_root),
       });
       !attached) {
     return attached;

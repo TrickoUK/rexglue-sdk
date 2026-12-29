@@ -206,7 +206,13 @@ class ContentManager final : public rex::xam::IContentManager {
 
   XAMTitle title_;
   std::atomic<int> device_count_{0};
+  /** Where a profile's content is: the save root, or the user data root for profile 0 (add-ons). */
+  const std::filesystem::path& RootOf(u64 xuid) const {
+    return xuid == 0 ? root_path_ : save_path_;
+  }
+
   std::filesystem::path root_path_;
+  std::filesystem::path save_path_; /**< root_path_, or a folder of the profile's own. */
   rex::xam::UserProfile& user_profile_;
 
   mutable rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};

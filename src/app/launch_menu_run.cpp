@@ -163,7 +163,7 @@ class StoreModel final : public ISaveSetsModel {
     // A title that keeps progress in its profile settings gets only the saved games.
     std::error_code ec;
     shown.partial = std::filesystem::is_directory(
-        store_.GetRoot() / std::format("{:08X}", *title_id_) / "profile", ec);
+        store_.GetLiveRoot() / std::format("{:08X}", *title_id_) / "profile", ec);
     waiting_count_ = waiting.packages.size();
     return shown;
   }
@@ -671,6 +671,29 @@ std::string TitleApp::HoldSaveSets() {
   SaveSetsState().default_player_name =
       saves::ReadDefaultPlayerName(launch::GetSaveSettings().default_player_name_file.Get());
   const std::filesystem::path root = REX_PATHS().user_root.Get();
+  // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
+  const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
+  const launch::SaveSettings& settings = launch::GetSaveSettings();
+  const std::string game = settings.game_name.Get();
+  const auto central = saves::ResolveCentralFolder(settings.root.Get(), settings.root_file.Get(),
+                                                   game.empty() ? GetName() : game);
+  if (!central) {
+    REXLOG_ERROR("save sets: no central folder, {}", central.error().message);
+    return std::format("The folder for saves cannot be used: {}. Nothing was started.",
+                       central.error().message);
+  }
+  if (!central->empty()) {
+    auto opened = saves::SaveSetStore::Open(root, restarted ? 10.0 : 2.0,
+                                            SaveSetsState().default_player_name, *central);
+    if (!opened) {
+      REXLOG_ERROR("save sets: '{}' cannot be used, {}", rex::string::PathToUTF8(*central),
+                   opened.error().message);
+      return std::format("The saves in {} cannot be used: {}. Nothing was started.",
+                         rex::string::PathToUTF8(*central), opened.error().message);
+    }
+    HeldSaveSets() = std::move(*opened);
+    return {};
+  }
   const bool pending = saves::SaveSetStore::HasPendingSwitch(root);
   std::error_code ec;
   if (!pending && !std::filesystem::is_directory(root / saves::kSavesDirName, ec)) {
@@ -679,8 +702,6 @@ std::string TitleApp::HoldSaveSets() {
   if (pending) {
     REXLOG_INFO("save sets: a switch was cut off at the last start; finishing it");
   }
-  // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
-  const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
   auto opened = saves::SaveSetStore::Open(root, pending || restarted ? 10.0 : 2.0,
                                           SaveSetsState().default_player_name);
   if (!opened) {
@@ -712,6 +733,24 @@ std::string TitleApp::HoldSaveSets() {
   }
   HeldSaveSets() = std::move(*opened);
   return {};
+}
+
+void TitleApp::UseSaveFolder(rex::kernel::TitleRuntime& title) {
+  const saves::SaveSetStore* store = HeldSaveSets().get();
+  const bool central = store && store->IsCentral();
+  title.SetSaveRoot(central ? store->GetLiveRoot() : std::filesystem::path());
+  if (central) {
+    REXLOG_INFO("title: saves in '{}'", rex::string::PathToUTF8(store->GetLiveRoot()));
+  }
+}
+
+std::string TitleApp::ActivePlayerName() const {
+  const saves::SaveSetStore* store = HeldSaveSets().get();
+  if (store && store->IsCentral()) {
+    const saves::SetInfo* set = store->Find(store->GetActiveId());
+    return set ? saves::PlayerNameOf(*set) : std::string(saves::kDefaultPlayerName);
+  }
+  return saves::ReadActivePlayerName(REX_PATHS().user_root.Get());
 }
 
 std::string TitleApp::ApplySaveSetChoice() {

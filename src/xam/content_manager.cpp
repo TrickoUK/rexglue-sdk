@@ -134,7 +134,10 @@ bool detail::IsContentName(std::string_view name) {
 }
 
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
-    : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {}
+    : title_(title),
+      root_path_(title.user_data_root),
+      save_path_(title.save_root),
+      user_profile_(user_profile) {}
 
 ContentManager::~ContentManager() = default;
 
@@ -148,8 +151,8 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
   auto title_id_str = std::format("{:08X}", title_id);
   auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
 
-  // Layout is content_root/xuid/title_id/content_type/
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, content_type_str);
+  // Layout is RootOf(xuid)/xuid/title_id/content_type/
+  return detail::ResolveChain(RootOf(xuid), xuid_str, title_id_str, content_type_str);
 }
 
 std::filesystem::path ContentManager::ResolvePackagePath(
@@ -181,9 +184,9 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
   auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
   std::string final_name = std::string(file_name) + ".header";
 
-  // Layout is content_root/xuid/title_id/Headers/content_type/filename.header
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, detail::kGameContentHeaderDirName,
-                              content_type_str, final_name);
+  // Layout is RootOf(xuid)/xuid/title_id/Headers/content_type/filename.header
+  return detail::ResolveChain(RootOf(xuid), xuid_str, title_id_str,
+                              detail::kGameContentHeaderDirName, content_type_str, final_name);
 }
 
 std::filesystem::path ContentManager::ResolveHeaderPathFor(
@@ -538,7 +541,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
 
 std::filesystem::path ContentManager::ResolveGameUserContentPath() {
   auto title_id = std::format("{:08X}", this->GetTitleID());
-  return root_path_ / title_id / kGameUserContentDirName / kGameUserContentProfileName;
+  return save_path_ / title_id / kGameUserContentDirName / kGameUserContentProfileName;
 }
 
 std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_view root_name) {

@@ -236,6 +236,14 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   rex::kernel::XLanguage GetUserLanguage() const;
 
   /**
+   * Sets the folder of the signed in profile's saves, profile settings and achievements, before
+   * Load. Add-ons and everything else stay under app.user_root. It is kept over Unload and Load.
+   *
+   * @param folder The folder; empty: app.user_root.
+   */
+  void SetSaveRoot(const std::filesystem::path& folder);
+
+  /**
    * Sets the gamertag the title reads, between Load and Launch. It is kept over Unload and Load.
    */
   void SetPlayerName(std::string_view name);

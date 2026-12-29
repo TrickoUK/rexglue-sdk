@@ -972,8 +972,11 @@ std::vector<SaveImportEntry> ContentManager::ImportSaves(const std::filesystem::
     }
     install_done_.notify_all();
   };
-  const saves::SaveTree tree{
-      .root = root_path_, .backups = root_path_ / "backups", .xuid = user_profile_.GetXUID()};
+  saves::SaveTree tree{
+      .root = save_path_, .backups = root_path_ / "backups", .xuid = user_profile_.GetXUID()};
+  if (save_path_ != root_path_) {
+    tree.staging = save_path_ / saves::kStagingDirName;
+  }
   bool changed = false;
   std::vector<SaveImportEntry> result = saves::ImportSavePackages(
       title_.file_system_factory, source, consume, title_id, tree, hooks, {}, &changed);

@@ -279,6 +279,7 @@ Result<void> TitleApp::LaunchTitle() {
   SetPhase(AppPhase::kTitleLaunch);
   ++state_->launch_count;
   bool wrong_files = false;
+  UseSaveFolder(title);
   const auto launched = [&]() -> Result<void> {
     if (auto loaded = title.Load(); !loaded) {
       if (title.GetImageMismatch()) {
@@ -297,7 +298,7 @@ Result<void> TitleApp::LaunchTitle() {
     });
     // The gamertag of the save set being played, on every launch: with or without the menu, and
     // whether or not the store is held (PLAYER-NAME-PLAN.md).
-    title.SetPlayerName(saves::ReadActivePlayerName(REX_PATHS().user_root.Get()));
+    title.SetPlayerName(ActivePlayerName());
     REXLOG_INFO("title: player name '{}'", title.GetPlayerName());
     ImportWaitingSaves(title);
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });

@@ -219,7 +219,8 @@ class REX_APP_API TitleApp : public App {
    * At every first launch, menu or not (SAVE-MANAGEMENT-PLAN.md section 6): when the user folder
    * has save sets, opens them, finishing a switch that was cut off, and keeps their lock for the
    * whole run, so another game window cannot switch the saves under this one. A folder without
-   * save sets is not read or written.
+   * save sets is not read or written. With a central folder (saves.root) the sets there are always
+   * opened, and the launch stops when they cannot be: the game must not start on other saves.
    *
    * @return Why the launch must stop (a cut-off switch that cannot be finished, or save sets that
    *         cannot be held: another game window has them), empty when it may go on.
@@ -235,6 +236,13 @@ class REX_APP_API TitleApp : public App {
    *         keeps failing for this process.
    */
   std::string ApplySaveSetChoice();
+  /**
+   * Gives the title the folder of the active set when it is in the central folder (saves.root),
+   * before Load.
+   */
+  void UseSaveFolder(rex::kernel::TitleRuntime& title);
+  /** The player name of the active set. */
+  std::string ActivePlayerName() const;
   /** Imports the waiting saves of the loaded title when title.import_saves asks for it, once. */
   void ImportWaitingSaves(rex::kernel::TitleRuntime& title);
 

@@ -47,7 +47,9 @@
 #include <rex/hid/input_system.h>
 #include <rex/overlay_renderer.h>
 #include <rex/ui/ui_system.h>
+#include <rex/xam/achievement_manager.h>
 #include <rex/xam/content_manager.h>
+#include <rex/xam/user_profile.h>
 #include <rex/app/title_app.h>
 #include <rex/launch_menu.h>
 #include <rex/logging/logger.h>
@@ -130,6 +132,7 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle, ""));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.root_file", ""));
     REX_TRY_VOID(
         settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file", ""));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
@@ -589,6 +592,7 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.root_file", ""));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file", ""));
     g_steps.push_back("configure");
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "kernel.user_language", "0"));
@@ -941,6 +945,7 @@ class MenuStepApp : private rex::test::CodeHolder,
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle,
                                                  (folder_.path / "menu_steps.toml").string()));
     // Never the home folder's own file of whoever runs the tests.
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.root_file", ""));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "saves.default_player_name_file",
                                   default_name_file));
     if (!required_update.empty()) {
@@ -2425,6 +2430,68 @@ REX_TEST_CASE_METHOD(StepFixture, "player name: a set first played gets the defa
   CHECK(app.GetTitleRuntime().GetPlayerName() == "Night Rider");
   CHECK(rex::saves::ReadActivePlayerName(user) == "Night Rider");  // written, for the next start
   CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: saves.root gives the title its set's folder",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  const std::filesystem::path root = app.Folder() / "central";
+  REQUIRE(app.Start({"--saves.root=" + root.string(), "--saves.game_name=My: Game"}));
+  const std::filesystem::path user = app.Folder() / "user";
+  const std::filesystem::path set = root / "My Game" / "Main save";
+  const auto lines = LaunchAndCaptureLog(app);
+  CHECK(AnyLine(lines, "title: saves in"));
+  rex::xam::IContentManager& content = app.GetTitleRuntime().GetContentManager();
+  const auto create = [&](rex::kernel::XContentType type, const char* name) {
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.device_id = 1;
+    data.content_type = type;
+    data.title_id = rex::kernel::kRunningTitleID;
+    data.SetFileName(name);
+    REQUIRE(content.CreateContent(name, rex::xam::kSignedInXuid, data));
+    REQUIRE(content.CloseContent(name));
+  };
+  create(rex::kernel::XContentType::kSavedGame, "SAVE1");
+  create(rex::kernel::XContentType::kMarketplaceContent, "PACK1");
+  const auto has = [](const std::filesystem::path& folder, const char* name) {
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end;
+         it.increment(ec)) {
+      if (it->path().filename() == name) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(has(set, "SAVE1"));
+  CHECK_FALSE(has(user, "SAVE1"));
+  CHECK(has(user / "0000000000000000", "PACK1"));  // add-ons stay local
+  CHECK_FALSE(has(root, "PACK1"));
+  CHECK(content.ResolveGameUserContentPath().string().starts_with(set.string()));
+  rex::Achievement achievement;
+  achievement.id = 7;
+  auto& achievements = app.GetTitleRuntime().GetAchievementManager();
+  REQUIRE(achievements.RegisterAchievement(achievement));
+  (void)achievements.UnlockAchievement(7);
+  CHECK(std::filesystem::exists(set / "achievements"));
+  CHECK_FALSE(std::filesystem::exists(user / "achievements"));
+  app.Restart();
+  CHECK(app.GetTitleRuntime().IsRunning());
+  CHECK(app.GetTitleRuntime().GetContentManager().ResolveGameUserContentPath().string().starts_with(
+      set.string()));
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: a saves.root that is not there stops the start",
+                     "[ui][title_app][savesets]") {
+  MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start({"--saves.root=" + (app.Folder() / "nas" / "saves").string()}));
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message.contains("Nothing was started"));
+  CHECK(std::ranges::find(g_steps, std::string("launch")) == g_steps.end());
+  CHECK_FALSE(std::filesystem::exists(app.Folder() / "nas"));
+  (void)app.Shutdown();
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "player name: User with no save sets or unreadable ones",
