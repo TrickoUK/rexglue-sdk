@@ -108,6 +108,10 @@ rex::kernel::XLanguage TitleRuntime::GetUserLanguage() const {
   return state_->GetUserLanguage();
 }
 
+void TitleRuntime::SetSaveRoot(const std::filesystem::path& folder) {
+  state_->SetSaveRoot(folder);
+}
+
 void TitleRuntime::SetPlayerName(std::string_view name) {
   state_->SetPlayerName(name);
 }

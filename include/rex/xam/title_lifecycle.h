@@ -59,10 +59,13 @@ struct XAMKernelInterfaces {
   filesystem::IFileSystemFactory& file_system_factory; /**< Opens content packages and XDBF data. */
   rex::memory::GuestMembase membase;
   std::filesystem::path user_data_root; /**< Root of the per user data, empty when there is none. */
+  /** Root of the signed in profile's saves, profile settings and achievements: user_data_root,
+   * or the profile's folder under saves.root. */
+  std::filesystem::path save_root;
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 6)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 7)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**

@@ -1,7 +1,9 @@
 /**
  * @file        xam/save_sets.h
  * @brief       Named save sets of a user folder (SAVE-MANAGEMENT-PLAN.md): the active set stays
- *              where saves always were, the others are parked under saves/<id>/data/
+ *              where saves always were, the others are parked under saves/<id>/data/. With a
+ *              central folder (saves.root) every set is a folder <root>/<game>/<id>/ instead,
+ *              played in place, and only which one is active is kept in the user folder
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -34,6 +36,8 @@ class IFileSystemFactory;
 namespace rex::saves {
 
 inline constexpr std::string_view kSavesDirName = "saves";
+/** Holds a save being imported into a central set; removed when the import is done. */
+inline constexpr std::string_view kStagingDirName = ".tmp-staging";
 inline constexpr std::string_view kMainSetId = "main";
 inline constexpr std::string_view kMainSetName = "Main save";
 inline constexpr size_t kMaxSets = 20;
@@ -75,7 +79,7 @@ std::string CheckPlayerName(std::string_view name);
 
 /** One save set, as the menu lists it. */
 struct SetInfo {
-  std::string id;
+  std::string id; /**< Its folder's name, kept over a rename. */
   std::string name;
   std::string source;      /**< existing, new, copy, console-import, recovered. */
   std::string source_note; /**< "copy of Main save", "Xbox 360 import". */
@@ -117,6 +121,20 @@ std::string ReadActivePlayerName(const std::filesystem::path& user_root);
  */
 std::string ReadDefaultPlayerName(const std::filesystem::path& file);
 
+/**
+ * This game's folder for its save sets under the central folder of every game (saves.root).
+ *
+ * @param root The central folder; empty: the first line of root_file.
+ * @param root_file A text file; "~/" at its start is the home folder. Missing or empty: none.
+ * @param game_name The game's folder name, made safe for every host.
+ * @return The folder, not created here; empty when no central folder is set. An error when one is
+ * set and cannot be used: a relative path, an unreadable file, or no folder above it to create it
+ * in (a drive that is not mounted).
+ */
+Result<std::filesystem::path> ResolveCentralFolder(const std::filesystem::path& root,
+                                                   const std::filesystem::path& root_file,
+                                                   std::string_view game_name);
+
 /** Test hooks: a stop after a number of steps of an operation, as a crash would leave it. */
 namespace testing {
 /** Fails the operation before step `steps` (0 = before the first). Negative turns it off. */
@@ -148,6 +166,8 @@ struct SaveTree {
   std::filesystem::path root;    /**< <root>/<XUID>/<TID>/00000001/<name>/ and its header. */
   std::filesystem::path backups; /**< backups/: <TID>/<time>/ for replaced saves, staging/. */
   u64 xuid = 0;
+  /** Where packages are extracted, on the file system of root; empty: backups/staging. */
+  std::filesystem::path staging = {};  // NOLINT(readability-redundant-member-init)
 };
 
 /** Lets the content manager hold a save while it is replaced; empty in the launch menu. */
@@ -211,16 +231,31 @@ class SaveSetStore : NonCopyable {
    *
    * @param lock_wait_seconds How long to wait for another process's lock.
    * @param default_player_name The name a set without one takes when first played; empty: none.
+   * @param central This game's folder in the central folder (ResolveCentralFolder); empty: the
+   * sets are in the user folder. The first time, the sets of the user folder are copied into it
+   * and left as they are. An error when this game had sets there and there are none now: the
+   * folder is not the one it was, and a new save would hide that.
    */
   static Result<std::unique_ptr<SaveSetStore>> Open(const std::filesystem::path& user_root,
                                                     f64 lock_wait_seconds = 0.0,
-                                                    std::string_view default_player_name = {});
+                                                    std::string_view default_player_name = {},
+                                                    const std::filesystem::path& central = {});
 
   const std::filesystem::path& GetRoot() const { return root_; }
+  /** True when the sets are in the central folder. */
+  bool IsCentral() const { return !central_.empty(); }
+  /** The folder the title reads and writes the active set's saves in. */
+  std::filesystem::path GetLiveRoot() const { return IsCentral() ? SetDir(active_) : root_; }
 
   /** The sets, last played first. */
   const std::vector<SetInfo>& GetSets() const { return sets_; }
   const std::string& GetActiveId() const { return active_; }
+  /**
+   * Why the player has to choose a set before a start: the central folder has sets, and the one
+   * played on this machine is not among them or cannot be read, or none was played. The active one
+   * is then only the one offered. Empty when nothing has to be chosen; Switch settles it.
+   */
+  const std::string& GetChoiceReason() const { return choice_reason_; }
   /** The default player name this store was opened with; empty when there is none. */
   const std::string& GetDefaultPlayerName() const { return default_player_name_; }
   /** A set by id, or by name ignoring case. */
@@ -233,6 +268,9 @@ class SaveSetStore : NonCopyable {
    * @return Empty when it may be used, else why not.
    */
   std::string CheckName(std::string_view name, std::string_view except_id = {}) const;
+
+  /** How a list shows a set: its name, or its folder when another has the same name. */
+  std::string LabelOf(const SetInfo& info) const;
 
   /** base, or base " (2)", " (3)"... the first not taken. */
   std::string UniqueName(std::string_view base) const;
@@ -277,8 +315,15 @@ class SaveSetStore : NonCopyable {
  private:
   SaveSetStore(std::filesystem::path root, platform::InstanceLock lock);
 
+  /** Where the sets' folders are: saves/ of the user folder, or the central folder. */
   std::filesystem::path SavesDir() const;
   std::filesystem::path SetDir(std::string_view id) const;
+  /** The file with a set's details, in its folder. */
+  std::filesystem::path SetFile(const std::filesystem::path& dir) const;
+  /** Where the files of a set are: the user root for the active one that is not central. */
+  std::filesystem::path FilesDir(const SetInfo& info) const;
+  /** Where the files go in the folder of a set being made. */
+  std::filesystem::path NewFilesDir(const std::filesystem::path& dir) const;
   /** True when the set holds a file: parked ones, and the live ones of the active set. */
   bool HoldsFiles(const SetInfo& info) const;
   /** IsPlayed over the set's files as they are now. */
@@ -290,15 +335,22 @@ class SaveSetStore : NonCopyable {
    */
   void KeepLock();
   Result<void> Repair();
-  std::string NewId() const;
+  /** Opens the sets of the central folder: the first time, copies those of the user folder. */
+  Result<void> OpenCentral();
+  /** Copies the sets of the user folder into the central one. Sets active_ to the active one's. */
+  Result<void> CopyLocalSets(std::string_view origin);
+  /** A free id; that of a central set starts with its first name, for a person who looks there. */
+  std::string NewId(std::string_view name = {}) const;
   Result<void> WriteSet(const std::filesystem::path& dir, const SetInfo& info,
                         const std::string& extra) const;
   Result<void> WriteStore(std::string_view active) const;
 
   std::filesystem::path root_;
+  std::filesystem::path central_; /**< Empty: the sets are in root_. */
   platform::InstanceLock lock_;
   std::vector<SetInfo> sets_;
   std::string active_;
+  std::string choice_reason_;
   std::string default_player_name_;
 };
 

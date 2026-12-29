@@ -98,6 +98,33 @@ The default profile has the name `User` and the XUID `B13EBABEBABEBABE`. A saved
 
 Use an absolute `app.user_root`. With a relative one, content packages and profile data resolve it once, against the working directory when the game loads, and achievement state and the console overlay history resolve it at each file open. A program that changes its working directory then splits its files across two folders.
 
+### Central Save Folder
+
+`saves.root` names one folder for the saves of every game, to back up or synchronise as a whole. Each game has a folder in it, and each save set of the game (a profile in the table below) has a folder in that:
+
+| Item | Path under `saves.root` |
+|---|---|
+| Name, player name and times of a profile | `<Game>/<Profile>/profile.toml` |
+| Saved game | `<Game>/<Profile>/<XUID>/<TitleID>/00000001/<Name>` |
+| Package header | `<Game>/<Profile>/<XUID>/<TitleID>/Headers/<ContentType>/<Name>.header` |
+| Profile setting | `<Game>/<Profile>/<TitleID>/profile/<ProfileName>/<SettingID>` |
+| Achievement state | `<Game>/<Profile>/achievements/<TitleID>.toml` |
+
+- `<Game>` is `saves.game_name`, or `app.name` when that is empty. `<Profile>` is the name the save set was made with and a random part, such as `Main save [1f0c77a2]`, so that two machines never use one folder for different saves. Characters that some hosts refuse in a file name are left out. The folder keeps its name when the save set is renamed: `profile.toml` holds the name shown.
+- Set the folder in the environment (`REX_SAVES_ROOT`), on the command line (`--saves.root=<folder>`) or in the config file. For every game at once, write it as the first line of `~/.xr-saves-root` (`saves.root_file` names another file). `saves.root` wins over the file.
+- The path must be a full one, and the folder above it must exist. The program creates `saves.root` itself.
+- Add-ons, caches, settings, waiting imports, deleted sets and the backups of replaced saves stay under `app.user_root`. So does `saves/central.toml`, which holds the profile that is active on this machine. A change of profile moves no files.
+
+At the first start with a central folder, the save sets under `app.user_root` are copied into it, each with a copy of the achievements, which local sets share. The originals stay as they were and are not updated any more. Nothing in the central folder is replaced: a set whose name is taken is shown under a numbered name.
+
+The start stops with a message, and no game runs, when the folder cannot be used: it is not there (a drive that is not mounted), or it held profiles of this game before and now holds none. An empty new save would otherwise hide the real ones.
+
+When the folder has sets and the one last played on this machine is not among them or its `profile.toml` cannot be read, or none was played here yet, the launch menu opens without its countdown and asks which one to play. Without the menu, the start stops unless `saves.active` names one. A set whose `profile.toml` has not arrived yet, or cannot be read, does not start.
+
+Synchronise the folder after the game has ended, not while it runs, and let one machine at a time play a profile. The lock on the save sets is one of the machine, and the SDK does not merge saves changed on two machines. Leave out names that start with `.tmp-`, which are copies being made. A game does not see Syncthing's own files in its content packages (`*.sync-conflict-<date>-<time>*`, `.syncthing.*.tmp`, `~syncthing~*.tmp`): they are absent from listings and not found by name. The SDK does not choose between a save and its conflict copy; the log names each save set that has some.
+
+`TitleApp` applies these settings. A program that runs `TitleRuntime` itself calls `SetSaveRoot` before `Load`.
+
 ### Content Mounts
 
 When the game opens a content package, XAM mounts it in the filesystem and links the root name that the game chose, such as `save:`, to the mount. The first package opened is mounted at `\Device\Content\1`, the second at `\Device\Content\2`, and the number counts up with each open.

@@ -89,6 +89,20 @@ class REX_API SaveSettings final : public SettingOwner {
               "(config file or OnConfigure), before the launch menu opens: OnLaunchSettings is "
               "too late",
               kNoSave, kLockedInGame);
+  REX_SETTING(std::filesystem::path, root, "",
+              "One folder for the saves of every game, as <root>/<game>/<profile>, to back up or "
+              "synchronise as a whole. The folder above it has to exist. Add-ons, caches and "
+              "settings stay in app.user_root. Empty reads saves.root_file, and with neither the "
+              "saves stay in app.user_root",
+              kNoSave, kLockedInGame);
+  REX_SETTING(std::filesystem::path, root_file, "~/.xr-saves-root",
+              "A text file whose first line is the saves.root of every game, used while saves.root "
+              "is empty. ~/ is the home folder; empty reads no file",
+              kNoSave, kLockedInGame);
+  REX_SETTING(std::string, game_name, "",
+              "The name of this game's folder under saves.root; empty: the app name. A title sets "
+              "it in OnConfigure",
+              kNoSave, kLockedInGame);
   REX_SETTING(std::filesystem::path, default_player_name_file, "~/.xr-default-username",
               "A text file whose first line is the player name of every game's new saves, in place "
               "of User: 1 to 15 letters, digits and spaces. A save set takes it when first played "

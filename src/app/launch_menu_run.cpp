@@ -118,6 +118,9 @@ class StoreModel final : public ISaveSetsModel {
     if (!set->created.empty()) {
       text += std::format(" Created {}.", ShortTime(set->created));
     }
+    if (store_.LabelOf(*set) != set->name) {
+      text += std::format(" Folder {}.", set->id);
+    }
     if (set->data_missing) {
       text += " No saves.";
     }
@@ -163,7 +166,7 @@ class StoreModel final : public ISaveSetsModel {
     // A title that keeps progress in its profile settings gets only the saved games.
     std::error_code ec;
     shown.partial = std::filesystem::is_directory(
-        store_.GetRoot() / std::format("{:08X}", *title_id_) / "profile", ec);
+        store_.GetLiveRoot() / std::format("{:08X}", *title_id_) / "profile", ec);
     waiting_count_ = waiting.packages.size();
     return shown;
   }
@@ -192,6 +195,11 @@ class StoreModel final : public ISaveSetsModel {
   Result<saves::ImportIntoSetsResult> ImportActive() override {
     if (!files_ || !title_id_) {
       return Err<saves::ImportIntoSetsResult>(ErrorCategory::kConfig, "No import is possible.");
+    }
+    if (!store_.GetChoiceReason().empty()) {
+      return Err<saves::ImportIntoSetsResult>(
+          ErrorCategory::kConfig,
+          "No save set was chosen on this machine yet. Import into a new one, or start one first.");
     }
     auto result = store_.ImportIntoActive(*files_, folder_, *title_id_);
     waiting_count_.reset();
@@ -263,7 +271,7 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
       choice_note += choice_note.empty() ? note : std::format(", {}", note);
     }
     row.option.choices.push_back(
-        {.label = set.name, .values = {{"saves.active", value}}, .note = choice_note});
+        {.label = store->LabelOf(set), .values = {{"saves.active", value}}, .note = choice_note});
     row.ids.push_back(set.id);
   }
   return row;
@@ -387,7 +395,12 @@ bool TitleApp::RunLaunchMenu() {
     return true;
   }
   hid::IInputSystem* input = FindInput();
-  if (!settings.show_at_start.Get()) {
+  // Which saves to play is not known: the menu asks, hidden or not, and does not count down.
+  // Not when saves.active names them.
+  const std::string choice = HeldSaveSets() && launch::GetSaveSettings().active.Get().empty()
+                                 ? HeldSaveSets()->GetChoiceReason()
+                                 : std::string();
+  if (!settings.show_at_start.Get() && choice.empty()) {
     // Hidden by the player: a pad button held during boot brings it back.
     // The window counts from the first real pad seen: a pad may enumerate late at boot, so with
     // none yet it waits up to kPadWait longer for one (a boot with no pad is that much slower).
@@ -478,7 +491,7 @@ bool TitleApp::RunLaunchMenu() {
   const std::filesystem::path user_file = REX_PATHS().user_config_file.Get();
   std::error_code user_ec;
   const bool first_time = !user_file.empty() && !std::filesystem::exists(user_file, user_ec);
-  const i32 timeout = first_time ? 0 : settings.menu_timeout.Get();
+  const i32 timeout = first_time || !choice.empty() ? 0 : settings.menu_timeout.Get();
   launch::LaunchMenuState state(std::move(rows), timeout, MenuNow());
   std::unique_ptr<SaveSetsPage> page;
   // The set the row shows, or one by its id (the page's pick).
@@ -502,10 +515,14 @@ bool TitleApp::RunLaunchMenu() {
     REXLOG_WARN("launch menu: launch.accent '{}' is no #RRGGBB colour; {} is used", accent,
                 ui::kDefaultMenuAccent);
   }
+  std::vector<std::pair<std::string, std::string>> info_lines = menu.GetInfoLines();
+  if (!choice.empty()) {
+    info_lines.emplace_back("Choose a save set", choice);
+  }
   LaunchMenuDialog dialog(
       state,
       {.title = title,
-       .info = menu.GetInfoLines(),
+       .info = std::move(info_lines),
        .player = player_of,
        .waiting = [&model] { return model ? model->WaitingCount() : size_t{0}; }},
       page);
@@ -671,6 +688,29 @@ std::string TitleApp::HoldSaveSets() {
   SaveSetsState().default_player_name =
       saves::ReadDefaultPlayerName(launch::GetSaveSettings().default_player_name_file.Get());
   const std::filesystem::path root = REX_PATHS().user_root.Get();
+  // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
+  const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
+  const launch::SaveSettings& settings = launch::GetSaveSettings();
+  const std::string game = settings.game_name.Get();
+  const auto central = saves::ResolveCentralFolder(settings.root.Get(), settings.root_file.Get(),
+                                                   game.empty() ? GetName() : game);
+  if (!central) {
+    REXLOG_ERROR("save sets: no central folder, {}", central.error().message);
+    return std::format("The folder for saves cannot be used: {}. Nothing was started.",
+                       central.error().message);
+  }
+  if (!central->empty()) {
+    auto opened = saves::SaveSetStore::Open(root, restarted ? 10.0 : 2.0,
+                                            SaveSetsState().default_player_name, *central);
+    if (!opened) {
+      REXLOG_ERROR("save sets: '{}' cannot be used, {}", rex::string::PathToUTF8(*central),
+                   opened.error().message);
+      return std::format("The saves in {} cannot be used: {}. Nothing was started.",
+                         rex::string::PathToUTF8(*central), opened.error().message);
+    }
+    HeldSaveSets() = std::move(*opened);
+    return {};
+  }
   const bool pending = saves::SaveSetStore::HasPendingSwitch(root);
   std::error_code ec;
   if (!pending && !std::filesystem::is_directory(root / saves::kSavesDirName, ec)) {
@@ -679,8 +719,6 @@ std::string TitleApp::HoldSaveSets() {
   if (pending) {
     REXLOG_INFO("save sets: a switch was cut off at the last start; finishing it");
   }
-  // A process this one replaced (a restart: launch.skip) may still hold the lock for a moment.
-  const bool restarted = launch::GetLaunchMenu().GetSettings().skip.Get();
   auto opened = saves::SaveSetStore::Open(root, pending || restarted ? 10.0 : 2.0,
                                           SaveSetsState().default_player_name);
   if (!opened) {
@@ -714,13 +752,32 @@ std::string TitleApp::HoldSaveSets() {
   return {};
 }
 
+void TitleApp::UseSaveFolder(rex::kernel::TitleRuntime& title) {
+  const saves::SaveSetStore* store = HeldSaveSets().get();
+  const bool central = store && store->IsCentral();
+  title.SetSaveRoot(central ? store->GetLiveRoot() : std::filesystem::path());
+  if (central) {
+    REXLOG_INFO("title: saves in '{}'", rex::string::PathToUTF8(store->GetLiveRoot()));
+  }
+}
+
+std::string TitleApp::ActivePlayerName() const {
+  const saves::SaveSetStore* store = HeldSaveSets().get();
+  if (store && store->IsCentral()) {
+    const saves::SetInfo* set = store->Find(store->GetActiveId());
+    return set ? saves::PlayerNameOf(*set) : std::string(saves::kDefaultPlayerName);
+  }
+  return saves::ReadActivePlayerName(REX_PATHS().user_root.Get());
+}
+
 std::string TitleApp::ApplySaveSetChoice() {
   SaveSetsRun& run = SaveSetsState();
   if (!run.stop.empty()) {
     return run.stop;
   }
   const std::string wanted = launch::GetSaveSettings().active.Get();
-  if (wanted.empty() && !run.menu) {
+  const bool central = run.store && run.store->IsCentral();
+  if (wanted.empty() && !run.menu && !central) {
     // Not asked for, and no menu: no switch. The set about to be played is still marked, which
     // locks its player name.
     if (run.store) {
@@ -746,6 +803,10 @@ std::string TitleApp::ApplySaveSetChoice() {
     run.store = std::move(*opened);
   }
   saves::SaveSetStore& store = *run.store;
+  if (wanted.empty() && !run.menu && !store.GetChoiceReason().empty()) {
+    return stop(std::format("{}. Choose one in the launch menu, or with saves.active",
+                            store.GetChoiceReason()));
+  }
   if (auto applied = saves::ApplyChoice(store, wanted); !applied) {
     return stop(applied.error().message);
   }

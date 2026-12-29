@@ -68,7 +68,7 @@ Result<std::unique_ptr<Layer>> MakeSourceLayer(const MountSource& source) {
         std::format("VFS overlay '{}' does not exist", string::PathToUTF8(source.path))));
   }
   if (std::filesystem::is_directory(status)) {
-    return std::unique_ptr<Layer>(std::make_unique<HostLayer>(path, false, false));
+    return std::unique_ptr<Layer>(std::make_unique<HostLayer>(path, false, HiddenFiles::kNone));
   }
   auto opened = Container::Open(path);
   if (!opened) {
@@ -118,7 +118,10 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
         }
         std::filesystem::create_directories(entry.source, ec);
       }
-      provider->layers_.push_back(std::make_unique<HostLayer>(entry.source, writable, false));
+      // A content package kept as a folder: a save folder may be synchronised between machines.
+      const HiddenFiles hidden = HasFlags(entry.flags, MountFlags::kSTFS) ? HiddenFiles::kSyncTool
+                                                                          : HiddenFiles::kNone;
+      provider->layers_.push_back(std::make_unique<HostLayer>(entry.source, writable, hidden));
       provider->write_layer_ = writable ? 0 : kNoLayer;
       break;
     }
@@ -576,7 +579,7 @@ Result<void> Provider::AddWriteFolder(const std::filesystem::path& folder, bool 
     }
   }
   write_root_ = root;
-  layers_.insert(layers_.begin(), std::make_unique<HostLayer>(root, true, true));
+  layers_.insert(layers_.begin(), std::make_unique<HostLayer>(root, true, HiddenFiles::kBookkeeping));
   write_layer_ = 0;
   first_overlay_ = 1;
   return Ok();

@@ -30,6 +30,31 @@ bool IsHostName(std::string_view name) {
          std::ranges::none_of(name, [](char c) { return static_cast<u8>(c) < 0x20; });
 }
 
+// Syncthing's own files, by a name in lower case: "<name>.sync-conflict-<date>-<time>-<device>.<ext>"
+// (without the device in old versions), ".syncthing.<name>.tmp" and, on Windows,
+// "~syncthing~<name>.tmp".
+bool IsSyncToolFile(std::string_view name) {
+  if ((name.starts_with(".syncthing.") || name.starts_with("~syncthing~")) &&
+      name.ends_with(".tmp")) {
+    return true;
+  }
+  constexpr std::string_view kMark = ".sync-conflict-";
+  constexpr std::string_view kStamp = "00000000-000000";  // 0: a digit
+  for (size_t at = name.find(kMark); at != std::string_view::npos; at = name.find(kMark, at + 1)) {
+    const std::string_view rest = name.substr(at + kMark.size());
+    const bool stamped =
+        rest.size() >= kStamp.size() &&
+        std::ranges::equal(rest.substr(0, kStamp.size()), kStamp, [](char c, char want) {
+          return want == '0' ? c >= '0' && c <= '9' : c == want;
+        });
+    if (stamped && (rest.size() == kStamp.size() || rest[kStamp.size()] == '-' ||
+                    rest[kStamp.size()] == '.')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class HostStream final : public NodeStream {
  public:
   HostStream(Access access, std::unique_ptr<HostFile> file)
@@ -93,8 +118,8 @@ class HostStream final : public NodeStream {
 
 }  // namespace
 
-HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping)
-    : root_(std::move(root)), writable_(writable), hides_bookkeeping_(hides_bookkeeping) {}
+HostLayer::HostLayer(std::filesystem::path root, bool writable, HiddenFiles hidden)
+    : root_(std::move(root)), writable_(writable), hidden_(hidden) {}
 
 VolumeStat HostLayer::GetVolume() const {
   return {"STFS", 0, 255, kAllocationUnits, kAllocationUnits, 1, kBytesPerSector};
@@ -109,10 +134,13 @@ std::filesystem::path HostLayer::HostPath(std::string_view path) const {
 }
 
 bool HostLayer::IsHidden(std::string_view path) const {
-  if (!hides_bookkeeping_) {
+  if (hidden_ == HiddenFiles::kNone) {
     return false;
   }
   const std::string name = string::utf8_lower_ascii(string::utf8_find_name_from_guest_path(path));
+  if (hidden_ == HiddenFiles::kSyncTool) {
+    return IsSyncToolFile(name);
+  }
   if (name.ends_with(kPartialSuffix)) {
     return true;
   }
@@ -231,8 +259,13 @@ Result<void> HostLayer::Remove(std::string_view path) {
                           std::format("'{}' is not in '{}'", path, string::PathToUTF8(root_))));
   }
   if (RefusesFullFolderDelete() && std::filesystem::is_directory(full_path, ec)) {
-    for (const HostFileStat& info : HostList(full_path)) {
-      if (IsHidden(string::utf8_join_guest_paths(path, string::PathToUTF8(info.name)))) {
+    // Hidden files go only with their folder: one that stays keeps them.
+    const std::vector<HostFileStat> entries = HostList(full_path);
+    const bool only_hidden = std::ranges::all_of(entries, [&](const HostFileStat& info) {
+      return IsHidden(string::utf8_join_guest_paths(path, string::PathToUTF8(info.name)));
+    });
+    if (only_hidden) {
+      for (const HostFileStat& info : entries) {
         std::filesystem::remove(full_path / info.name, ec);
       }
     }
