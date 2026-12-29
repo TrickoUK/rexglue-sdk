@@ -252,7 +252,7 @@ class SaveSetStore : NonCopyable {
   const std::string& GetActiveId() const { return active_; }
   /**
    * Why the player has to choose a set before a start: the central folder has sets, and the one
-   * played on this machine is not among them, or none was. The active one is then only the one
+   * played on this machine is not among them or cannot be read, or none was played. The active one is then only the one
    * offered. Empty when nothing has to be chosen; Switch settles it.
    */
   const std::string& GetChoiceReason() const { return choice_reason_; }
@@ -268,6 +268,9 @@ class SaveSetStore : NonCopyable {
    * @return Empty when it may be used, else why not.
    */
   std::string CheckName(std::string_view name, std::string_view except_id = {}) const;
+
+  /** How a list shows a set: its name, or its folder when another has the same name. */
+  std::string LabelOf(const SetInfo& info) const;
 
   /** base, or base " (2)", " (3)"... the first not taken. */
   std::string UniqueName(std::string_view base) const;

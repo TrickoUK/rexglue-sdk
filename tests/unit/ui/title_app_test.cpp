@@ -2511,8 +2511,42 @@ REX_TEST_CASE_METHOD(StepFixture, "save sets: several sets and none played here 
       CHECK(content.ResolveGameUserContentPath().string().starts_with(
           (root / "Game" / "Bob").string()));
     } else {
-      CHECK(launched.error().message.contains("none was played here yet"));
+      CHECK(launched.error().message.contains("played on this machine yet"));
     }
+    (void)app.Shutdown();
+  }
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: a hidden menu opens and waits when one has to be chosen",
+                     "[ui][title_app][savesets][launch_menu]") {
+  for (const bool named : {false, true}) {
+    CAPTURE(named);
+    g_steps.clear();
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    const std::filesystem::path root = app.Folder() / "central";
+    std::filesystem::create_directories(root / "Game" / "Ann");
+    std::ofstream(root / "Game" / "Ann" / "profile.toml") << "name = \"Ann\"\nsource = \"new\"\n";
+    std::vector<std::string> args{"--saves.root=" + root.string(), "--saves.game_name=Game",
+                                  "--launch.menu=true", "--launch.show_at_start=false",
+                                  "--launch.hold_check_ms=0", "--launch.menu_timeout=1"};
+    if (named) {
+      args.emplace_back("--saves.active=Ann");
+    }
+    REQUIRE(app.Start(args));
+    const std::filesystem::path user_file = REX_PATHS().user_config_file.Get();
+    std::filesystem::create_directories(user_file.parent_path());
+    std::ofstream(user_file).close();  // seen before: only the choice keeps the menu waiting
+    std::jthread quit;
+    if (!named) {
+      quit = std::jthread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        rex::app::RequestShutdown(0);
+      });
+    }
+    const auto lines = LaunchAndCaptureLog(app);
+    CHECK(AnyLine(lines, "launch menu: not shown") == named);
+    CHECK(AnyLine(lines, "countdown 0 s") == !named);
+    CHECK((std::ranges::find(g_steps, std::string("launch")) != g_steps.end()) == named);
     (void)app.Shutdown();
   }
 }

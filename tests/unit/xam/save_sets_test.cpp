@@ -1484,6 +1484,20 @@ REX_TEST_CASE("Central sets: two machines started before they are synchronised s
     REQUIRE(store->GetSets().size() == 1);
     folders.push_back(store->GetActiveId());
   }
+  // Synchronised: the machine that had only its own keeps it, a new one is asked even about one.
+  rex::test::TempFolder fourth;
+  CHECK_FALSE(OpenCentral(fourth.path, drives[0].path / "Game")->GetChoiceReason().empty());
+  fs::copy(drives[1].path / "Game" / folders[1], drives[0].path / "Game" / folders[1],
+           fs::copy_options::recursive);
+  auto store = OpenCentral(users[0].path, drives[0].path / "Game");
+  CHECK(store->GetActiveId() == folders[0]);
+  CHECK(store->GetChoiceReason().empty());
+  // Both are named "Main save": told apart by their folders, never taken by the name.
+  for (const auto& set : store->GetSets()) {
+    CHECK(store->LabelOf(set) == set.id);
+  }
+  CHECK_FALSE(rex::saves::ApplyChoice(*store, "Main save"));
+  CHECK(rex::saves::ApplyChoice(*store, folders[1]));
   std::ranges::sort(folders);
   CHECK(std::ranges::adjacent_find(folders) == folders.end());
 }
@@ -1543,7 +1557,7 @@ REX_TEST_CASE("Central sets: with the set played here gone, another is played on
   fs::rename(game / mine, drive.path / "away");
   for (int start = 0; start < 2; ++start) {  // not settled by a start alone
     auto store = OpenCentral(user.path, game);
-    CHECK(store->GetChoiceReason().contains(mine));
+    CHECK(store->GetChoiceReason().contains("missing"));
   }
   fs::rename(drive.path / "away", game / mine);  // synchronised after all
   CHECK(OpenCentral(user.path, game)->GetActiveId() == mine);
@@ -1577,6 +1591,7 @@ REX_TEST_CASE("Central sets: one whose profile.toml has not arrived is left alon
   {
     auto store = OpenCentral(user.path, game);
     CHECK(store->GetActiveId() == id);
+    CHECK_FALSE(store->GetChoiceReason().empty());
     CHECK_FALSE(rex::saves::ApplyChoice(*store, ""));
     CHECK_FALSE(fs::exists(file));  // nothing written that would win over the real one
   }

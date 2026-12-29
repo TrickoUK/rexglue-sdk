@@ -119,7 +119,7 @@ At the first start with a central folder, the save sets under `app.user_root` ar
 
 The start stops with a message, and no game runs, when the folder cannot be used: it is not there (a drive that is not mounted), or it held profiles of this game before and now holds none. An empty new save would otherwise hide the real ones.
 
-When the folder has sets and the one last played on this machine is not among them, or none was played here yet and there are several, the launch menu opens without its countdown and asks which one to play. Without the menu, the start stops unless `saves.active` names one. A set whose `profile.toml` has not arrived yet, or cannot be read, is not started either.
+When the folder has sets and the one last played on this machine is not among them or its `profile.toml` cannot be read, or none was played here yet, the launch menu opens without its countdown and asks which one to play. Without the menu, the start stops unless `saves.active` names one. A set whose `profile.toml` has not arrived yet, or cannot be read, does not start.
 
 Synchronise the folder after the game has ended, not while it runs, and let one machine at a time play a profile. The lock on the save sets is one of the machine, and the SDK does not merge saves changed on two machines. Leave out names that start with `.tmp-`, which are copies being made. A game does not see Syncthing's own files in its content packages (`*.sync-conflict-<date>-<time>*`, `.syncthing.*.tmp`, `~syncthing~*.tmp`): they are absent from listings and not found by name. The SDK does not choose between a save and its conflict copy; the log names each save set that has some.
 

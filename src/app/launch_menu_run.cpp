@@ -118,6 +118,9 @@ class StoreModel final : public ISaveSetsModel {
     if (!set->created.empty()) {
       text += std::format(" Created {}.", ShortTime(set->created));
     }
+    if (store_.LabelOf(*set) != set->name) {
+      text += std::format(" Folder {}.", set->id);
+    }
     if (set->data_missing) {
       text += " No saves.";
     }
@@ -193,6 +196,11 @@ class StoreModel final : public ISaveSetsModel {
     if (!files_ || !title_id_) {
       return Err<saves::ImportIntoSetsResult>(ErrorCategory::kConfig, "No import is possible.");
     }
+    if (!store_.GetChoiceReason().empty()) {
+      return Err<saves::ImportIntoSetsResult>(
+          ErrorCategory::kConfig,
+          "No save set was chosen on this machine yet. Import into a new one, or start one first.");
+    }
     auto result = store_.ImportIntoActive(*files_, folder_, *title_id_);
     waiting_count_.reset();
     return result;
@@ -263,7 +271,7 @@ SaveSetRow BuildSaveSetRow(saves::SaveSetStore* store, const std::string& store_
       choice_note += choice_note.empty() ? note : std::format(", {}", note);
     }
     row.option.choices.push_back(
-        {.label = set.name, .values = {{"saves.active", value}}, .note = choice_note});
+        {.label = store->LabelOf(set), .values = {{"saves.active", value}}, .note = choice_note});
     row.ids.push_back(set.id);
   }
   return row;
@@ -388,7 +396,10 @@ bool TitleApp::RunLaunchMenu() {
   }
   hid::IInputSystem* input = FindInput();
   // Which saves to play is not known: the menu asks, hidden or not, and does not count down.
-  const std::string choice = HeldSaveSets() ? HeldSaveSets()->GetChoiceReason() : std::string();
+  // Not when saves.active names them.
+  const std::string choice = HeldSaveSets() && launch::GetSaveSettings().active.Get().empty()
+                                 ? HeldSaveSets()->GetChoiceReason()
+                                 : std::string();
   if (!settings.show_at_start.Get() && choice.empty()) {
     // Hidden by the player: a pad button held during boot brings it back.
     // The window counts from the first real pad seen: a pad may enumerate late at boot, so with
