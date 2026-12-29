@@ -290,9 +290,9 @@ class TitleState : public ITitleExit,
    */
   rex::kernel::XLanguage GetUserLanguage() const { return user_language_; }
 
-  /** Kept for XAM, which gets it now or as it attaches. */
   /** Sets the folder of the profile's saves for the next Load; empty: the user data root. */
   void SetSaveRoot(const std::filesystem::path& folder) { save_root_ = folder; }
+  /** Kept for XAM, which gets it now or as it attaches. */
   void SetPlayerName(std::string_view name);
   const std::string& GetPlayerName() const { return player_name_; }
 

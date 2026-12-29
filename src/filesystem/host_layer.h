@@ -24,16 +24,22 @@
 
 namespace rex::filesystem {
 
+/** The files of a host folder that List and Stat leave out. */
+enum class HiddenFiles : u8 {
+  kNone,
+  kBookkeeping, /**< The whiteout file and the copies in progress of a write folder. */
+  kSyncTool,    /**< Syncthing's conflict copies and partial downloads. */
+};
+
 /** Serves a host folder. A path is looked up on the host at each call. */
 class HostLayer final : public Layer {
  public:
   /**
    * @param root The host folder.
    * @param writable True to create, write, move and remove files.
-   * @param hides_bookkeeping True to hide the whiteout file and the copies in progress of a write
-   *        folder from List and Stat.
+   * @param hidden The files List and Stat leave out. They do not keep a folder from being deleted.
    */
-  HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping);
+  HostLayer(std::filesystem::path root, bool writable, HiddenFiles hidden);
 
   [[nodiscard]] bool IsWritable() const override { return writable_; }
   [[nodiscard]] bool CanChange() const override { return true; }
@@ -56,7 +62,7 @@ class HostLayer final : public Layer {
 
   std::filesystem::path root_;
   bool writable_;
-  bool hides_bookkeeping_;
+  HiddenFiles hidden_;
 };
 
 }  // namespace rex::filesystem

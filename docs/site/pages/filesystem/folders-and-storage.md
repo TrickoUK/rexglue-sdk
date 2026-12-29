@@ -119,7 +119,7 @@ At the first start with a central folder, the save sets under `app.user_root` ar
 
 The start stops with a message, and no game runs, when the folder cannot be used: it is not there (a drive that is not mounted), or it held profiles of this game before and now holds none. An empty new save would otherwise hide the real ones.
 
-Synchronise the folder after the game has ended, not while it runs, and let one machine at a time play a profile. The lock on the save sets is one of the machine, and the SDK does not merge saves changed on two machines. Leave out names that start with `.tmp-`, which are copies being made.
+Synchronise the folder after the game has ended, not while it runs, and let one machine at a time play a profile. The lock on the save sets is one of the machine, and the SDK does not merge saves changed on two machines. Leave out names that start with `.tmp-`, which are copies being made. A game does not see Syncthing's own files in its content packages (`*.sync-conflict-<date>-<time>*`, `.syncthing.*.tmp`, `~syncthing~*.tmp`): they are absent from listings and not found by name. The SDK does not choose between a save and its conflict copy.
 
 `TitleApp` applies these settings. A program that runs `TitleRuntime` itself calls `SetSaveRoot` before `Load`.
 
