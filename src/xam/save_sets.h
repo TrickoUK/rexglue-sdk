@@ -252,8 +252,8 @@ class SaveSetStore : NonCopyable {
   const std::string& GetActiveId() const { return active_; }
   /**
    * Why the player has to choose a set before a start: the central folder has sets, and the one
-   * played on this machine is not among them or cannot be read, or none was played. The active one is then only the one
-   * offered. Empty when nothing has to be chosen; Switch settles it.
+   * played on this machine is not among them or cannot be read, or none was played. The active one
+   * is then only the one offered. Empty when nothing has to be chosen; Switch settles it.
    */
   const std::string& GetChoiceReason() const { return choice_reason_; }
   /** The default player name this store was opened with; empty when there is none. */

@@ -1209,8 +1209,8 @@ Result<std::optional<CentralState>> ReadCentralState(const std::filesystem::path
   return std::optional<CentralState>(std::move(state));
 }
 
-// When a file of a set was last written, as the file clock counts; 0 when it has none. Only compared
-// for a change: a clock that was wrong once does not matter.
+// When a file of a set was last written, as the file clock counts; 0 when it has none. Only
+// compared for a change: a clock that was wrong once does not matter.
 i64 LastWrite(const std::filesystem::path& root) {
   i64 newest = 0;
   std::vector<std::string> names = ListSetPaths(root);
@@ -2266,8 +2266,8 @@ Result<void> ApplyChoice(SaveSetStore& store, std::string_view wanted) {
     if (set->metadata_damaged) {
       return Err(ErrorCategory::kFormat,
                  std::format("'{}' of the save set '{}' is missing or cannot be read. If the "
-                             "folder is still being synchronised, wait for it. Else rename the set in "
-                             "Game management of the launch menu, which writes the file again, "
+                             "folder is still being synchronised, wait for it. Else rename the set "
+                             "in Game management of the launch menu, which writes the file again, "
                              "with the player name User",
                              kProfileFile, set->name));
     }
