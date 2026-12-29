@@ -1278,6 +1278,14 @@ std::vector<std::string> Folders(const fs::path& root) {
   return names;
 }
 
+// The folder of a central set, by the name shown.
+fs::path SetFolder(const SaveSetStore& store, const fs::path& game, std::string_view name) {
+  const auto* set = store.Find(name);
+  REQUIRE(set);
+  CHECK(set->name == name);
+  return game / set->id;
+}
+
 fs::path SaveFile(const fs::path& set) {
   return set / kXuid / kTid / "00000001" / "SLOT1" / "data.bin";
 }
@@ -1319,8 +1327,10 @@ REX_TEST_CASE("Central sets: a first start with nothing makes one empty set", "[
   REQUIRE(store->GetSets().size() == 1);
   CHECK(store->GetSets()[0].name == "Main save");
   CHECK(rex::saves::PlayerNameOf(store->GetSets()[0]) == "Max");
-  CHECK(store->GetLiveRoot() == game / "Main save");
-  CHECK(fs::exists(game / "Main save" / "profile.toml"));
+  CHECK(store->GetChoiceReason().empty());
+  CHECK(store->GetLiveRoot() == SetFolder(*store, game, "Main save"));
+  CHECK(store->GetActiveId().starts_with("Main save ["));  // found by a person who looks there
+  CHECK(fs::exists(store->GetLiveRoot() / "profile.toml"));
   // The user folder gets no store of its own.
   CHECK(Folders(user.path / "saves") == std::vector<std::string>{".lock", "central.toml"});
 }
@@ -1344,21 +1354,21 @@ REX_TEST_CASE("Central sets: those of the user folder are copied once and left",
   {
     auto store = OpenCentral(user.path, game);
     REQUIRE(store->GetSets().size() == 2);
-    CHECK(Folders(game) == std::vector<std::string>{"Kid's save", "Main save"});
-    CHECK(Get(SaveFile(game / "Main save")) == "progress a");
-    CHECK(Get(SaveFile(game / "Kid's save")) == "progress b");
-    CHECK(Get(game / "Main save" / kTid / "profile" / "User" / "63E83FFF") == "settings a");
-    for (const char* name : {"Main save", "Kid's save"}) {
-      CHECK(Get(game / name / "achievements" / "52455831.toml") == "unlocked = 1");
+    const fs::path main = SetFolder(*store, game, "Main save");
+    const fs::path kid = SetFolder(*store, game, "Kid's: save");
+    CHECK(kid.filename().string().starts_with("Kid's save ["));
+    CHECK(Get(SaveFile(main)) == "progress a");
+    CHECK(Get(SaveFile(kid)) == "progress b");
+    CHECK(Get(main / kTid / "profile" / "User" / "63E83FFF") == "settings a");
+    for (const fs::path& set : {main, kid}) {
+      CHECK(Get(set / "achievements" / "52455831.toml") == "unlocked = 1");
       // What is not a save stays local.
-      CHECK_FALSE(fs::exists(game / name / "0000000000000000"));
-      CHECK_FALSE(fs::exists(game / name / "cache"));
+      CHECK_FALSE(fs::exists(set / "0000000000000000"));
+      CHECK_FALSE(fs::exists(set / "cache"));
     }
-    CHECK(store->GetLiveRoot() == game / "Kid's save");  // the one active before
-    const auto* kid = store->Find("Kid's: save");
-    REQUIRE(kid);
-    CHECK(kid->player_name == "Max");
-    CHECK(kid->played);
+    CHECK(store->GetLiveRoot() == kid);  // the one active before
+    CHECK(store->Find("Kid's: save")->player_name == "Max");
+    CHECK(store->Find("Kid's: save")->played);
     Put(SaveFile(store->GetLiveRoot()), "progress b2");
   }
   CHECK(Snapshot(user.path, {"saves"}) == before);
@@ -1387,16 +1397,39 @@ REX_TEST_CASE("Central sets: a copy cut off anywhere is finished without doubles
     const bool done = static_cast<bool>(SaveSetStore::Open(user.path, 0.0, {}, game));
     rex::saves::testing::SetFaultAfterSteps(-1);
     auto store = OpenCentral(user.path, game);
-    CHECK(Folders(game) == std::vector<std::string>{"Main save", "Second"});
+    CHECK(Folders(game).size() == 2);
     CHECK(store->GetSets().size() == 2);
-    CHECK(store->GetLiveRoot() == game / "Main save");
-    CHECK(Get(SaveFile(game / "Main save")) == "progress a");
-    CHECK(Get(SaveFile(game / "Second")) == "progress a");
+    CHECK(store->GetLiveRoot() == SetFolder(*store, game, "Main save"));
+    CHECK(Get(SaveFile(SetFolder(*store, game, "Main save"))) == "progress a");
+    CHECK(Get(SaveFile(SetFolder(*store, game, "Second"))) == "progress a");
     if (done) {
       CHECK(n > 4);  // the sweep met the copies
       break;
     }
   }
+}
+
+REX_TEST_CASE("Central sets: progress made after a copy that was cut off is not lost",
+              "[xam][savesets]") {
+  FaultOff fault_off;
+  rex::test::TempFolder user;
+  rex::test::TempFolder drive;
+  const fs::path game = drive.path / "Game";
+  MakeUserFolder(user.path, "a");
+  rex::saves::testing::SetFaultAfterSteps(0);
+  int stop = 0;
+  // Stopped as soon as the set is in the central folder, before that is noted.
+  while (!fs::exists(game) || Folders(game).empty()) {
+    REQUIRE(stop < 50);
+    rex::saves::testing::SetFaultAfterSteps(stop++);
+    CHECK_FALSE(SaveSetStore::Open(user.path, 0.0, {}, game));
+  }
+  rex::saves::testing::SetFaultAfterSteps(-1);
+  Put(SaveFile(user.path), "progress later");
+  fs::last_write_time(SaveFile(user.path),
+                      fs::file_time_type::clock::now() + std::chrono::seconds(5));
+  auto store = OpenCentral(user.path, game);
+  CHECK(Get(SaveFile(store->GetLiveRoot())) == "progress later");
 }
 
 REX_TEST_CASE("Central sets: a second machine adds its saves and merges none", "[xam][savesets]") {
@@ -1407,22 +1440,55 @@ REX_TEST_CASE("Central sets: a second machine adds its saves and merges none", "
   const fs::path game = drive.path / "Game";
   MakeUserFolder(first.path, "a");
   MakeUserFolder(second.path, "b");
-  { auto store = OpenCentral(first.path, game); }
+  std::string first_set;
+  {
+    auto store = OpenCentral(first.path, game);
+    first_set = store->GetActiveId();
+  }
+  std::string second_set;
   {
     auto store = OpenCentral(second.path, game);
-    CHECK(Folders(game) == std::vector<std::string>{"Main save", "Main save (2)"});
-    CHECK(Get(SaveFile(game / "Main save")) == "progress a");
-    CHECK(Get(SaveFile(game / "Main save (2)")) == "progress b");
-    CHECK(store->GetLiveRoot() == game / "Main save (2)");  // its own, not the other's
+    second_set = store->GetActiveId();  // its own, not the other's
+    CHECK(store->GetChoiceReason().empty());
+    CHECK(store->GetSets().size() == 2);
+    CHECK(store->Find(second_set)->name == "Main save (2)");
+    CHECK(Get(SaveFile(game / first_set)) == "progress a");
+    CHECK(Get(SaveFile(game / second_set)) == "progress b");
   }
-  // Each machine keeps its choice; one with no saves gets one of those there.
-  CHECK(OpenCentral(first.path, game)->GetLiveRoot() == game / "Main save");
+  // Each machine keeps its choice. One with no saves has to choose, now and until it has.
+  CHECK(OpenCentral(first.path, game)->GetActiveId() == first_set);
+  for (int start = 0; start < 2; ++start) {
+    auto store = OpenCentral(third.path, game);
+    CHECK(store->GetSets().size() == 2);
+    CHECK_FALSE(store->GetChoiceReason().empty());
+  }
+  {
+    auto store = OpenCentral(third.path, game);
+    REQUIRE(rex::saves::ApplyChoice(*store, first_set));
+    CHECK(store->GetChoiceReason().empty());
+  }
   auto store = OpenCentral(third.path, game);
-  CHECK(store->GetSets().size() == 2);
+  CHECK(store->GetChoiceReason().empty());
+  CHECK(store->GetActiveId() == first_set);
 }
 
-REX_TEST_CASE("Central sets: a switch moves no file, a rename moves the folder",
+REX_TEST_CASE("Central sets: two machines started before they are synchronised share no folder",
               "[xam][savesets]") {
+  rex::test::TempFolder users[3];
+  rex::test::TempFolder drives[3];
+  MakeUserFolder(users[0].path, "a");
+  MakeUserFolder(users[1].path, "b");  // the third has no saves
+  std::vector<std::string> folders;
+  for (int i = 0; i < 3; ++i) {
+    auto store = OpenCentral(users[i].path, drives[i].path / "Game");
+    REQUIRE(store->GetSets().size() == 1);
+    folders.push_back(store->GetActiveId());
+  }
+  std::ranges::sort(folders);
+  CHECK(std::ranges::adjacent_find(folders) == folders.end());
+}
+
+REX_TEST_CASE("Central sets: a switch and a rename move no file", "[xam][savesets]") {
   rex::test::TempFolder user;
   rex::test::TempFolder drive;
   const fs::path game = drive.path / "Game";
@@ -1431,34 +1497,92 @@ REX_TEST_CASE("Central sets: a switch moves no file, a rename moves the folder",
   const std::string main = store->GetActiveId();
   auto copy = store->Duplicate(main, "Copy");
   REQUIRE(copy);
-  CHECK(Get(SaveFile(game / "Copy")) == "progress a");
-  CHECK(fs::exists(game / "Copy" / "achievements" / "52455831.toml"));
-  const auto saves = Snapshot(game / "Main save", {"profile.toml"});
+  CHECK(Get(SaveFile(game / *copy)) == "progress a");
+  CHECK(fs::exists(game / *copy / "achievements" / "52455831.toml"));
+  const auto saves = Snapshot(game / main, {"profile.toml"});
   REQUIRE(rex::saves::ApplyChoice(*store, "Copy"));
-  CHECK(store->GetLiveRoot() == game / "Copy");
-  CHECK(Snapshot(game / "Main save", {"profile.toml"}) == saves);
+  CHECK(store->GetLiveRoot() == game / *copy);
+  CHECK(Snapshot(game / main, {"profile.toml"}) == saves);
   CHECK_FALSE(store->Create("copy"));  // taken, whatever the case
 
+  const auto folders = Folders(game);
   REQUIRE(store->Rename(*copy, "What/If?"));
-  CHECK(store->GetActiveId() == *copy);
-  CHECK(store->GetLiveRoot() == game / "WhatIf");
+  CHECK(Folders(game) == folders);
+  CHECK(store->GetLiveRoot() == game / *copy);
+  CHECK(store->Find(*copy)->name == "What/If?");
   auto same_folder = store->Create("WhatIf");
   REQUIRE(same_folder);
-  CHECK(fs::exists(game / "WhatIf (2)" / "profile.toml"));
-  REQUIRE(store->Rename(*copy, "What/If?!"));
-  CHECK(Folders(game) == std::vector<std::string>{"Main save", "WhatIf (2)", "WhatIf!"});
+  CHECK(same_folder->starts_with("WhatIf ["));
   store.reset();
 
-  // Renamed on another machine: found by its id.
-  fs::rename(game / "WhatIf!", game / "Elsewhere");
   store = OpenCentral(user.path, game);
-  CHECK(store->GetLiveRoot() == game / "Elsewhere");
+  CHECK(store->GetLiveRoot() == game / *copy);
   CHECK_FALSE(store->Delete(*copy));  // active
   REQUIRE(store->Delete(main));
-  CHECK_FALSE(fs::exists(game / "Main save"));
+  CHECK_FALSE(fs::exists(game / main));
   const fs::path deleted = user.path / "backups" / "deleted-sets";
   REQUIRE(Folders(deleted).size() == 1);
   CHECK(Get(SaveFile(deleted / Folders(deleted)[0])) == "progress a");
+}
+
+REX_TEST_CASE("Central sets: with the set played here gone, another is played only when chosen",
+              "[xam][savesets]") {
+  rex::test::TempFolder user;
+  rex::test::TempFolder drive;
+  const fs::path game = drive.path / "Game";
+  MakeUserFolder(user.path, "a");
+  std::string mine;
+  std::string other;
+  {
+    auto store = OpenCentral(user.path, game);
+    mine = store->GetActiveId();
+    auto made = store->Duplicate(mine, "Other");
+    REQUIRE(made);
+    other = *made;
+  }
+  fs::rename(game / mine, drive.path / "away");
+  for (int start = 0; start < 2; ++start) {  // not settled by a start alone
+    auto store = OpenCentral(user.path, game);
+    CHECK(store->GetChoiceReason().contains(mine));
+  }
+  fs::rename(drive.path / "away", game / mine);  // synchronised after all
+  CHECK(OpenCentral(user.path, game)->GetActiveId() == mine);
+  fs::rename(game / mine, drive.path / "away");
+  auto store = OpenCentral(user.path, game);
+  CHECK(store->GetActiveId() == other);  // offered
+  REQUIRE(rex::saves::ApplyChoice(*store, ""));
+  store.reset();
+  store = OpenCentral(user.path, game);
+  CHECK(store->GetChoiceReason().empty());
+  CHECK(store->GetActiveId() == other);
+  // It goes while the menu is open: no new save is started in its place.
+  fs::rename(game / other, drive.path / "away2");
+  CHECK_FALSE(rex::saves::ApplyChoice(*store, ""));
+  CHECK_FALSE(fs::exists(game / other));
+}
+
+REX_TEST_CASE("Central sets: one whose profile.toml has not arrived is left alone and not played",
+              "[xam][savesets]") {
+  rex::test::TempFolder user;
+  rex::test::TempFolder drive;
+  const fs::path game = drive.path / "Game";
+  MakeUserFolder(user.path, "a");
+  std::string id;
+  {
+    auto store = OpenCentral(user.path, game);
+    id = store->GetActiveId();
+  }
+  const fs::path file = game / id / "profile.toml";
+  fs::rename(file, drive.path / "profile.toml");
+  {
+    auto store = OpenCentral(user.path, game);
+    CHECK(store->GetActiveId() == id);
+    CHECK_FALSE(rex::saves::ApplyChoice(*store, ""));
+    CHECK_FALSE(fs::exists(file));  // nothing written that would win over the real one
+  }
+  fs::rename(drive.path / "profile.toml", file);
+  auto store = OpenCentral(user.path, game);
+  CHECK(rex::saves::ApplyChoice(*store, ""));
 }
 
 REX_TEST_CASE("Central sets: a folder that lost its sets stops, and starts no new save",
@@ -1467,17 +1591,21 @@ REX_TEST_CASE("Central sets: a folder that lost its sets stops, and starts no ne
   rex::test::TempFolder drive;
   const fs::path game = drive.path / "Game";
   MakeUserFolder(user.path, "a");
-  { auto store = OpenCentral(user.path, game); }
+  std::string id;
+  {
+    auto store = OpenCentral(user.path, game);
+    id = store->GetActiveId();
+  }
   fs::rename(game, drive.path / "Moved");
   const auto opened = SaveSetStore::Open(user.path, 0.0, {}, game);
   REQUIRE_FALSE(opened);
   CHECK(opened.error().message.contains(game.string()));
   CHECK_FALSE(fs::exists(game));
   // Moved with the setting changed: the same set goes on.
-  CHECK(OpenCentral(user.path, drive.path / "Moved")->GetLiveRoot() ==
-        drive.path / "Moved" / "Main save");
-  // One lock for the user folder, as with local sets.
   auto held = OpenCentral(user.path, drive.path / "Moved");
+  CHECK(held->GetLiveRoot() == drive.path / "Moved" / id);
+  CHECK(held->GetChoiceReason().empty());
+  // One lock for the user folder, as with local sets.
   const auto other = SaveSetStore::Open(user.path, 0.0, {}, drive.path / "Moved");
   REQUIRE_FALSE(other);
   CHECK(rex::saves::IsInUse(other.error()));
@@ -1491,32 +1619,33 @@ REX_TEST_CASE("Central sets: folders made by hand", "[xam][savesets]") {
   rex::test::TempFolder drive;
   const fs::path game = drive.path / "Game";
   MakeUserFolder(user.path, "a");
-  { auto store = OpenCentral(user.path, game); }
-  fs::copy(game / "Main save", game / "Main save copy", fs::copy_options::recursive);
+  std::string id;
+  {
+    auto store = OpenCentral(user.path, game);
+    id = store->GetActiveId();
+  }
+  // Sorted before the set it is a copy of: it must not take its place.
+  fs::copy(game / id, game / "Backup", fs::copy_options::recursive);
   Put(SaveFile(game / "Dropped in"), "by hand");
   Put(game / ".stfolder" / kXuid / "x", "a sync tool's");
   Put(game / "notes" / "read me.txt", "no set");
   Put(game / "Broken" / "profile.toml", "name = ");
+  const auto backup = Snapshot(game / "Backup");
   auto store = OpenCentral(user.path, game);
   CHECK(store->GetSets().size() == 4);
-  CHECK(store->GetLiveRoot() == game / "Main save");
+  CHECK(store->GetLiveRoot() == game / id);
+  CHECK(store->GetChoiceReason().empty());
+  CHECK(Snapshot(game / "Backup") == backup);
   const auto* dropped = store->Find("Dropped in");
   REQUIRE(dropped);
   CHECK(dropped->played);  // its player name is not known to be free
-  std::vector<std::string> ids;
-  for (const auto& set : store->GetSets()) {
-    ids.push_back(set.id);
-  }
-  std::ranges::sort(ids);
-  CHECK(std::ranges::adjacent_find(ids) == ids.end());
   const auto* broken = store->Find("Broken");
   REQUIRE(broken);
   CHECK(broken->metadata_damaged);
-  const std::string id = broken->id;
-  REQUIRE(store->Rename(id, "Mended"));
-  REQUIRE(store->Find(id));
-  CHECK_FALSE(store->Find(id)->metadata_damaged);
-  CHECK(fs::exists(game / "Mended" / "profile.toml"));
+  REQUIRE(store->Rename("Broken", "Mended"));
+  REQUIRE(store->Find("Mended"));
+  CHECK_FALSE(store->Find("Mended")->metadata_damaged);
+  CHECK(store->Find("Mended")->id == "Broken");
 }
 
 REX_TEST_CASE("Central sets: imports land in the set's folder, old saves in the local backups",
@@ -1537,19 +1666,20 @@ REX_TEST_CASE("Central sets: imports land in the set's folder, old saves in the 
   auto made = store->ImportIntoNewSets(*factory.files, drop, kTitle, "Xbox save");
   REQUIRE(made);
   CHECK(made->imported == 1);
-  CHECK(fs::is_directory(game / "Xbox save" / kXuid / kTid / "00000001" / "SLOT1"));
-  CHECK(Folders(game / "Xbox save") == std::vector<std::string>{kXuid, "profile.toml"});
+  const fs::path imported = SetFolder(*store, game, "Xbox save");
+  CHECK(fs::is_directory(imported / kXuid / kTid / "00000001" / "SLOT1"));
+  CHECK(Folders(imported) == std::vector<std::string>{kXuid, "profile.toml"});
 
   WriteSavePackage(drop / "SLOT1", kTitle, 0xE000000011112222);
   auto active = store->ImportIntoActive(*factory.files, drop, kTitle);
   REQUIRE(active);
   CHECK(active->imported == 1);
-  CHECK_FALSE(fs::exists(SaveFile(game / "Main save")));  // replaced
-  CHECK_FALSE(fs::exists(game / "Main save" / ".tmp-staging"));
+  CHECK_FALSE(fs::exists(SaveFile(store->GetLiveRoot())));  // replaced
+  CHECK_FALSE(fs::exists(store->GetLiveRoot() / ".tmp-staging"));
   const fs::path backups = user.path / "backups" / kTid;
   REQUIRE(Folders(backups).size() == 1);
   CHECK(Get(backups / Folders(backups)[0] / "00000001" / "SLOT1" / "data.bin") == "progress a");
   REQUIRE(store->Delete(made->set_ids[0]));
-  CHECK(Folders(game) == std::vector<std::string>{"Main save"});
+  CHECK(Folders(game) == std::vector<std::string>{store->GetActiveId()});
   CHECK(Folders(user.path / "backups" / "deleted-sets").size() == 1);
 }

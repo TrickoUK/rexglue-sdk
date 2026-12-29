@@ -2438,8 +2438,14 @@ REX_TEST_CASE_METHOD(StepFixture, "save sets: saves.root gives the title its set
   const std::filesystem::path root = app.Folder() / "central";
   REQUIRE(app.Start({"--saves.root=" + root.string(), "--saves.game_name=My: Game"}));
   const std::filesystem::path user = app.Folder() / "user";
-  const std::filesystem::path set = root / "My Game" / "Main save";
   const auto lines = LaunchAndCaptureLog(app);
+  std::vector<std::filesystem::path> sets;
+  for (const auto& entry : std::filesystem::directory_iterator(root / "My Game")) {
+    sets.push_back(entry.path());
+  }
+  REQUIRE(sets.size() == 1);
+  const std::filesystem::path set = sets[0];
+  CHECK(set.filename().string().starts_with("Main save ["));
   CHECK(AnyLine(lines, "title: saves in"));
   rex::xam::IContentManager& content = app.GetTitleRuntime().GetContentManager();
   const auto create = [&](rex::kernel::XContentType type, const char* name) {
@@ -2480,6 +2486,35 @@ REX_TEST_CASE_METHOD(StepFixture, "save sets: saves.root gives the title its set
   CHECK(app.GetTitleRuntime().GetContentManager().ResolveGameUserContentPath().string().starts_with(
       set.string()));
   CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "save sets: several sets and none played here stop the start",
+                     "[ui][title_app][savesets]") {
+  for (const bool named : {false, true}) {
+    CAPTURE(named);
+    MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    const std::filesystem::path root = app.Folder() / "central";
+    for (const char* name : {"Ann", "Bob"}) {
+      std::filesystem::create_directories(root / "Game" / name);
+      std::ofstream(root / "Game" / name / "profile.toml")
+          << "name = \"" << name << "\"\nsource = \"new\"\n";
+    }
+    std::vector<std::string> args{"--saves.root=" + root.string(), "--saves.game_name=Game"};
+    if (named) {
+      args.push_back("--saves.active=Bob");
+    }
+    REQUIRE(app.Start(args));
+    const auto launched = app.LaunchTitle();
+    CHECK(static_cast<bool>(launched) == named);
+    if (named) {
+      auto& content = app.GetTitleRuntime().GetContentManager();
+      CHECK(content.ResolveGameUserContentPath().string().starts_with(
+          (root / "Game" / "Bob").string()));
+    } else {
+      CHECK(launched.error().message.contains("none was played here yet"));
+    }
+    (void)app.Shutdown();
+  }
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "save sets: a saves.root that is not there stops the start",

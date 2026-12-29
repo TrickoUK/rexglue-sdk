@@ -2,7 +2,7 @@
  * @file        xam/save_sets.h
  * @brief       Named save sets of a user folder (SAVE-MANAGEMENT-PLAN.md): the active set stays
  *              where saves always were, the others are parked under saves/<id>/data/. With a
- *              central folder (saves.root) every set is a folder <root>/<game>/<name>/ instead,
+ *              central folder (saves.root) every set is a folder <root>/<game>/<id>/ instead,
  *              played in place, and only which one is active is kept in the user folder
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -79,8 +79,7 @@ std::string CheckPlayerName(std::string_view name);
 
 /** One save set, as the menu lists it. */
 struct SetInfo {
-  std::string id;     /**< Kept over a rename. */
-  std::string folder; /**< Its folder's name: the id, or one after its name when central. */
+  std::string id; /**< Its folder's name, kept over a rename. */
   std::string name;
   std::string source;      /**< existing, new, copy, console-import, recovered. */
   std::string source_note; /**< "copy of Main save", "Xbox 360 import". */
@@ -251,6 +250,12 @@ class SaveSetStore : NonCopyable {
   /** The sets, last played first. */
   const std::vector<SetInfo>& GetSets() const { return sets_; }
   const std::string& GetActiveId() const { return active_; }
+  /**
+   * Why the player has to choose a set before a start: the central folder has sets, and the one
+   * played on this machine is not among them, or none was. The active one is then only the one
+   * offered. Empty when nothing has to be chosen; Switch settles it.
+   */
+  const std::string& GetChoiceReason() const { return choice_reason_; }
   /** The default player name this store was opened with; empty when there is none. */
   const std::string& GetDefaultPlayerName() const { return default_player_name_; }
   /** A set by id, or by name ignoring case. */
@@ -309,7 +314,6 @@ class SaveSetStore : NonCopyable {
 
   /** Where the sets' folders are: saves/ of the user folder, or the central folder. */
   std::filesystem::path SavesDir() const;
-  std::filesystem::path DirOf(const SetInfo& info) const;
   std::filesystem::path SetDir(std::string_view id) const;
   /** The file with a set's details, in its folder. */
   std::filesystem::path SetFile(const std::filesystem::path& dir) const;
@@ -317,9 +321,6 @@ class SaveSetStore : NonCopyable {
   std::filesystem::path FilesDir(const SetInfo& info) const;
   /** Where the files go in the folder of a set being made. */
   std::filesystem::path NewFilesDir(const std::filesystem::path& dir) const;
-  /** The folder for a set of this name; `own`, the set's folder now, counts as free. */
-  std::filesystem::path NewSetDir(std::string_view id, std::string_view name,
-                                  std::string_view own = {}) const;
   /** True when the set holds a file: parked ones, and the live ones of the active set. */
   bool HoldsFiles(const SetInfo& info) const;
   /** IsPlayed over the set's files as they are now. */
@@ -335,9 +336,8 @@ class SaveSetStore : NonCopyable {
   Result<void> OpenCentral();
   /** Copies the sets of the user folder into the central one. Sets active_ to the active one's. */
   Result<void> CopyLocalSets(std::string_view origin);
-  /** Gives an id to each central set without one, or with that of another (copied by hand). */
-  void GiveIds();
-  std::string NewId() const;
+  /** A free id; that of a central set starts with its first name, for a person who looks there. */
+  std::string NewId(std::string_view name = {}) const;
   Result<void> WriteSet(const std::filesystem::path& dir, const SetInfo& info,
                         const std::string& extra) const;
   Result<void> WriteStore(std::string_view active) const;
@@ -347,6 +347,7 @@ class SaveSetStore : NonCopyable {
   platform::InstanceLock lock_;
   std::vector<SetInfo> sets_;
   std::string active_;
+  std::string choice_reason_;
   std::string default_player_name_;
 };
 

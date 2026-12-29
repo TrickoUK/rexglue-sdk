@@ -9,6 +9,7 @@
  */
 
 #include "object_app.h"
+#include "scoped_env.h"
 
 #include "apu/audio_module.h"
 #include "filesystem/filesystem_module.h"
@@ -27,6 +28,9 @@ struct ObjectModules::Impl {
 };
 
 namespace {
+
+// Never the central save folder of whoever runs the tests; apps turn saves.root_file off themselves.
+const ScopedEnv kNoSavesRoot("REX_SAVES_ROOT", nullptr);
 
 struct CoreImpl {
   filesystem::FileSystemModule filesystem_module;
