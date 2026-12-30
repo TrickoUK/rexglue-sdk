@@ -351,8 +351,7 @@ void SaveSetsPage::PressList(MenuKey key) {
           Say(std::move(why), true);
           break;
         }
-        offered_name_ = model_.UniqueName("New save");
-        OpenKeyboard(Pending::kNew, "Name the new save set", offered_name_);
+        OpenKeyboard(Pending::kNew, "Name the new save set", model_.UniqueName("New save"));
       } else if (IsImportFocused()) {
         import_ = model_.Waiting();
         if (!import_.unavailable.empty()) {
@@ -536,29 +535,17 @@ void SaveSetsPage::FinishKeyboard() {
     return;
   }
   if (pending_ == Pending::kNew || pending_ == Pending::kImportNew) {
-    // Nothing is made until the player name is in too. The default name is offered when there is
-    // one. Else a new set is offered its own name when the player typed one that fits, or the
-    // active set's player name; an import is offered the name the console's saves ran under so far.
+    // Nothing is made until the player name is in too. A new set and an import are offered the
+    // default name from the file when there is one, else "User": never the set's own name, nor
+    // another set's player name.
     set_name_ = keyboard_->GetText();
     std::string player = model_.DefaultPlayerName();
-    const bool has_default = !player.empty();
-    if (!has_default) {
+    if (player.empty()) {
       player = saves::kDefaultPlayerName;
     }
-    if (pending_ == Pending::kImportNew) {
-      OpenPlayerKeyboard(Pending::kImportPlayer, std::move(player));
-      return;
-    }
-    if (has_default) {
-      // Offered as it is.
-    } else if (name != offered_name_ && saves::CheckPlayerName(name).empty()) {
-      player = name;
-    } else {
-      for (const saves::SetInfo& set : sets_) {
-        player = set.active ? saves::PlayerNameOf(set) : player;
-      }
-    }
-    OpenPlayerKeyboard(Pending::kNewPlayer, std::move(player));
+    OpenPlayerKeyboard(
+        pending_ == Pending::kImportNew ? Pending::kImportPlayer : Pending::kNewPlayer,
+        std::move(player));
     return;
   }
   const Pending pending = std::exchange(pending_, Pending::kNone);

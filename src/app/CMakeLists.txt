@@ -1,6 +1,7 @@
 add_library(
   rexapp-objects OBJECT app.cpp boot_screens.cpp command_line.cpp game_files_check.cpp install_run.cpp
                         launch_menu_dialog.cpp launch_menu_run.cpp lifecycle.cpp save_sets_page.cpp title_app.cpp
+                        title_update.cpp
 )
 add_library(
   rexapp SHARED $<TARGET_OBJECTS:rexapp-objects> $<TARGET_OBJECTS:rexinstall-objects>

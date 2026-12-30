@@ -46,6 +46,7 @@
 
 #include "app/launch_menu_dialog.h"
 #include "app/save_sets_page.h"
+#include "app/title_update.h"
 #include "lifecycle.h"
 #include "xam/save_sets.h"
 #include "ui/menu_input.h"
@@ -364,9 +365,8 @@ void TitleApp::RegisterLaunchMenuDefaults() {
   menu.SetInfoLine(
       "Title update",
       [this] {
-        const std::filesystem::path update = GetTitleRuntime().GetTitlePaths().update_root.Get();
-        return update.empty() ? std::string()
-                              : std::format("from {}", rex::string::PathToUTF8(update.filename()));
+        const auto& paths = GetTitleRuntime().GetTitlePaths();
+        return TitleUpdateText(paths.game_root.Get(), paths.entry.Get(), paths.update_root.Get());
       },
       10);
   menu.SetInfoLine(

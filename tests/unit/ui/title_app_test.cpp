@@ -1000,6 +1000,45 @@ bool AnyLine(const std::vector<std::string>& lines, std::string_view part) {
 
 }  // namespace
 
+// The made-up header of a title update patch, up to its delta descriptor's target version.
+void WriteTitleUpdatePatch(const std::filesystem::path& file, rex::u32 number) {
+  std::vector<rex::u8> bytes(0x100, 0);
+  const auto put = [&bytes](size_t at, rex::u32 value) {
+    for (size_t i = 0; i < 4; ++i) {
+      bytes[at + i] = static_cast<rex::u8>(value >> (24 - 8 * i));
+    }
+  };
+  put(0x00, 0x58455832);   // 'XEX2'
+  put(0x08, 0x100);        // header size
+  put(0x14, 1);            // one optional header:
+  put(0x18, 0x000005FF);   // the delta patch descriptor,
+  put(0x1C, 0x40);         // at this offset
+  put(0x40, 0x5C);         // its size
+  put(0x44, number << 8);  // target version 0.0.number.0
+  std::ofstream(file, std::ios::binary)
+      .write(reinterpret_cast<const char*>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: the Title update line gives the update's number",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  const auto line = [] {
+    for (const auto& [label, text] : rex::launch::GetLaunchMenu().GetInfoLines()) {
+      if (label == "Title update") {
+        return text;
+      }
+    }
+    return std::string();
+  };
+  CHECK(line().empty());
+  WriteTitleUpdatePatch(app.GetGameRoot() / "default.xexp", 4);
+  CHECK(line() == "version 4");
+}
+
 REX_TEST_CASE_METHOD(StepFixture, "launch menu: off by default, OnLaunchSettings before the launch",
                      "[ui][title_app][launch_menu]") {
   MenuStepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));

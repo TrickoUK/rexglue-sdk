@@ -284,7 +284,7 @@ REX_TEST_CASE("save sets page: New makes a set from a typed name; a taken name i
   page.Press(MenuKey::kStart);
   CHECK(page.GetView() == View::kList);
   CHECK(model.calls == std::vector<std::string>{"create main sav"});
-  CHECK(model.players == std::vector<std::string>{"main sav"});
+  CHECK(model.players == std::vector<std::string>{"User"});
   CHECK(page.GetSets()[static_cast<size_t>(page.GetFocus())].name == "main sav");
   CHECK(page.IsOpen());
 }
@@ -462,51 +462,30 @@ void ClearKeyboard(SaveSetsPage& page) {
 
 }  // namespace
 
-REX_TEST_CASE("save sets page: a new set's player name is offered from its name, or the active set",
+REX_TEST_CASE("save sets page: with no default name, a new set is offered User as player name",
               "[app][savesets]") {
   FakeModel model;
   model.sets[0].player_name = "Active Tag";
   SaveSetsPage page(model, "main");
-  TypeNewSetName(page, "Max 2");
+  TypeNewSetName(page, "Kept");  // fits as a player name, and is still not offered as one
   page.Press(MenuKey::kStart);
   REQUIRE(page.IsSecondStep());
-  CHECK(page.GetKeyboard()->GetTitle() == "Player name shown in the game");
+  CHECK(page.GetKeyboard()->GetText() == "User");
   CHECK(page.GetKeyboard()->GetHint().empty());
-  CHECK(page.GetKeyboard()->GetMaxLength() == 15);
-  CHECK(page.GetKeyboard()->GetText() == "Max 2");
+  page.Press(MenuKey::kStart);
+  CHECK(model.players == std::vector<std::string>{"User"});
 
-  // A set name that does not fit: too long, then with a symbol.
-  for (const std::string_view name : {"A name much too long", "Max_3"}) {
-    CAPTURE(name);
-    page.Press(MenuKey::kBack);
-    ClearKeyboard(page);
-    page.Type(name);
-    page.Press(MenuKey::kStart);
-    CHECK(page.GetKeyboard()->GetText() == "Active Tag");
-  }
-  CHECK(model.calls.empty());
-}
-
-REX_TEST_CASE("save sets page: an offered set name is not offered as the player name",
-              "[app][savesets]") {
-  FakeModel model;
-  model.sets[0].player_name = "Active Tag";
-  SaveSetsPage page(model, "main");
+  // Nor when the offered set name is taken as it is, or the typed one is no valid player name.
   while (!page.IsNewFocused()) {
     page.Press(MenuKey::kDown);
   }
-  page.Press(MenuKey::kAccept);
-  REQUIRE(page.GetKeyboard()->GetText() == "New save");  // itself a valid player name
-  page.Press(MenuKey::kStart);
-  CHECK(page.GetKeyboard()->GetText() == "Active Tag");
-  // Still so after going back; a name typed over it is offered.
-  PressAll(page, {MenuKey::kBack, MenuKey::kStart});
-  CHECK(page.GetKeyboard()->GetText() == "Active Tag");
-  page.Press(MenuKey::kBack);
+  PressAll(page, {MenuKey::kAccept, MenuKey::kStart});
+  CHECK(page.GetKeyboard()->GetText() == "User");
+  PressAll(page, {MenuKey::kBack});
   ClearKeyboard(page);
-  page.Type("New save 7");
+  page.Type("A set name longer than a player name");
   page.Press(MenuKey::kStart);
-  CHECK(page.GetKeyboard()->GetText() == "New save 7");
+  CHECK(page.GetKeyboard()->GetText() == "User");
 }
 
 REX_TEST_CASE("save sets page: B on the player name goes back to the set's name, text kept",
@@ -563,7 +542,7 @@ REX_TEST_CASE("save sets page: the keys of one frame carry over from one step to
   rex::app::RouteMenuKeys(&page, state, keys, 1.0);
   CHECK(page.GetView() == View::kList);
   CHECK(model.calls == std::vector<std::string>{"create New save"});
-  CHECK(model.players == std::vector<std::string>{"Active Tag"});  // the set name was not changed
+  CHECK(model.players == std::vector<std::string>{"User"});  // the set name was not changed
   // Forward, back and forward again in one frame.
   while (!page.IsNewFocused()) {
     page.Press(MenuKey::kDown);
