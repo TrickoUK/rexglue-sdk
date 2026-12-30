@@ -11,6 +11,7 @@
 #include "rex_test.h"
 #include "object_app.h"
 #include "fixture_dir.h"
+#include "title_update_patch.h"
 
 #include <algorithm>
 #include <atomic>
@@ -999,6 +1000,26 @@ bool AnyLine(const std::vector<std::string>& lines, std::string_view part) {
 }
 
 }  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "launch menu: the Title update line gives the update's number",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  const auto line = [] {
+    for (const auto& [label, text] : rex::launch::GetLaunchMenu().GetInfoLines()) {
+      if (label == "Title update") {
+        return text;
+      }
+    }
+    return std::string();
+  };
+  CHECK(line().empty());
+  rex::test::WritePatchFile(app.GetGameRoot() / "default.xexp",
+                            rex::test::MakeTitleUpdatePatch(4));
+  CHECK(line() == "version 4");
+}
 
 REX_TEST_CASE_METHOD(StepFixture, "launch menu: off by default, OnLaunchSettings before the launch",
                      "[ui][title_app][launch_menu]") {
