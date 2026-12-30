@@ -113,8 +113,9 @@ class IRingConsumer {
 
   /**
    * Called in the title's store to the ring's write pointer, on the thread that stores. The ring
-   * is reported as read when it returns, so the title may then write over these dwords. The title
-   * stores from one thread at a time; the calls come as its stores do.
+   * is reported as read when it returns, so the title may then write over these dwords. Two
+   * threads of a title that store at once are called on both at the same time, each with a part of
+   * its own.
    */
   virtual void OnSubmit(const RingSubmission& submission) = 0;
 };
