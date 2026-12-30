@@ -31,7 +31,6 @@
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/xex.h>
-#include <rex/platform/file.h>
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/filesystem/stfs.h>
 #include <rex/kernel/types/content.h>
@@ -47,6 +46,7 @@
 #include "app/launch_menu_dialog.h"
 #include "app/save_sets_page.h"
 #include "app/title_update.h"
+#include "app/xex_header.h"
 #include "lifecycle.h"
 #include "xam/save_sets.h"
 #include "ui/menu_input.h"
@@ -295,46 +295,20 @@ std::string CountPacks(const std::filesystem::path& folder) {
                     : std::format("{} installed", count);
 }
 
-constexpr u32 kXex2Magic = 0x58455832;  // 'XEX2'
-
-// The title ID in the header of an XEX2 file, before anything loads it.
-std::optional<u32> ReadXexTitleId(const std::filesystem::path& file) {
-  std::ifstream stream(file, std::ios::binary);
-  kernel::XEXHeader header;
-  if (!stream.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-      header.magic != kXex2Magic || header.header_count > 1024) {
-    return std::nullopt;
-  }
-  stream.seekg(offsetof(kernel::XEXHeader, headers));
-  for (u32 i = 0; i < header.header_count; ++i) {
-    kernel::XEXOptHeader entry;
-    if (!stream.read(reinterpret_cast<char*>(&entry), sizeof(entry))) {
-      break;
-    }
-    if (entry.key == kernel::kXEXHeaderExecutionInfo) {
-      kernel::XEXOptExecutionInfo info;
-      stream.seekg(static_cast<std::streamoff>(u32(entry.offset)));
-      if (!stream.read(reinterpret_cast<char*>(&info), sizeof(info))) {
-        break;
-      }
-      return info.title_id;
-    }
-  }
-  return std::nullopt;
-}
-
 // The title ID in the entry executable's header, before the title loads: empty for a package or
 // disc image game source, or when the file is missing.
 std::optional<u32> EntryTitleId(rex::kernel::TitleRuntime& title) {
   const auto& paths = title.GetTitlePaths();
-  const std::filesystem::path game_root = paths.game_root.Get();
-  std::error_code ec;
-  if (game_root.empty() || !std::filesystem::is_directory(game_root, ec)) {
+  const auto executable = HostEntryFile(paths.game_root.Get(), paths.entry.Get());
+  if (!executable) {
     return std::nullopt;
   }
-  std::string entry = paths.entry.Get();
-  std::ranges::replace(entry, '\\', '/');
-  return ReadXexTitleId(rex::platform::ResolveEntryCase(game_root, entry));
+  const auto info = ReadXexOptHeader<kernel::XEXOptExecutionInfo>(*executable,
+                                                                  kernel::kXEXHeaderExecutionInfo);
+  if (!info) {
+    return std::nullopt;
+  }
+  return u32{info->title_id};
 }
 
 }  // namespace
@@ -366,7 +340,8 @@ void TitleApp::RegisterLaunchMenuDefaults() {
       "Title update",
       [this] {
         const auto& paths = GetTitleRuntime().GetTitlePaths();
-        return TitleUpdateText(paths.game_root.Get(), paths.entry.Get(), paths.update_root.Get());
+        return TitleUpdateText(paths.game_root.Get(), paths.game_vfs_overlay.Get(),
+                               paths.entry.Get(), paths.update_root.Get());
       },
       10);
   menu.SetInfoLine(

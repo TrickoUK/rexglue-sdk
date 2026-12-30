@@ -29,14 +29,17 @@ std::optional<u32> ReadTitleUpdateNumber(const std::filesystem::path& patch);
 
 /**
  * The text of the "Title update" line: "version N" from the patch beside the entry executable,
- * which is the one a launch applies. When that cannot be told (no patch there, a damaged one, a
- * package or disc image as game source) it names the update folder, and is empty without one.
+ * which is the one a launch applies: the overlay's when it has one, else the game source's. When
+ * that cannot be told (no patch there, a damaged one, a package or disc image as overlay or as
+ * game source) it names the update folder, and is empty without one.
  *
  * @param game_root The game source (title.game_root).
- * @param entry The entry executable inside it (title.entry).
+ * @param overlay Files laid over it (title.game_vfs_overlay), empty for none.
+ * @param entry The entry executable inside them (title.entry).
  * @param update_root The title update's files (title.update_root), empty for none.
  */
-std::string TitleUpdateText(const std::filesystem::path& game_root, std::string_view entry,
+std::string TitleUpdateText(const std::filesystem::path& game_root,
+                            const std::filesystem::path& overlay, std::string_view entry,
                             const std::filesystem::path& update_root);
 
 }  // namespace rex::app

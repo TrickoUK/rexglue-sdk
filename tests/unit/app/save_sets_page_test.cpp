@@ -470,8 +470,10 @@ REX_TEST_CASE("save sets page: with no default name, a new set is offered User a
   TypeNewSetName(page, "Kept");  // fits as a player name, and is still not offered as one
   page.Press(MenuKey::kStart);
   REQUIRE(page.IsSecondStep());
+  CHECK(page.GetKeyboard()->GetTitle() == "Player name shown in the game");
   CHECK(page.GetKeyboard()->GetText() == "User");
   CHECK(page.GetKeyboard()->GetHint().empty());
+  CHECK(page.GetKeyboard()->GetMaxLength() == 15);
   page.Press(MenuKey::kStart);
   CHECK(model.players == std::vector<std::string>{"User"});
 

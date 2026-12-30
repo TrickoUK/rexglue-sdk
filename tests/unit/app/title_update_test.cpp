@@ -10,7 +10,6 @@
 #include "rex_test.h"
 
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <vector>
 
@@ -18,40 +17,13 @@
 
 #include "app/title_update.h"
 #include "temp_folder.h"
+#include "title_update_patch.h"
 
 namespace {
 
 using rex::app::ReadTitleUpdateNumber;
 using rex::app::TitleUpdateText;
-
-constexpr rex::u32 kDescriptor = 0x40;
-
-void Put(std::vector<rex::u8>& bytes, size_t at, rex::u32 value) {
-  for (size_t i = 0; i < 4; ++i) {
-    bytes[at + i] = static_cast<rex::u8>(value >> (24 - 8 * i));
-  }
-}
-
-// A patch header with only what the number is read from: one optional header, the delta
-// descriptor, with a target version of 0.0.number.qfe.
-std::vector<rex::u8> Patch(rex::u32 number, rex::u32 qfe = 7) {
-  std::vector<rex::u8> bytes(0x100, 0);
-  Put(bytes, 0x00, 0x58455832);  // 'XEX2'
-  Put(bytes, 0x08, 0x100);       // header size
-  Put(bytes, 0x14, 1);           // header count
-  Put(bytes, 0x18, 0x000005FF);
-  Put(bytes, 0x1C, kDescriptor);
-  Put(bytes, kDescriptor, 0x5C);
-  Put(bytes, kDescriptor + 4, (number << 8) | qfe);
-  return bytes;
-}
-
-void Write(const std::filesystem::path& file, const std::vector<rex::u8>& bytes) {
-  std::filesystem::create_directories(file.parent_path());
-  std::ofstream(file, std::ios::binary)
-      .write(reinterpret_cast<const char*>(bytes.data()),
-             static_cast<std::streamsize>(bytes.size()));
-}
+using rex::test::kPatchDescriptor;
 
 }  // namespace
 
@@ -59,7 +31,7 @@ REX_TEST_CASE("title update: the number is the target version's build field", "[
   rex::test::TempFolder folder{"rex_title_update_"};
   const std::filesystem::path file = folder.path / "made_up.xexp";
   for (const rex::u32 number : {1u, 5u, 300u}) {
-    Write(file, Patch(number));
+    rex::test::WritePatchFile(file, rex::test::MakeTitleUpdatePatch(number));
     CHECK(ReadTitleUpdateNumber(file) == number);
   }
 }
@@ -70,35 +42,35 @@ REX_TEST_CASE("title update: a missing, short or damaged patch gives no number",
   CHECK_FALSE(ReadTitleUpdateNumber(file));
   CHECK_FALSE(ReadTitleUpdateNumber(folder.path));
   const auto refused = [&file](const std::vector<rex::u8>& bytes) {
-    Write(file, bytes);
+    rex::test::WritePatchFile(file, bytes);
     return !ReadTitleUpdateNumber(file).has_value();
   };
   CHECK(refused({}));
-  std::vector<rex::u8> bytes = Patch(2);
+  std::vector<rex::u8> bytes = rex::test::MakeTitleUpdatePatch(2);
   bytes.resize(12);
   CHECK(refused(bytes));
-  bytes = Patch(2);
+  bytes = rex::test::MakeTitleUpdatePatch(2);
   bytes.resize(0x80);  // shorter than the header size it names
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x00, 0x12345678);
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x00, 0x12345678);
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x08, 0xFFFFFFFF);
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x08, 0xFFFFFFFF);
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x14, 0xFFFFFFFF);  // header count past the header
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x14, 0xFFFFFFFF);  // header count past the header
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x18, 0x00040006);  // no delta descriptor
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x18, 0x00040006);  // no delta descriptor
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x1C, 0xF0);  // the descriptor runs past the header
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x1C, 0xF0);  // the descriptor runs past the header
   CHECK(refused(bytes));
-  bytes = Patch(2);
-  Put(bytes, 0x1C, 0xFFFFFFFF);
+  bytes = rex::test::MakeTitleUpdatePatch(2);
+  rex::test::PutBE32(bytes, 0x1C, 0xFFFFFFFF);
   CHECK(refused(bytes));
-  CHECK(refused(Patch(0)));
+  CHECK(refused(rex::test::MakeTitleUpdatePatch(0)));
 }
 
 REX_TEST_CASE("title update: the line's text, from the patch beside the executable", "[app]") {
@@ -107,17 +79,37 @@ REX_TEST_CASE("title update: the line's text, from the patch beside the executab
   const std::filesystem::path update = folder.path / "update";
   std::filesystem::create_directories(game);
   std::filesystem::create_directories(update);
-  CHECK(TitleUpdateText(game, "default.xex", {}).empty());
-  CHECK(TitleUpdateText(game, "default.xex", update) == "from update");
+  CHECK(TitleUpdateText(game, {}, "default.xex", {}).empty());
+  CHECK(TitleUpdateText(game, {}, "default.xex", update) == "from update");
   // A patch in the update folder is not the one a launch applies.
-  Write(update / "default.xexp", Patch(9));
-  CHECK(TitleUpdateText(game, "default.xex", update) == "from update");
-  Write(game / "DEFAULT.XEXp", Patch(4));  // found whatever its case
-  CHECK(TitleUpdateText(game, "default.xex", update) == "version 4");
-  CHECK(TitleUpdateText(game, "default.xex", {}) == "version 4");
-  Write(game / "bin" / "game.xexp", Patch(2));
-  CHECK(TitleUpdateText(game, "bin\\game.xex", update) == "version 2");
-  Write(game / "DEFAULT.XEXp", {'n', 'o'});
-  CHECK(TitleUpdateText(game, "default.xex", update) == "from update");
-  CHECK(TitleUpdateText(folder.path / "no_such", "default.xex", update) == "from update");
+  rex::test::WritePatchFile(update / "default.xexp", rex::test::MakeTitleUpdatePatch(9));
+  CHECK(TitleUpdateText(game, {}, "default.xex", update) == "from update");
+  rex::test::WritePatchFile(game / "DEFAULT.XEXp", rex::test::MakeTitleUpdatePatch(4));  // found whatever its case
+  CHECK(TitleUpdateText(game, {}, "default.xex", update) == "version 4");
+  CHECK(TitleUpdateText(game, {}, "default.xex", {}) == "version 4");
+  rex::test::WritePatchFile(game / "bin" / "game.xexp", rex::test::MakeTitleUpdatePatch(2));
+  CHECK(TitleUpdateText(game, {}, "bin\\game.xex", update) == "version 2");
+  rex::test::WritePatchFile(game / "DEFAULT.XEXp", {'n', 'o'});
+  CHECK(TitleUpdateText(game, {}, "default.xex", update) == "from update");
+  CHECK(TitleUpdateText(folder.path / "no_such", {}, "default.xex", update) == "from update");
+}
+
+REX_TEST_CASE("title update: a patch in the game overlay wins over the game source's", "[app]") {
+  rex::test::TempFolder folder{"rex_title_update_"};
+  const std::filesystem::path game = folder.path / "game";
+  const std::filesystem::path over = folder.path / "overlay";
+  std::filesystem::create_directories(over);
+  rex::test::WritePatchFile(game / "default.xexp", rex::test::MakeTitleUpdatePatch(2));
+  CHECK(TitleUpdateText(game, over, "default.xex", {}) == "version 2");  // it has no patch
+  rex::test::WritePatchFile(over / "DEFAULT.XEXp", rex::test::MakeTitleUpdatePatch(5));
+  CHECK(TitleUpdateText(game, over, "default.xex", {}) == "version 5");
+  // A game source without host files: the overlay's patch is still read.
+  CHECK(TitleUpdateText(folder.path / "no_such", over, "default.xex", {}) == "version 5");
+  // A damaged one still wins: the launch would not apply the game source's.
+  rex::test::WritePatchFile(over / "DEFAULT.XEXp", {'n', 'o'});
+  CHECK(TitleUpdateText(game, over, "default.xex", "update") == "from update");
+  // A package as overlay may hold a patch that cannot be read from here.
+  rex::test::WritePatchFile(folder.path / "overlay.pkg", {'n', 'o'});
+  CHECK(TitleUpdateText(game, folder.path / "overlay.pkg", "default.xex", "update") ==
+        "from update");
 }
