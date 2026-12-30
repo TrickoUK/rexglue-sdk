@@ -694,6 +694,44 @@ REX_TEST_CASE("with no driver a consumer reads the ring before it reads as free"
   ring->SetConsumer(&consumer);
   submit(0x80);  // What was submitted meanwhile is gone.
   CHECK(consumer.Take() == Calls{"14000+1000 70..80 after 4"});
+
+  // A title can give a ring of its own, which need not start a page.
+  control->InitializeRingBuffer(0xBFFF4120, 11);
+  submit(0x20);
+  CHECK(consumer.Take() == Calls{"1FFF4120+1000 0..20 after 5"});
+  ring->SetConsumer(nullptr);
+  control->DetachTitle();
+}
+
+// Two threads of a title may store the pointer at once. Each store submits what lies behind the
+// other's, and none is lost.
+REX_TEST_CASE("with no driver no store of the write pointer is lost to another", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  REQUIRE(app.GetGraphics().GetSettings().null_vblank.SetText(rex::SettingLayer::kRuntime,
+                                                              "false"));
+  auto& state = StateOf(tool->GetRuntime());
+  rex::test::FakeTitleContext title(*state.GetAddressSpace());
+  rex::gpu::IGraphicsControl* control = app.GetGraphicsControl();
+  REQUIRE(control->AttachTitle(rex::TitleInfo{}, title, title, title));
+  struct Counting final : rex::gpu::IRingConsumer {
+    void OnSubmit(const rex::gpu::RingSubmission& /*submission*/) override { calls.fetch_add(1); }
+    std::atomic<rex::u64> calls{0};
+  } consumer;
+  rex::gpu::IGuestRing* ring = REX_INTERFACE(rex::gpu::IGuestRing);
+  ring->SetConsumer(&consumer);
+  constexpr rex::u32 kEach = 200000;
+  control->InitializeRingBuffer(0x00012000, 19);  // 2^20 dwords: every store has a place of its own.
+  const auto store = [&](rex::u32 first) {
+    for (rex::u32 i = 0; i < kEach; ++i) {
+      control->WriteRegister(0x714 / 4, first + 2 * i);
+    }
+  };
+  std::thread other([&] { store(2); });
+  store(1);
+  other.join();
+  CHECK(consumer.calls.load() == 2 * kEach);
   ring->SetConsumer(nullptr);
   control->DetachTitle();
 }
