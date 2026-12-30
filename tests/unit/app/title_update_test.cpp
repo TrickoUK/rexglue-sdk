@@ -84,7 +84,8 @@ REX_TEST_CASE("title update: the line's text, from the patch beside the executab
   // A patch in the update folder is not the one a launch applies.
   rex::test::WritePatchFile(update / "default.xexp", rex::test::MakeTitleUpdatePatch(9));
   CHECK(TitleUpdateText(game, {}, "default.xex", update) == "from update");
-  rex::test::WritePatchFile(game / "DEFAULT.XEXp", rex::test::MakeTitleUpdatePatch(4));  // found whatever its case
+  // Found whatever its case.
+  rex::test::WritePatchFile(game / "DEFAULT.XEXp", rex::test::MakeTitleUpdatePatch(4));
   CHECK(TitleUpdateText(game, {}, "default.xex", update) == "version 4");
   CHECK(TitleUpdateText(game, {}, "default.xex", {}) == "version 4");
   rex::test::WritePatchFile(game / "bin" / "game.xexp", rex::test::MakeTitleUpdatePatch(2));
