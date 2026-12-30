@@ -114,6 +114,71 @@ u32 GraphicsSystem::State::ReadNullRegister(u32 index) {
   return null_registers[index].load(std::memory_order_relaxed);
 }
 
+namespace {
+
+/** A ring and how far it is submitted: the address in 4 KiB pages, the size, the write pointer. */
+struct PackedRing {
+  static constexpr u32 kPointerBits = 27, kSizeBits = 5;
+
+  static u64 Pack(u32 address, u32 size_log2, u32 pointer) {
+    return u64{address >> 12} << (kPointerBits + kSizeBits) | u64{size_log2} << kPointerBits |
+           pointer;
+  }
+  explicit PackedRing(u64 bits)
+      : address(static_cast<u32>(bits >> (kPointerBits + kSizeBits)) << 12),
+        size_log2(static_cast<u32>(bits >> kPointerBits) & ((1u << kSizeBits) - 1)),
+        pointer(static_cast<u32>(bits) & ((1u << kPointerBits) - 1)) {}
+
+  u32 address;
+  u32 size_log2;  ///< Of dwords.
+  u32 pointer;
+};
+
+}  // namespace
+
+void GraphicsSystem::State::StartNullRing(u32 address, u32 size_log2) {
+  const u32 physical = address & 0x1FFFFFFF;
+  const u32 dwords_log2 = size_log2 + 1;  // The title gives it in quadwords.
+  if ((physical & 0xFFF) != 0 || dwords_log2 >= PackedRing::kPointerBits) {
+    REXGPU_ERROR("null graphics: no ring at {:08X} of 2^{} quadwords, its submissions go unread",
+                 address, size_log2);
+    null_ring.store(0, std::memory_order_release);
+    return;
+  }
+  // From 0, whatever the last ring's write pointer was: the title fills the first dwords of a new
+  // ring without a store of 0.
+  null_ring.store(PackedRing::Pack(physical, dwords_log2, 0), std::memory_order_release);
+}
+
+void GraphicsSystem::State::SubmitNullRing(u32 write_pointer) {
+  u64 seen = null_ring.load(std::memory_order_acquire);
+  if (seen == 0) {
+    return;
+  }
+  const PackedRing ring(seen);
+  const u32 size = 1u << ring.size_log2;
+  if (write_pointer >= size) {
+    static log::OncePerKey<1> outside_once;
+    REXGPU_WARN_ONCE(outside_once, 0,
+                     "null graphics: write pointer {:X} outside the ring of {:X} dwords",
+                     write_pointer, size);
+    return;
+  }
+  if (write_pointer == ring.pointer ||
+      !null_ring.compare_exchange_strong(
+          seen, PackedRing::Pack(ring.address, ring.size_log2, write_pointer),
+          std::memory_order_acq_rel)) {
+    return;  // Nothing new, or a ring that was replaced in between.
+  }
+  if (IRingConsumer* consumer = ring_consumer.load(std::memory_order_seq_cst)) {
+    consumer->OnSubmit({ring.address, size, ring.pointer, write_pointer});
+  }
+}
+
+void GraphicsSystem::SetConsumer(IRingConsumer* consumer) {
+  state_->ring_consumer.store(consumer, std::memory_order_seq_cst);
+}
+
 void GraphicsSystem::State::WriteNullRegister(u32 index, u32 value) {
   if (index >= null_registers.size()) {
     return;
@@ -122,6 +187,7 @@ void GraphicsSystem::State::WriteNullRegister(u32 index, u32 value) {
   if (index != static_cast<u32>(xenos::Register::CP_RB_WPTR) || memory == nullptr) {
     return;
   }
+  SubmitNullRing(value);  // Before the ring reads as free.
   const u32 writeback = null_writeback.load(std::memory_order_acquire);
   if (writeback != 0) {
     if (auto stored = memory->StoreRelease32(writeback & 0x1FFFFFFF, value); !stored) {
@@ -186,6 +252,7 @@ void GraphicsSystem::DetachTitle() {
     state_->null_vblank_thread.Reset();
     state_->display_scan.Reset();
     state_->memory = nullptr;
+    state_->null_ring.store(0, std::memory_order_release);
   }
 }
 
@@ -277,6 +344,8 @@ void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {
   if (state_->xenos == nullptr) {
     if (state_->driver != nullptr) {
       state_->WarnNoXenos("VdInitializeRingBuffer");
+    } else {
+      state_->StartNullRing(address, size_log2);
     }
     return;
   }

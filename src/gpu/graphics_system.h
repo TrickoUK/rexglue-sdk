@@ -30,6 +30,7 @@ namespace rex::gpu {
 /** Runs the graphics driver and routes the Vd calls. The app starts and stops it. */
 class GraphicsSystem final : public rex::gpu::IGraphicsSystem,
                              public rex::gpu::IGpuDebug,
+                             public rex::gpu::IGuestRing,
                              public IGraphicsControl {
  public:
   GraphicsSystem();
@@ -43,6 +44,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem,
 
   u32 GetRegisterCount() const override;
   bool ReadRegisterFile(u32 first, u32 count, u32* out) const override;
+
+  void SetConsumer(IRingConsumer* consumer) override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

@@ -96,6 +96,41 @@ REX_DECLARE_INTERFACE(IGpuDebug, 1)
   virtual bool ReadRegisterFile(u32 first, u32 count, u32* out) const = 0;
 };
 
+/**
+ * What the title has just given the GPU: the dwords [from, to) of its primary ring, modulo size.
+ */
+struct RingSubmission {
+  u32 address = 0; /**< The ring's guest physical address. */
+  u32 size = 0;    /**< Its size in dwords, a power of two. */
+  u32 from = 0;    /**< Where the last submission ended, 0 in a new ring. */
+  u32 to = 0;      /**< The write pointer now, never equal to from. */
+};
+
+/** Reads what the title submits, in place of a command processor. */
+class IRingConsumer {
+ public:
+  virtual ~IRingConsumer() = default;
+
+  /**
+   * Called in the title's store to the ring's write pointer, on the thread that stores. The ring
+   * is reported as read when it returns, so the title may then write over these dwords. The title
+   * stores from one thread at a time; the calls come as its stores do.
+   */
+  virtual void OnSubmit(const RingSubmission& submission) = 0;
+};
+
+/**
+ * The guest's primary ring, for a project that presents with its own renderer. Without a graphics
+ * driver nothing executes the ring: the SDK only reports it as read at once.
+ */
+REX_DECLARE_INTERFACE(IGuestRing, 1)
+  /**
+   * Sets who reads the submissions while no graphics driver runs, or null for nobody. Any thread.
+   * A call to the consumer set before may still be running when this returns.
+   */
+  virtual void SetConsumer(IRingConsumer* consumer) = 0;
+};
+
 }  // namespace rex::gpu
 
 /**

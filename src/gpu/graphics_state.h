@@ -47,6 +47,12 @@ struct GraphicsSystem::State {
 
   void WriteNullRegister(u32 index, u32 value);
 
+  /** The title's ring is new: nothing of it is submitted. */
+  void StartNullRing(u32 address, u32 size_log2);
+
+  /** Gives the consumer what lies between the last write pointer and this one. */
+  void SubmitNullRing(u32 write_pointer);
+
   GraphicsSystem& owner;
   rex::gpu::IGraphicsDriver* driver = nullptr;
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
@@ -70,6 +76,10 @@ struct GraphicsSystem::State {
   TitleInfo title_info;
   IPhysicalMemory* memory = nullptr;
   std::atomic<u32> null_writeback{0};
+  /** The ring without a driver as one value (PackedRing), so that no store pairs a pointer with
+   * another ring. 0 for none. */
+  std::atomic<u64> null_ring{0};
+  std::atomic<IRingConsumer*> ring_consumer{nullptr};
   std::array<std::atomic<u32>, rex::ppc::kMMIOBlockSize / 4> null_registers{};
 
   std::atomic<bool> warned{false};

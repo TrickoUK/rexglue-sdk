@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -617,4 +618,99 @@ REX_TEST_CASE("gpu.vblank_rate sets the no-driver vblank rate", "[gpu]") {
   CAPTURE(run.vblanks, run.seconds);
   CHECK(run.vblanks >= static_cast<rex::u32>(run.seconds * 20.0 * 0.5));
   CHECK(run.vblanks <= static_cast<rex::u32>(run.seconds * 20.0) + 5);
+}
+
+namespace {
+
+/** Notes each submission, and how many read pointers the title was given before it. */
+struct NotingConsumer final : rex::gpu::IRingConsumer {
+  explicit NotingConsumer(rex::test::FakeTitleContext& title_context) : title(title_context) {}
+  void OnSubmit(const rex::gpu::RingSubmission& submission) override {
+    calls.push_back(std::format("{:X}+{:X} {:X}..{:X} after {}", submission.address,
+                                submission.size, submission.from, submission.to,
+                                title.GetStores().size()));
+  }
+  std::vector<std::string> Take() { return std::exchange(calls, {}); }
+
+  rex::test::FakeTitleContext& title;
+  std::vector<std::string> calls;
+};
+
+}  // namespace
+
+// The GPU takes what lies between its read pointer and the write pointer the title stores, and only
+// then reports it as read. A project without a driver gets the same through IGuestRing.
+REX_TEST_CASE("with no driver a consumer reads the ring before it reads as free", "[gpu]") {
+  GraphicsApp app("none", false, {}, rex::GraphicsFamily::kNone);
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  REQUIRE(app.GetGraphics().GetSettings().null_vblank.SetText(rex::SettingLayer::kRuntime,
+                                                              "false"));
+  rex::gpu::IGuestRing* ring = REX_INTERFACE(rex::gpu::IGuestRing);
+  REQUIRE(ring != nullptr);
+  auto& state = StateOf(tool->GetRuntime());
+  rex::test::FakeTitleContext title(*state.GetAddressSpace());
+  rex::gpu::IGraphicsControl* control = app.GetGraphicsControl();
+  REQUIRE(control != nullptr);
+  REQUIRE(control->AttachTitle(rex::TitleInfo{}, title, title, title));
+  NotingConsumer consumer(title);
+  ring->SetConsumer(&consumer);
+  constexpr rex::u32 kWritePointer = 0x714 / 4;  // CP_RB_WPTR
+  const auto submit = [&](rex::u32 to) { control->WriteRegister(kWritePointer, to); };
+  using Calls = std::vector<std::string>;
+
+  submit(8);  // No ring yet.
+  CHECK(consumer.Take().empty());
+
+  control->InitializeRingBuffer(0x00012000, 12);  // 4096 quadwords.
+  submit(0x20);
+  CHECK(consumer.Take() == Calls{"12000+2000 0..20 after 0"});
+  submit(0x20);  // The same pointer again is nothing new, not a full ring.
+  CHECK(consumer.Take().empty());
+  submit(0x1FF0);
+  submit(0x10);  // Around the end.
+  CHECK(consumer.Take() ==
+        Calls{"12000+2000 20..1FF0 after 0", "12000+2000 1FF0..10 after 0"});
+  submit(0x2000);  // Outside: passed over, and the next one starts where the last good one ended.
+  submit(0x30);
+  CHECK(consumer.Take() == Calls{"12000+2000 10..30 after 0"});
+
+  // Its read pointer moves once the consumer has returned.
+  control->EnableReadPointerWriteBack(0x00011000, 6);
+  submit(0x40);
+  submit(0x50);
+  CHECK(consumer.Take() == Calls{"12000+2000 30..40 after 0", "12000+2000 40..50 after 1"});
+  REQUIRE(title.GetStores().size() == 2);
+  CHECK(title.GetStores()[1].address == 0x11000);
+  CHECK(title.GetStores()[1].value == 0x50);
+
+  // A new ring starts at 0, whatever was stored for the old one. Any physical view names it.
+  control->InitializeRingBuffer(0xA0014000, 11);
+  submit(0x60);
+  CHECK(consumer.Take() == Calls{"14000+1000 0..60 after 2"});
+
+  ring->SetConsumer(nullptr);
+  submit(0x70);
+  ring->SetConsumer(&consumer);
+  submit(0x80);  // What was submitted meanwhile is gone.
+  CHECK(consumer.Take() == Calls{"14000+1000 70..80 after 4"});
+  ring->SetConsumer(nullptr);
+  control->DetachTitle();
+}
+
+REX_TEST_CASE("with a driver the ring's consumer gets nothing", "[gpu]") {
+  GraphicsApp app("fake");
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  auto& state = StateOf(tool->GetRuntime());
+  rex::test::FakeTitleContext title(*state.GetAddressSpace());
+  NotingConsumer consumer(title);
+  rex::gpu::IGuestRing* ring = REX_INTERFACE(rex::gpu::IGuestRing);
+  REQUIRE(ring != nullptr);
+  ring->SetConsumer(&consumer);
+  app.GetGraphicsControl()->InitializeRingBuffer(0x12000, 12);
+  app.GetGraphicsControl()->WriteRegister(0x714 / 4, 0x20);
+  CHECK(consumer.calls.empty());
+  CHECK(g_fake.last_write_value.load() == 0x20);
+  ring->SetConsumer(nullptr);
 }
