@@ -1016,6 +1016,8 @@ inline u32 FinishDot(i64 sum, bool majority_negative, i32 lowest) {
 /**
  * Computes the dot product of the first terms of two operand arrays as the 128 bit dot product
  * instructions do. Terms add as truncated fixed point with 29 fractional bits below the largest.
+ * It gives every sampled result. No sample cancels to fewer than 24 bits, so the lowest bits of such
+ * a sum, and the +0 of terms that cancel to nothing, follow from the rule only.
  *
  * @tparam Terms The number of terms, 3 or 4.
  * @param a The first operand words.
@@ -1159,14 +1161,16 @@ inline u32 DotProductFinite(simde__m128i words_a, simde__m128i words_b, simde__m
 }
 
 /**
- * Computes the dot product of the first elements of two vectors and broadcasts it to all lanes.
+ * Computes the dot product of the first elements of two vectors for any operands and broadcasts it
+ * to all lanes.
  *
  * @tparam Terms The number of elements, 3 or 4.
  * @param flush True to flush a denormal operand to a zero, as VSCR NJ set does.
  * @return The result in all 4 lanes.
  */
 template <u32 Terms>
-inline simde__m128 DotProductVector(simde__m128 a, simde__m128 b, bool flush) {
+[[gnu::noinline, gnu::cold]] simde__m128 DotProductFull(simde__m128 a, simde__m128 b,
+                                                        bool flush) noexcept {
   const auto words_a = simde_mm_castps_si128(a);
   const auto words_b = simde_mm_castps_si128(b);
   const auto used = simde_mm_set_epi32(-1, -1, -1, Terms == 4 ? -1 : 0);
@@ -1205,44 +1209,133 @@ inline simde__m128 DotProductVector(simde__m128 a, simde__m128 b, bool flush) {
   return simde_mm_castsi128_ps(simde_mm_set1_epi32(static_cast<i32>(result)));
 }
 
-}  // namespace detail
+#if defined(__AVX2__)
+/**
+ * What the minority terms and a sum below zero add to the truncated terms, by the sign bits of the
+ * products (host lanes, so bit 0 is element 3). Each term with the minority sign adds one unit, as
+ * its one's complement does, and half a unit makes the last truncation undo the unit of a sum that
+ * changes sign.
+ *
+ * @tparam Terms The number of terms, 3 or 4. With 3, bit 0 is ignored.
+ */
+template <u32 Terms>
+inline constexpr std::array<f64, 16> kDotUnits = [] {
+  std::array<f64, 16> units{};
+  for (u32 signs = 0; signs < 16; ++signs) {
+    const i32 negatives = std::popcount(Terms == 4 ? signs : signs >> 1);
+    const i32 terms = static_cast<i32>(Terms);
+    units[signs] = 2 * negatives > terms ? terms - negatives - 0.5 : 0.5 - negatives;
+  }
+  return units;
+}();
 
 /**
- * Computes vmsum3fp128, the dot product of the first 3 vector elements.
+ * Computes the dot product of the first elements of two vectors as DotProductReference does, with
+ * f64 arithmetic in which every step is exact: a product has 48 bits, the scales are powers of two
+ * made from the largest sum of operand exponents, and the sum of the truncated terms has 33 bits.
+ * The host flush bits must match VSCR NJ, as recompiled code sets them (EnterVmxMode): they flush
+ * the denormal operands. The host rounding mode does not matter. A result that is not certain to be
+ * final (NaN, infinity, a denormal, or next to either end of the range) takes DotProductFull.
  *
- * @return The dot product in all 4 lanes.
+ * @tparam Terms The number of elements, 3 or 4.
+ * @param flush True for VSCR NJ set.
+ * @return The result in all 4 lanes.
  */
-[[nodiscard]] inline simde__m128 DotProduct3(simde__m128 a, simde__m128 b) noexcept {
-  return detail::DotProductVector<3>(a, b, true);
+template <u32 Terms>
+inline simde__m128 DotProductWide(simde__m128 a, simde__m128 b, bool flush) noexcept {
+  // The compiler does not know that the conversions below depend on the host flush bits, and moves
+  // that of an operand that stays the same in a loop above the EnterVmxMode there. This keeps them
+  // after it, at no instruction.
+  __asm__ __volatile__("" : "+x"(a), "+x"(b));
+  const auto wide_a = simde_mm256_cvtps_pd(a);
+  const auto wide_b = simde_mm256_cvtps_pd(b);
+  auto product = simde_mm256_mul_pd(wide_a, wide_b);
+  if constexpr (Terms == 3) {
+    product = simde_mm256_blend_pd(product, simde_mm256_setzero_pd(), 1);
+  }
+  // The sum of the biased exponents, in the upper half of each lane. A finite term with a zero
+  // operand has at most 1150, any other at least 1748, so the largest needs no mask for the zero
+  // terms. (Zero times infinity has more, and is a NaN, which takes the full path.)
+  constexpr i64 kField = 0x7FF0000000000000;
+  const auto field = simde_mm256_set_epi64x(kField, kField, kField, Terms == 4 ? kField : 0);
+  const auto exponents =
+      simde_mm256_add_epi64(simde_mm256_and_si256(simde_mm256_castpd_si256(wide_a), field),
+                            simde_mm256_and_si256(simde_mm256_castpd_si256(wide_b), field));
+  auto highest = simde_mm256_max_epu32(exponents, simde_mm256_permute4x64_epi64(exponents, 0x4E));
+  highest = simde_mm256_max_epu32(highest, simde_mm256_shuffle_epi32(highest, 0x4E));
+  if constexpr (Terms == 4) {
+    // With no term but zeros, two of them negative, the sum is one unit: the unit must stay tiny.
+    highest = simde_mm256_max_epu32(highest, simde_mm256_set1_epi64x(i64{1700} << 52));
+  }
+  // 3097 and 1051 are 3 * 1023 + 28 and 1023 + 28: 28 bits are kept below the largest sum.
+  const auto to_units = simde_mm256_castsi256_pd(simde_mm256_sub_epi64(
+      simde_mm256_set1_epi64x(static_cast<i64>(u64{3097} << 52)), highest));
+  constexpr int kTruncate = SIMDE_MM_FROUND_TO_ZERO | SIMDE_MM_FROUND_NO_EXC;
+  const auto terms = simde_mm256_round_pd(simde_mm256_mul_pd(product, to_units), kTruncate);
+  const u32 signs = static_cast<u32>(simde_mm256_movemask_pd(product));
+  auto sum =
+      simde_mm_add_pd(simde_mm256_castpd256_pd128(terms), simde_mm256_extractf128_pd(terms, 1));
+  sum = simde_mm_add_sd(sum, simde_mm_unpackhi_pd(sum, sum));
+  sum = simde_mm_add_sd(sum, simde_mm_load_sd(&kDotUnits<Terms>[signs]));
+  sum = simde_mm_round_sd(sum, sum, kTruncate);
+  // Cut off to the 24 bits of an f32.
+  sum = simde_mm_and_pd(sum, simde_mm_castsi128_pd(simde_mm_set1_epi64x(~i64{0x1FFFFFFF})));
+  const auto from_units = simde_mm_castsi128_pd(simde_mm_sub_epi64(
+      simde_mm256_castsi256_si128(highest), simde_mm_set1_epi64x(i64{1051} << 52)));
+  const auto result = simde_mm_cvtsd_ss(simde_mm_setzero_ps(), simde_mm_mul_sd(sum, from_units));
+  // Biased exponents of 2 to 253 are final, in any host rounding mode.
+  const u32 twice = 2 * static_cast<u32>(simde_mm_cvtsi128_si32(simde_mm_castps_si128(result)));
+  if (twice - (u32{2} << 24) >= (u32{252} << 24)) [[unlikely]] {
+    // A sum of zero is common (zero vectors, axes at right angles) and needs no full path. All zero
+    // terms with two of four negative do take it: their sum is minus one unit here.
+    if (simde_mm_comieq_sd(sum, simde_mm_setzero_pd())) {
+      const bool all_negative = signs == (Terms == 4 ? 0xFu : 0xEu);
+      return simde_mm_castsi128_ps(Set(all_negative ? kSign32 : 0u));
+    }
+    return DotProductFull<Terms>(a, b, flush);
+  }
+  return simde_mm_shuffle_ps(result, result, 0);
 }
+#endif
+
+/**
+ * Computes the dot product of the first elements of two vectors for any operands. The host flush
+ * bits must match flush.
+ *
+ * @tparam Terms The number of elements, 3 or 4.
+ * @param flush True to flush a denormal operand to a zero, as VSCR NJ set does.
+ * @return The result in all 4 lanes.
+ */
+template <u32 Terms>
+inline simde__m128 DotProduct(simde__m128 a, simde__m128 b, bool flush) noexcept {
+#if defined(__AVX2__)
+  return DotProductWide<Terms>(a, b, flush);
+#else
+  return DotProductFull<Terms>(a, b, flush);
+#endif
+}
+
+}  // namespace detail
 
 /**
  * Computes vmsum3fp128, the dot product of the first 3 elements, honoring VSCR NJ.
  *
- * @param non_java The VSCR NJ bit. When clear a denormal operand keeps its value.
+ * @param non_java The VSCR NJ bit. When clear a denormal operand keeps its value. The host flush
+ * bits must match it, as EnterVmxMode sets them.
  * @return The dot product in all 4 lanes.
  */
 [[nodiscard]] inline simde__m128 DotProduct3(simde__m128 a, simde__m128 b, bool non_java) noexcept {
-  return detail::DotProductVector<3>(a, b, non_java);
-}
-
-/**
- * Computes vmsum4fp128, the dot product of all 4 vector elements.
- *
- * @return The dot product in all 4 lanes.
- */
-[[nodiscard]] inline simde__m128 DotProduct4(simde__m128 a, simde__m128 b) noexcept {
-  return detail::DotProductVector<4>(a, b, true);
+  return detail::DotProduct<3>(a, b, non_java);
 }
 
 /**
  * Computes vmsum4fp128, the dot product of all 4 elements, honoring VSCR NJ.
  *
- * @param non_java The VSCR NJ bit. When clear a denormal operand keeps its value.
+ * @param non_java The VSCR NJ bit, as for DotProduct3.
  * @return The dot product in all 4 lanes.
  */
 [[nodiscard]] inline simde__m128 DotProduct4(simde__m128 a, simde__m128 b, bool non_java) noexcept {
-  return detail::DotProductVector<4>(a, b, non_java);
+  return detail::DotProduct<4>(a, b, non_java);
 }
 
 }  // namespace rex::ppc::simd
