@@ -1253,8 +1253,9 @@ inline simde__m128 DotProductWide(simde__m128 a, simde__m128 b, bool flush) noex
   if constexpr (Terms == 3) {
     product = simde_mm256_blend_pd(product, simde_mm256_setzero_pd(), 1);
   }
-  // The sum of the biased exponents, in the upper half of each lane. A term with a zero operand has
-  // at most 1150, any other at least 1748, so the largest needs no mask for the zero terms.
+  // The sum of the biased exponents, in the upper half of each lane. A finite term with a zero
+  // operand has at most 1150, any other at least 1748, so the largest needs no mask for the zero
+  // terms. (Zero times infinity has more, and is a NaN, which takes the full path.)
   constexpr i64 kField = 0x7FF0000000000000;
   const auto field = simde_mm256_set_epi64x(kField, kField, kField, Terms == 4 ? kField : 0);
   const auto exponents =
@@ -1285,7 +1286,8 @@ inline simde__m128 DotProductWide(simde__m128 a, simde__m128 b, bool flush) noex
   // Biased exponents of 2 to 253 are final, in any host rounding mode.
   const u32 twice = 2 * static_cast<u32>(simde_mm_cvtsi128_si32(simde_mm_castps_si128(result)));
   if (twice - (u32{2} << 24) >= (u32{252} << 24)) [[unlikely]] {
-    // A sum of zero is common (zero vectors, axes at right angles) and needs no full path.
+    // A sum of zero is common (zero vectors, axes at right angles) and needs no full path. All zero
+    // terms with two of four negative do take it: their sum is minus one unit here.
     if (simde_mm_comieq_sd(sum, simde_mm_setzero_pd())) {
       const bool all_negative = signs == (Terms == 4 ? 0xFu : 0xEu);
       return simde_mm_castsi128_ps(Set(all_negative ? kSign32 : 0u));

@@ -247,8 +247,9 @@ if (UNIX AND NOT APPLE)
 endif ()
 
 # The games are compiled with REXGLUE_X86_MARCH znver3, the SDK and unit_tests possibly without it
-# (an SDK build keeps its cached value), and rex/ppc/fpu.h has other code for a CPU with FMA and AVX2. This
-# program runs the header's tests as a game compiles it, whatever this build's own setting is.
+# (an SDK build keeps its cached value), and rex/ppc/fpu.h has other code for a CPU with FMA and
+# AVX2. This program runs the header's tests as a game compiles it, whatever this build's own
+# setting is.
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT MSVC)
   add_executable(game_march_tests ppc/dot_product_test.cpp ppc/multiply_add_test.cpp)
   rexglue_link_host_allocator(game_march_tests)
