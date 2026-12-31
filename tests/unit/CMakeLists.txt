@@ -258,7 +258,11 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT MSVC)
   )
   target_link_libraries(game_march_tests PRIVATE simde rexbase Catch2::Catch2WithMain)
   target_compile_definitions(game_march_tests PRIVATE REX_TEST_EXPECT_FMA)
-  target_compile_options(game_march_tests PRIVATE -march=znver3 -ffp-contract=off)
+  # The SDK's own code is compiled with -ffp-model=strict, games are not.
+  target_compile_options(
+    game_march_tests PRIVATE -Wno-overriding-option -march=znver3 -fno-rounding-math
+                             -ffp-exception-behavior=ignore -ffp-contract=off
+  )
   set_target_properties(
     game_march_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexbase>
   )
