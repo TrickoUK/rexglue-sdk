@@ -177,8 +177,6 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
   if (auto* vector_math_table = root["vector_math"].as_table()) {
     auto& vm = cfg.vector_math;
     const std::pair<const char*, VectorMath*> keys[] = {
-        {"vmaddfp", &vm.vmaddfp},
-        {"vnmsubfp", &vm.vnmsubfp},
         {"vmsum3fp128", &vm.vmsum3fp128},
         {"vmsum4fp128", &vm.vmsum4fp128},
         {"vrefp", &vm.vrefp},

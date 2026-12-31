@@ -329,7 +329,9 @@ void BuilderContext::EmitFunctionCall(u32 address) {
     Println("\t{}", kSyncToCtx);
     Println("\t{} = ctx;", Env());
     Println("\t{}.s64 = ppc_setjmp({}.u32);", Temp(), R(3));
-    Println("\tif ({}.s64 != 0) ctx = {};", Temp(), Env());
+    // The host longjmp leaves the host rounding and flush bits as they were at the jump, and the
+    // flush mode calls skip a write when csr already has the mode, so csr goes back to the host.
+    Println("\tif ({}.s64 != 0) {{ ctx = {}; ctx.fpscr.SetCSR(ctx.fpscr.csr); }}", Temp(), Env());
     Println("\t{}", kSyncFromCtx);
     Println("\t{} = {};", R(3), Temp());
     return;

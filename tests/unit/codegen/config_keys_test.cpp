@@ -110,7 +110,7 @@ REX_TEST_CASE("A table that uses only known keys has no warnings", "[codegen][co
       "[[midasm_hook]]\naddress = 0x82000060\nname = \"h\"\nregisters = [\"r3\"]\nreturn = true\n"
       "[mmio.gpu]\nread = [0x82000070]\nwrite = [0x82000074]\n"
       "[mmio.apu]\nread = [0x82000078]\nwrite = [0x8200007c]\n"
-      "[vector_math]\nvmaddfp = \"exact\"\nvnmsubfp = \"fast\"\nvmsum3fp128 = \"exact\"\n"
+      "[vector_math]\nvmsum3fp128 = \"exact\"\n"
       "vmsum4fp128 = \"exact\"\nvrefp = \"fast\"\nvrsqrtefp = \"fast\"\nvexptefp = \"exact\"\n"
       "fres = \"fast\"\nfrsqrte = \"exact\"\nvmaxfp = \"exact\"\nvminfp = \"fast\"\n");
   CHECK(loaded.config.load_warnings.empty());
@@ -133,8 +133,6 @@ REX_TEST_CASE("A vector math key set to exact applies only to its instruction",
               "[codegen][config][keys]") {
   const auto defaults = LoadBody("");
   const auto& dm = defaults.config.vector_math;
-  CHECK(dm.vmaddfp == VectorMath::kFast);
-  CHECK(dm.vnmsubfp == VectorMath::kFast);
   CHECK(dm.vmsum3fp128 == VectorMath::kFast);
   CHECK(dm.vmsum4fp128 == VectorMath::kFast);
   CHECK(dm.vrefp == VectorMath::kFast);
@@ -148,8 +146,6 @@ REX_TEST_CASE("A vector math key set to exact applies only to its instruction",
   const auto loaded = LoadBody("[vector_math]\nvmsum4fp128 = \"exact\"\nvrefp = \"fast\"\nvminfp = \"exact\"\n");
   CHECK(loaded.config.load_warnings.empty());
   const auto& vm = loaded.config.vector_math;
-  CHECK(vm.vmaddfp == VectorMath::kFast);
-  CHECK(vm.vnmsubfp == VectorMath::kFast);
   CHECK(vm.vmsum3fp128 == VectorMath::kFast);
   CHECK(vm.vmsum4fp128 == VectorMath::kExact);
   CHECK(vm.vrefp == VectorMath::kFast);

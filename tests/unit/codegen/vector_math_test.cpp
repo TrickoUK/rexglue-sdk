@@ -35,6 +35,8 @@ constexpr u32 kVexptefp = 0x1080198A;  // vexptefp v4,v3
 constexpr u32 kVexptefp128 = 0x1A80AEB5;  // vexptefp128 v52,v53
 constexpr u32 kVmaxfp = 0x1023240A;  // vmaxfp v1,v3,v4
 constexpr u32 kVminfp = 0x1023244A;  // vminfp v1,v3,v4
+constexpr u32 kVmaddfp = 0x1023216E;   // vmaddfp v1,v3,v5,v4
+constexpr u32 kVnmsubfp = 0x1023216F;  // vnmsubfp v1,v3,v5,v4
 constexpr u32 kBlr = 0x4E800020;
 
 std::string EmitFunction(std::string_view name, u32 word, VectorMath mode) {
@@ -109,4 +111,22 @@ REX_TEST_CASE("vmaxfp and vminfp keep a NaN operand only when exact", "[codegen]
   expect("max_exact", kVmaxfp, VectorMath::kExact, "MaximumExact");
   expect("min_fast", kVminfp, VectorMath::kFast, "Minimum");
   expect("min_exact", kVminfp, VectorMath::kExact, "MinimumExact");
+}
+
+REX_TEST_CASE("vmaddfp and vnmsubfp round once without a manifest key", "[codegen][vector]") {
+  const auto expect = [&](std::string_view name, u32 word, std::string_view function) {
+    const std::string code = EmitFunction(name, word, VectorMath::kFast);
+    CAPTURE(code);
+    const size_t call =
+        code.find("simde_mm_store_ps(ctx.v1.f32, rex::ppc::simd::" + std::string(function) +
+                  "(simde_mm_load_ps(ctx.v3.f32), simde_mm_load_ps(ctx.v5.f32), "
+                  "simde_mm_load_ps(ctx.v4.f32), ctx.vscr.nj));");
+    REQUIRE(call != std::string::npos);
+    CHECK_FALSE(Contains(code, "simde_mm_mul_ps"));
+    // The function relies on the host flush bits, so they are set before it.
+    const size_t mode = code.find("EnterVmxMode");
+    CHECK(mode < call);
+  };
+  expect("madd", kVmaddfp, "MultiplyAdd");
+  expect("nmsub", kVnmsubfp, "NegativeMultiplySubtract");
 }

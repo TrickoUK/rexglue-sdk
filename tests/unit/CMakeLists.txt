@@ -246,6 +246,31 @@ if (UNIX AND NOT APPLE)
   rexglue_set_rpath(cross_module_tests "$ORIGIN")
 endif ()
 
+# The games are compiled with REXGLUE_X86_MARCH znver3, the SDK and unit_tests possibly without it
+# (an SDK build keeps its cached value), and rex/ppc/fpu.h has other code for a CPU with FMA. This
+# program runs the header's tests as a game compiles it, whatever this build's own setting is.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT MSVC)
+  add_executable(game_march_tests ppc/multiply_add_test.cpp)
+  rexglue_link_host_allocator(game_march_tests)
+  target_include_directories(
+    game_march_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
+                             ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_link_libraries(game_march_tests PRIVATE simde rexbase Catch2::Catch2WithMain)
+  target_compile_definitions(game_march_tests PRIVATE REX_TEST_EXPECT_FMA)
+  # The SDK's own code is compiled with -ffp-model=strict, games are not.
+  target_compile_options(
+    game_march_tests PRIVATE -Wno-overriding-option -march=znver3 -fno-rounding-math
+                             -ffp-exception-behavior=ignore -ffp-contract=off
+  )
+  set_target_properties(
+    game_march_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexbase>
+  )
+  if (UNIX AND NOT APPLE)
+    rexglue_set_rpath(game_march_tests "$ORIGIN")
+  endif ()
+endif ()
+
 add_executable(rex-crash-test crash_child.cpp crash_child_recompiled_code.cpp)
 rexglue_link_host_allocator(rex-crash-test)
 if (WIN32)
@@ -793,3 +818,16 @@ catch_discover_tests(
   ENVIRONMENT
   "SDL_ASSERT=always_ignore"
 )
+if (TARGET game_march_tests)
+  catch_discover_tests(
+    game_march_tests
+    DISCOVERY_MODE
+    PRE_TEST
+    TEST_PREFIX
+    "unit.game march: "
+    ADD_TAGS_AS_LABELS
+    PROPERTIES
+    TIMEOUT
+    60
+  )
+endif ()

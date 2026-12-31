@@ -138,7 +138,7 @@ Codegen always applies tail calls and the memory access classes below. The rest 
 | `skip_msr` | Removes machine state register reads and updates. | Breaks a game that reads the interrupt enable bit. |
 | `vmx_round_nearest` | On by default: VMX float instructions round to nearest whatever FPSCR RN holds (the AltiVec PEM rule, as Xenia does; unverified on Xenon VMX128). Default since 2026-12-18, after an on/off A/B showed no visible difference and no measurable cost. | `vmx_round_nearest = false` opts a title out (VMX rounds by RN). The two settings differ only after a game sets RN to another mode (counted in the `fpscr:` line at exit). |
 
-`[vector_math]` defaults to fast, which differs from the console in rounding. See [Vector Math](#vector-math).
+`[vector_math]` defaults to fast, which differs from the console in rounding for the instructions it covers. See [Vector Math](#vector-math).
 
 ### Tail Calls
 
@@ -231,9 +231,11 @@ See [Memory](generated-code.md#memory) for the macros and [MMIO Blocks](../runti
 
 ### Vector Math
 
-The `[vector_math]` table selects fast or exact code for the multiply add instructions, the dot products, the maximum and minimum, and the reciprocal, reciprocal square root and exponent estimates.
+The `[vector_math]` table selects fast or exact code for the dot products, the maximum and minimum, and the reciprocal, reciprocal square root and exponent estimates.
 
 - Fast, the default, uses host SIMD arithmetic, whose rounding and denormal results differ from the console.
 - Exact gives results that match the console bit for bit. For the maximum and minimum it follows the AltiVec rule for NaN operands and signed zeros, unverified on Xenon.
+
+The multiply add instructions (`vmaddfp`, `vnmsubfp` and their 128 forms) have no key: they always round once and match the console bit for bit.
 
 See [`[vector_math]`](../reference/manifest.md#vector_math).

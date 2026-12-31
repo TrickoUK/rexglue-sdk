@@ -130,3 +130,11 @@ REX_TEST_CASE("A setjmp call in a function that keeps registers in ctx copies no
   CHECK(body.find("ctx.r31 = r31;") == std::string::npos);
   CHECK(body.find("r31 = ctx.r31;") == std::string::npos);
 }
+
+REX_TEST_CASE("A return through longjmp writes the restored rounding and flush bits to the host",
+              "[codegen][setjmp]") {
+  const auto body = GenerateOwner("");
+  const auto restore = body.find("ctx = env;");
+  REQUIRE(restore != std::string::npos);
+  CHECK(body.find("ctx.fpscr.SetCSR(ctx.fpscr.csr);", restore) != std::string::npos);
+}
