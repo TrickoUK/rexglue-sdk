@@ -18,6 +18,7 @@
 
 #include <rex/ppc/fpu.h>
 
+#include "host_flush_scope.h"
 #include "multiply_add_cases.h"
 #include "multiply_add_nj0_cases.h"
 
@@ -28,23 +29,7 @@
 
 namespace {
 
-/** The x86 control word bits for flush to zero and denormals are zero. */
-constexpr unsigned int kHostFlushBits = 0x8040;
-
-class HostFlushScope {
- public:
-  explicit HostFlushScope(bool on) : saved_(simde_mm_getcsr()) {
-    simde_mm_setcsr(on ? (saved_ | kHostFlushBits) : (saved_ & ~kHostFlushBits));
-  }
-  ~HostFlushScope() { simde_mm_setcsr(saved_); }
-  HostFlushScope(const HostFlushScope&) = delete;
-  HostFlushScope& operator=(const HostFlushScope&) = delete;
-
- private:
-  unsigned int saved_;
-};
-
-/** Calls the function out of line, so that no lane is computed before the host flush bits are set. */
+/** Calls the function out of line, so that nothing is computed before the host bits are set. */
 template <bool Negate>
 [[gnu::noinline]] simde__m128 Compute(simde__m128 a, simde__m128 b, simde__m128 c, bool non_java) {
   return Negate ? rex::ppc::simd::NegativeMultiplySubtract(a, b, c, non_java)

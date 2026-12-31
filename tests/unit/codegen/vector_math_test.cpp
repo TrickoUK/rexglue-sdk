@@ -37,6 +37,8 @@ constexpr u32 kVmaxfp = 0x1023240A;  // vmaxfp v1,v3,v4
 constexpr u32 kVminfp = 0x1023244A;  // vminfp v1,v3,v4
 constexpr u32 kVmaddfp = 0x1023216E;   // vmaddfp v1,v3,v5,v4
 constexpr u32 kVnmsubfp = 0x1023216F;  // vnmsubfp v1,v3,v5,v4
+constexpr u32 kVmsum3fp128 = 0x14232190;  // vmsum3fp128 v1,v3,v4
+constexpr u32 kVmsum4fp128 = 0x142321D0;  // vmsum4fp128 v1,v3,v4
 constexpr u32 kBlr = 0x4E800020;
 
 std::string EmitFunction(std::string_view name, u32 word, VectorMath mode) {
@@ -52,6 +54,8 @@ std::string EmitFunction(std::string_view name, u32 word, VectorMath mode) {
   config.vector_math.vexptefp = mode;
   config.vector_math.vmaxfp = mode;
   config.vector_math.vminfp = mode;
+  config.vector_math.vmsum3fp128 = mode;
+  config.vector_math.vmsum4fp128 = mode;
   CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
   ctx.SetConfigDir(root);
   ctx.GetAnalysisState().format = "xex";
@@ -129,4 +133,27 @@ REX_TEST_CASE("vmaddfp and vnmsubfp round once without a manifest key", "[codege
   };
   expect("madd", kVmaddfp, "MultiplyAdd");
   expect("nmsub", kVnmsubfp, "NegativeMultiplySubtract");
+}
+
+REX_TEST_CASE("The dot products are the host's unless the manifest asks for exact ones",
+              "[codegen][vector]") {
+  const auto expect = [&](std::string_view name, u32 word, std::string_view function) {
+    const std::string fast = EmitFunction(name, word, VectorMath::kFast);
+    CAPTURE(fast);
+    CHECK(Contains(fast, "simde_mm_dp_ps"));
+    CHECK_FALSE(Contains(fast, function));
+
+    const std::string exact = EmitFunction(name, word, VectorMath::kExact);
+    CAPTURE(exact);
+    const size_t call = exact.find("simde_mm_store_ps(ctx.v1.f32, rex::ppc::simd::" +
+                                   std::string(function) +
+                                   "(simde_mm_load_ps(ctx.v3.f32), "
+                                   "simde_mm_load_ps(ctx.v4.f32), ctx.vscr.nj));");
+    REQUIRE(call != std::string::npos);
+    CHECK_FALSE(Contains(exact, "simde_mm_dp_ps"));
+    // The function relies on the host flush bits, so they are set before it.
+    CHECK(exact.find("EnterVmxMode") < call);
+  };
+  expect("dot3", kVmsum3fp128, "DotProduct3");
+  expect("dot4", kVmsum4fp128, "DotProduct4");
 }
