@@ -164,39 +164,32 @@ bool Build<PPC_INST_VLOGEFP>(BuilderContext& ctx) {
   return true;
 }
 
+namespace {
+
+/** Builds a dot product as a call to a function of rex/ppc/fpu.h. */
+void EmitDotProduct(BuilderContext& ctx, std::string_view function) {
+  // The function relies on the host flush bits this sets from VSCR NJ.
+  ctx.EmitSetFlushMode(true);
+  ctx.Println(
+      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::{}(simde_mm_load_ps({}.f32), "
+      "simde_mm_load_ps({}.f32), ctx.vscr.nj));",
+      ctx.V(ctx.insn.operands[0]), function, ctx.V(ctx.insn.operands[1]),
+      ctx.V(ctx.insn.operands[2]));
+}
+
+}  // namespace
+
 /** Builds the bit exact dot product of elements 0 to 2, broadcast to all four elements. */
 template <>
 bool Build<PPC_INST_VMSUM3FP128>(BuilderContext& ctx) {
-  ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmsum3fp128 == VectorMath::kFast) {
-    ctx.Println(
-        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
-        "simde_mm_load_ps({}.f32), 0xEF));",
-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
-    return true;
-  }
-  ctx.Println(
-      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::DotProduct3(simde_mm_load_ps({}.f32), "
-      "simde_mm_load_ps({}.f32), ctx.vscr.nj));",
-      ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
+  EmitDotProduct(ctx, "DotProduct3");
   return true;
 }
 
 /** Builds the bit exact dot product of all four elements, broadcast to all four elements. */
 template <>
 bool Build<PPC_INST_VMSUM4FP128>(BuilderContext& ctx) {
-  ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmsum4fp128 == VectorMath::kFast) {
-    ctx.Println(
-        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
-        "simde_mm_load_ps({}.f32), 0xFF));",
-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
-    return true;
-  }
-  ctx.Println(
-      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::DotProduct4(simde_mm_load_ps({}.f32), "
-      "simde_mm_load_ps({}.f32), ctx.vscr.nj));",
-      ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
+  EmitDotProduct(ctx, "DotProduct4");
   return true;
 }
 

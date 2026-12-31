@@ -231,11 +231,11 @@ See [Memory](generated-code.md#memory) for the macros and [MMIO Blocks](../runti
 
 ### Vector Math
 
-The `[vector_math]` table selects fast or exact code for the dot products, the maximum and minimum, and the reciprocal, reciprocal square root and exponent estimates.
+The `[vector_math]` table selects fast or exact code for the maximum and minimum, and the reciprocal, reciprocal square root and exponent estimates.
 
 - Fast, the default, uses host SIMD arithmetic, whose rounding and denormal results differ from the console.
 - Exact gives results that match the console bit for bit. For the maximum and minimum it follows the AltiVec rule for NaN operands and signed zeros, unverified on Xenon.
 
-The multiply add instructions (`vmaddfp`, `vnmsubfp` and their 128 forms) have no key: they always round once and match the console bit for bit.
+The multiply add instructions (`vmaddfp`, `vnmsubfp` and their 128 forms) and the dot products (`vmsum3fp128`, `vmsum4fp128`) have no key: they always match the console bit for bit.
 
 See [`[vector_math]`](../reference/manifest.md#vector_math).

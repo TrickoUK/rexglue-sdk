@@ -58,7 +58,7 @@ namespace {
  * both raised it to the same number merge without a conflict, and then each accepts the code the
  * other generated. Give the merged code a number neither branch used.
  */
-constexpr u32 kEmitterRevision = 13;
+constexpr u32 kEmitterRevision = 14;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');
@@ -103,8 +103,7 @@ std::string FingerprintModule(const RecompilerConfig& cfg,
   std::vector<std::string> flags{
       std::format("emitter={}", kEmitterRevision),
       std::format("templates={}", GetEmbeddedTemplatesHash()),
-      std::format("vector_math={}{}{}{}{}{}{}{}{}", static_cast<u32>(vm.vmsum3fp128),
-                  static_cast<u32>(vm.vmsum4fp128), static_cast<u32>(vm.vrefp),
+      std::format("vector_math={}{}{}{}{}{}{}", static_cast<u32>(vm.vrefp),
                   static_cast<u32>(vm.vrsqrtefp), static_cast<u32>(vm.vexptefp),
                   static_cast<u32>(vm.fres), static_cast<u32>(vm.frsqrte),
                   static_cast<u32>(vm.vmaxfp), static_cast<u32>(vm.vminfp)),

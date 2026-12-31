@@ -85,8 +85,9 @@ Reading the table:
   (VEX prefixes are longer). `-mtune=znver3` alone changes nothing useful; `-march=x86-64-v3` and the
   bare ISA flags give the same code as znver3 within 1%.
 - BMI is nearly unused (0.3 per function: the code has few variable shifts and no bit-field
-  extracts that Clang maps to BEXTR/PDEP); AVX2 256-bit is never used (guest vectors are 128-bit,
-  and widening across two guest ops is not something a compiler does). FMA contraction is
+  extracts that Clang maps to BEXTR/PDEP); AVX2 256-bit was never used (guest vectors are 128-bit,
+  and widening across two guest ops is not something a compiler does; since the dot products are
+  exact, `DotProductWide` in `fpu.h` uses it). FMA contraction is
   irrelevant to the generated code: `-ffp-contract=off` and the default give byte-identical
   objects, because the recompiler writes `fmul` and `fadd` as separate statements. It still matters
   for SDK and rexrender code, so the flag stays.
