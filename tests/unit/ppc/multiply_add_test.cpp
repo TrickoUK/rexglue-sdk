@@ -8,7 +8,9 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <span>
 
@@ -19,13 +21,40 @@
 #include "multiply_add_cases.h"
 #include "multiply_add_nj0_cases.h"
 
+// game_march_tests is there for the code with the fused instruction.
+#if defined(REX_TEST_EXPECT_FMA) && !defined(__FMA__)
+#error "This program must be compiled for a CPU with FMA"
+#endif
+
 namespace {
 
-using MultiplyAddFunction = simde__m128 (*)(simde__m128, simde__m128, simde__m128);
+/** The x86 control word bits for flush to zero and denormals are zero. */
+constexpr unsigned int kHostFlushBits = 0x8040;
 
-/** Takes the cases of each vector at the given stride. */
-template <MultiplyAddFunction MultiplyAdd>
+class HostFlushScope {
+ public:
+  explicit HostFlushScope(bool on) : saved_(simde_mm_getcsr()) {
+    simde_mm_setcsr(on ? (saved_ | kHostFlushBits) : (saved_ & ~kHostFlushBits));
+  }
+  ~HostFlushScope() { simde_mm_setcsr(saved_); }
+  HostFlushScope(const HostFlushScope&) = delete;
+  HostFlushScope& operator=(const HostFlushScope&) = delete;
+
+ private:
+  unsigned int saved_;
+};
+
+/** Calls the function out of line, so that no lane is computed before the host flush bits are set. */
+template <bool Negate>
+[[gnu::noinline]] simde__m128 Compute(simde__m128 a, simde__m128 b, simde__m128 c, bool non_java) {
+  return Negate ? rex::ppc::simd::NegativeMultiplySubtract(a, b, c, non_java)
+                : rex::ppc::simd::MultiplyAdd(a, b, c, non_java);
+}
+
+/** Takes the cases of each vector at the given stride, with VSCR NJ set. */
+template <bool Negate>
 void CheckLanes(std::span<const MultiplyAddCase> cases, size_t stride) {
+  const HostFlushScope scope(true);
   for (size_t first = 0; first < cases.size(); ++first) {
     alignas(16) u32 a[4];
     alignas(16) u32 b[4];
@@ -43,7 +72,7 @@ void CheckLanes(std::span<const MultiplyAddCase> cases, size_t stride) {
           simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(words)));
     };
     simde_mm_store_si128(reinterpret_cast<simde__m128i*>(out),
-                         simde_mm_castps_si128(MultiplyAdd(load(a), load(b), load(c))));
+                         simde_mm_castps_si128(Compute<Negate>(load(a), load(b), load(c), true)));
     for (size_t lane = 0; lane < 4; ++lane) {
       CAPTURE(lane, picked[lane]->a, picked[lane]->b, picked[lane]->c);
       CHECK(out[lane] == picked[lane]->out);
@@ -75,8 +104,7 @@ bool SameAsFull(const std::array<u32, 4>& a, const std::array<u32, 4>& b,
   std::array<u32, 4> fast;
   std::array<u32, 4> full;
   simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(fast.data()),
-                        simde_mm_castps_si128(rex::ppc::simd::detail::MultiplyAdd<Negate>(
-                            load(a), load(b), load(c), flush)));
+                        simde_mm_castps_si128(Compute<Negate>(load(a), load(b), load(c), flush)));
   simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(full.data()),
                         simde_mm_castps_si128(rex::ppc::simd::detail::MultiplyAddFull<Negate>(
                             load(a), load(b), load(c), flush)));
@@ -86,6 +114,7 @@ bool SameAsFull(const std::array<u32, 4>& a, const std::array<u32, 4>& b,
 /** Uses random operands where the addend exponent is near the product exponent. */
 template <bool Negate>
 void CheckAgainstFull(bool flush) {
+  const HostFlushScope scope(flush);
   u64 state = 0x1234ABCDull + (Negate ? 1 : 0) + (flush ? 2 : 0);
   for (const char* name = REXGLUE_BUILD_CONFIG; *name; ++name) {
     state = state * 131 + static_cast<u64>(*name);
@@ -125,7 +154,8 @@ void CheckAgainstFull(bool flush) {
 
 /** Uses operands at or below the smallest normal. */
 template <bool Negate>
-void CheckTinyAgainstFull() {
+void CheckTinyAgainstFull(bool flush) {
+  const HostFlushScope scope(flush);
   u64 state = 0x7157AB1Eull + (Negate ? 1 : 0);
   for (const char* name = REXGLUE_BUILD_CONFIG; *name; ++name) {
     state = state * 131 + static_cast<u64>(*name);
@@ -169,65 +199,21 @@ void CheckTinyAgainstFull() {
       b[lane] = (static_cast<u32>(Next(state) >> 40) & 0x80000000u) | (eb << 23) | mantissa();
       c[lane] = (static_cast<u32>(Next(state) >> 40) & 0x80000000u) | (ec << 23) | mantissa();
     }
-    if (const bool same = SameAsFull<Negate>(a, b, c, true); !same) {
-      CAPTURE(i, a, b, c);
+    if (const bool same = SameAsFull<Negate>(a, b, c, flush); !same) {
+      CAPTURE(i, flush, a, b, c);
       REQUIRE(same);
     }
   }
 }
 
-/** The x86 control word bits for flush to zero and denormals are zero. */
-constexpr unsigned int kHostFlushBits = 0x8040;
-
-class HostFlushScope {
- public:
-  explicit HostFlushScope(bool on) : saved_(simde_mm_getcsr()) {
-    simde_mm_setcsr(on ? (saved_ | kHostFlushBits) : (saved_ & ~kHostFlushBits));
-  }
-  ~HostFlushScope() { simde_mm_setcsr(saved_); }
-  HostFlushScope(const HostFlushScope&) = delete;
-  HostFlushScope& operator=(const HostFlushScope&) = delete;
-
- private:
-  unsigned int saved_;
-};
-
 }  // namespace
 
-REX_TEST_CASE("MultiplyAdd matches the full path with host flush bits off", "[ppc][multiply_add]") {
-  HostFlushScope scope(false);
-  CheckAgainstFull<false>(true);
-  CheckAgainstFull<true>(true);
+REX_TEST_CASE("MultiplyAdd matches the sampled results", "[ppc][multiply_add]") {
+  CheckLanes<false>(kMultiplyAddCases, 1);
 }
 
-REX_TEST_CASE("MultiplyAdd matches the full path with host flush bits on", "[ppc][multiply_add]") {
-  HostFlushScope scope(true);
-  CheckAgainstFull<false>(true);
-  CheckAgainstFull<true>(true);
-}
-
-REX_TEST_CASE("MultiplyAdd matches the full path at the smallest normal with host flush bits off",
-              "[ppc][multiply_add]") {
-  HostFlushScope scope(false);
-  CheckTinyAgainstFull<false>();
-  CheckTinyAgainstFull<true>();
-}
-
-REX_TEST_CASE("MultiplyAdd matches the full path at the smallest normal with host flush bits on",
-              "[ppc][multiply_add]") {
-  HostFlushScope scope(true);
-  CheckTinyAgainstFull<false>();
-  CheckTinyAgainstFull<true>();
-}
-
-REX_TEST_CASE("MultiplyAdd matches the sampled results whatever the host flush bits are",
-              "[ppc][multiply_add]") {
-  for (const bool host_flush : {false, true}) {
-    HostFlushScope scope(host_flush);
-    CAPTURE(host_flush);
-    CheckLanes<rex::ppc::simd::MultiplyAdd>(kMultiplyAddCases, 1);
-    CheckLanes<rex::ppc::simd::NegativeMultiplySubtract>(kNegativeMultiplySubtractCases, 1);
-  }
+REX_TEST_CASE("NegativeMultiplySubtract matches the sampled results", "[ppc][multiply_add]") {
+  CheckLanes<true>(kNegativeMultiplySubtractCases, 1);
 }
 
 REX_TEST_CASE("MultiplyAdd matches the full path over exponents near the exact range",
@@ -242,7 +228,19 @@ REX_TEST_CASE("NegativeMultiplySubtract matches the full path over exponents nea
   CheckAgainstFull<true>(false);
 }
 
+REX_TEST_CASE("MultiplyAdd matches the full path at the smallest normal", "[ppc][multiply_add]") {
+  CheckTinyAgainstFull<false>(true);
+  CheckTinyAgainstFull<false>(false);
+}
+
+REX_TEST_CASE("NegativeMultiplySubtract matches the full path at the smallest normal",
+              "[ppc][multiply_add]") {
+  CheckTinyAgainstFull<true>(true);
+  CheckTinyAgainstFull<true>(false);
+}
+
 REX_TEST_CASE("MultiplyAdd matches the full path at every exponent gap", "[ppc][multiply_add]") {
+  const HostFlushScope scope(true);
   u64 state = 99;
   for (i32 gap = -10; gap <= 34; ++gap) {
     for (size_t i = 0; i < 4000; ++i) {
@@ -267,16 +265,17 @@ REX_TEST_CASE("MultiplyAdd matches the full path at every exponent gap", "[ppc][
 }
 
 REX_TEST_CASE("MultiplyAdd keeps each lane apart in a mixed vector", "[ppc][multiply_add]") {
-  CheckLanes<rex::ppc::simd::MultiplyAdd>(kMultiplyAddCases, 97);
+  CheckLanes<false>(kMultiplyAddCases, 97);
 }
 
 REX_TEST_CASE("NegativeMultiplySubtract keeps each lane apart in a mixed vector",
               "[ppc][multiply_add]") {
-  CheckLanes<rex::ppc::simd::NegativeMultiplySubtract>(kNegativeMultiplySubtractCases, 97);
+  CheckLanes<true>(kNegativeMultiplySubtractCases, 97);
 }
 
 REX_TEST_CASE("MultiplyAdd and NegativeMultiplySubtract keep denormals when VSCR NJ is clear",
               "[ppc][multiply_add]") {
+  const HostFlushScope scope(false);
   const auto load = [](const std::array<u32, 4>& words) {
     alignas(16) std::array<u32, 4> host;
     for (size_t i = 0; i < 4; ++i) {
@@ -287,10 +286,9 @@ REX_TEST_CASE("MultiplyAdd and NegativeMultiplySubtract keep denormals when VSCR
   };
   for (const MultiplyAddNJ0Case& expected : kMultiplyAddNJ0Cases) {
     const simde__m128 result =
-        expected.negate ? rex::ppc::simd::NegativeMultiplySubtract(
-                              load(expected.a), load(expected.b), load(expected.c), false)
-                        : rex::ppc::simd::MultiplyAdd(load(expected.a), load(expected.b),
-                                                      load(expected.c), false);
+        expected.negate
+            ? Compute<true>(load(expected.a), load(expected.b), load(expected.c), false)
+            : Compute<false>(load(expected.a), load(expected.b), load(expected.c), false);
     alignas(16) std::array<u32, 4> host;
     simde_mm_store_si128(reinterpret_cast<simde__m128i*>(host.data()),
                          simde_mm_castps_si128(result));
@@ -299,4 +297,21 @@ REX_TEST_CASE("MultiplyAdd and NegativeMultiplySubtract keep denormals when VSCR
       CHECK(host[3 - i] == expected.out[i]);
     }
   }
+}
+
+REX_TEST_CASE("Byte weights unpacked with MultiplyAdd are within a rounding of n / 255",
+              "[ppc][multiply_add]") {
+  // Replicates the effect of a game unpacking bytes: 1.0 with the byte in the low bits, scaled so
+  // that the byte's step becomes 1 / 255. The product alone does not fit an f32, so rounding it
+  // before the sum loses up to half a step.
+  const HostFlushScope scope(true);
+  const f32 scale = 8388608.0f / 255.0f;
+  f32 worst = 0.0f;
+  for (u32 byte = 0; byte < 256; ++byte) {
+    const simde__m128 value = Compute<false>(
+        simde_mm_castsi128_ps(simde_mm_set1_epi32(static_cast<int>(0x3F800000u | byte))),
+        simde_mm_set1_ps(scale), simde_mm_set1_ps(-scale), true);
+    worst = std::max(worst, std::abs(simde_mm_cvtss_f32(value) - static_cast<f32>(byte) / 255.0f));
+  }
+  CHECK(worst < 1.0e-6f);
 }

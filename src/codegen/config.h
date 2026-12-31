@@ -96,12 +96,11 @@ enum class VectorMath : u8 {
 
 /**
  * TOML table `[vector_math]`, each key `"fast"` or `"exact"`, default fast. A key covers the
- * 128 forms of its instruction. vlogefp is always exact. The fres and frsqrte keys cover the
+ * 128 forms of its instruction. vlogefp, vmaddfp and vnmsubfp are
+ * always exact. The fres and frsqrte keys cover the
  * scalar estimates.
  */
 struct VectorMathConfig {
-  VectorMath vmaddfp = VectorMath::kFast; /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
-  VectorMath vnmsubfp = VectorMath::kFast;
   VectorMath vmsum3fp128 = VectorMath::kFast;
   VectorMath vmsum4fp128 = VectorMath::kFast;
   VectorMath vrefp = VectorMath::kFast;

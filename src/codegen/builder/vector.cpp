@@ -65,45 +65,32 @@ bool Build<PPC_INST_VMULFP128>(BuilderContext& ctx) {
   return true;
 }
 
+namespace {
+
+/** Builds a vmaddfp or vnmsubfp as a call to a function of rex/ppc/fpu.h. */
+void EmitFused(BuilderContext& ctx, std::string_view function) {
+  // The function relies on the host flush bits this sets from VSCR NJ.
+  ctx.EmitSetFlushMode(true);
+  ctx.Println(
+      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::{}(simde_mm_load_ps({}.f32), "
+      "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), ctx.vscr.nj));",
+      ctx.V(ctx.insn.operands[0]), function, ctx.V(ctx.insn.operands[1]),
+      ctx.V(ctx.insn.operands[2]), ctx.V(ctx.insn.operands[3]));
+}
+
+}  // namespace
+
+/** Builds vmaddfp, vD = vA * vB + vC, with a single rounding. */
 template <>
 bool Build<PPC_INST_VMADDFP>(BuilderContext& ctx) {
-  ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmaddfp == VectorMath::kFast) {
-    ctx.Println(
-        "\tsimde_mm_store_ps({}.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
-        "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)));",
-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]),
-        ctx.V(ctx.insn.operands[3]));
-    return true;
-  }
-  ctx.Println(
-      "\tsimde_mm_store_ps({}.f32, rex::ppc::simd::MultiplyAdd(simde_mm_load_ps({}.f32), "
-      "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), ctx.vscr.nj));",
-      ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]),
-      ctx.V(ctx.insn.operands[3]));
+  EmitFused(ctx, "MultiplyAdd");
   return true;
 }
 
 /** Builds vnmsubfp, vD = -(vA * vB - vC), with a single rounding. */
 template <>
 bool Build<PPC_INST_VNMSUBFP>(BuilderContext& ctx) {
-  ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vnmsubfp == VectorMath::kFast) {
-    ctx.Println(
-        "\tsimde_mm_store_ps({}.f32, "
-        "simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
-        "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)), "
-        "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));",
-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]),
-        ctx.V(ctx.insn.operands[3]));
-    return true;
-  }
-  ctx.Println(
-      "\tsimde_mm_store_ps({}.f32, "
-      "rex::ppc::simd::NegativeMultiplySubtract(simde_mm_load_ps({}.f32), "
-      "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), ctx.vscr.nj));",
-      ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]),
-      ctx.V(ctx.insn.operands[3]));
+  EmitFused(ctx, "NegativeMultiplySubtract");
   return true;
 }
 

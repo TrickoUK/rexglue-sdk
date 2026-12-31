@@ -33,7 +33,7 @@ game_root = "assets"
 hook_sources = ["src"]
 
 [vector_math]
-vmaddfp = "exact"
+vmsum3fp128 = "exact"
 
 [entrypoint]
 file_path = "assets/default.xex"
@@ -287,19 +287,17 @@ Selects fast or exact code for vector instructions whose host results can differ
 - With `"exact"`, results match the console bit for bit, except for `vmaxfp` and `vminfp`, whose rule is documented for AltiVec (AltiVec PEM) and unverified on Xenon.
 - Fast `vmaxfp` and `vminfp` return the second operand when either is a NaN or both are zeros. Exact returns the NaN and orders -0 below +0, with several more host instructions at each place. A game built with `REX_COUNT_VMX_MINMAX` defined counts the lanes that exact would change, in the `vmx:` line at exit.
 - The VMX128 form of an instruction follows the same key.
-- `vlogefp` has no key and is always exact.
+- `vlogefp`, `vmaddfp` and `vnmsubfp` have no key and are always exact.
 - Any other value logs a warning and has no effect.
 
 ```toml
 [vector_math]
-vmaddfp = "exact"
+vmsum3fp128 = "exact"
 fres = "fast"
 ```
 
 | Key | Instruction |
 |---|---|
-| `vmaddfp` | Vector multiply add |
-| `vnmsubfp` | Vector negative multiply subtract |
 | `vmsum3fp128` | Three element dot product |
 | `vmsum4fp128` | Four element dot product |
 | `vrefp` | Vector reciprocal estimate |

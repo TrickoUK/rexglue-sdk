@@ -59,7 +59,6 @@ constexpr std::array kBinaryKeys = {
 };
 
 constexpr std::array kVectorMathKeys = {
-    KeySpec{"vmaddfp", Type::kString},     KeySpec{"vnmsubfp", Type::kString},
     KeySpec{"vmsum3fp128", Type::kString}, KeySpec{"vmsum4fp128", Type::kString},
     KeySpec{"vrefp", Type::kString},       KeySpec{"vrsqrtefp", Type::kString},
     KeySpec{"vexptefp", Type::kString},    KeySpec{"fres", Type::kString},

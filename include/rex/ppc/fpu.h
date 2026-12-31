@@ -1313,7 +1313,8 @@ inline simde__m128 MultiplyAddHalf(simde__m128 a, simde__m128 b, simde__m128 c, 
  * @param flush True for VSCR NJ set, which flushes denormal operands and results to a zero.
  */
 template <bool Negate>
-inline simde__m128 MultiplyAddFull(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) {
+[[gnu::noinline, gnu::cold]] simde__m128 MultiplyAddFull(simde__m128 a, simde__m128 b,
+                                                         simde__m128 c, bool flush) noexcept {
   const auto bits_a = simde_mm_castps_si128(a);
   const auto bits_b = simde_mm_castps_si128(b);
   const auto bits_c = simde_mm_castps_si128(c);
@@ -1407,47 +1408,40 @@ inline simde__m128 MultiplyAddWide(simde__m128 a, simde__m128 b, simde__m128 c, 
 #if defined(__FMA__)
 /**
  * Computes the fused multiply add of 4 lanes, or its negated subtract form, with the host fused
- * instruction. A NaN result lane and a result of exactly the smallest normal take MultiplyAddFull,
- * since the host detects a tiny result after rounding and the guest before it.
+ * instruction. The host flush bits must match VSCR NJ, as recompiled code sets them (EnterVmxMode):
+ * they flush the denormal operands and results. What is left differs from the guest only in a NaN,
+ * and in a result of exactly the smallest normal, since the host detects a tiny result after
+ * rounding and the guest before it. Both take MultiplyAddFull, found with one compare.
  *
  * @tparam Negate True for -(a * b - c).
+ * @param flush True for VSCR NJ set.
  */
 template <bool Negate>
-inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c) {
-  const auto flushed_a = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(a)));
-  const auto flushed_b = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(b)));
-  const auto flushed_c = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(c)));
-  const auto raw = Negate ? simde_mm_fmsub_ps(flushed_a, flushed_b, flushed_c)
-                          : simde_mm_fmadd_ps(flushed_a, flushed_b, flushed_c);
-  const auto bits = simde_mm_castps_si128(raw);
-  const auto magnitude = simde_mm_andnot_si128(Set(kSign32), bits);
-  const auto unordered = simde_mm_castps_si128(simde_mm_cmpunord_ps(raw, raw));
-  const auto smallest = simde_mm_cmpeq_epi32(magnitude, Set(0x00800000u));
-  if (simde_mm_movemask_epi8(simde_mm_or_si128(unordered, smallest)) != 0) [[unlikely]] {
-    return MultiplyAddFull<Negate>(a, b, c, true);
+inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c,
+                                    bool flush) noexcept {
+  const auto sign = simde_mm_castsi128_ps(Set(kSign32));
+  const auto raw = Negate ? simde_mm_fmsub_ps(a, b, c) : simde_mm_fmadd_ps(a, b, c);
+  const auto special = simde_mm_cmp_ps(simde_mm_andnot_ps(sign, raw), simde_mm_set1_ps(0x1p-126f),
+                                       SIMDE_CMP_EQ_UQ);
+  if (!simde_mm_testz_ps(special, special)) [[unlikely]] {
+    return MultiplyAddFull<Negate>(a, b, c, flush);
   }
-  const auto tiny = simde_mm_cmpgt_epi32(Set(0x00800000u), magnitude);
-  auto result = Select(tiny, simde_mm_and_si128(bits, Set(kSign32)), bits);
-  if constexpr (Negate) {
-    result = simde_mm_xor_si128(result, Set(kSign32));
-  }
-  return simde_mm_castsi128_ps(result);
+  // Negated after the subtraction, not c - a * b: equal terms give -0 on the guest.
+  return Negate ? simde_mm_xor_ps(raw, sign) : raw;
 }
 #endif
 
 /**
- * Computes the fused multiply add of 4 lanes, or its negated subtract form, for any operands.
+ * Computes the fused multiply add of 4 lanes, or its negated subtract form, for any operands. The
+ * host flush bits must match flush.
  *
  * @tparam Negate True for -(a * b - c).
  * @param flush True for VSCR NJ set, which flushes denormal operands and results to a zero.
  */
 template <bool Negate>
-inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) {
+inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) noexcept {
 #if defined(__FMA__)
-  if (flush) [[likely]] {
-    return MultiplyAddFused<Negate>(a, b, c);
-  }
-  return MultiplyAddFull<Negate>(a, b, c, flush);
+  return MultiplyAddFused<Negate>(a, b, c, flush);
 #else
   return MultiplyAddWide<Negate>(a, b, c, flush);
 #endif
@@ -1456,18 +1450,10 @@ inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool
 }  // namespace detail
 
 /**
- * Computes vmaddfp, vmaddfp128 and vmaddcfp128 with a single rounding.
- *
- * @return a * b + c in each lane.
- */
-[[nodiscard]] inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c) noexcept {
-  return detail::MultiplyAdd<false>(a, b, c, true);
-}
-
-/**
  * Computes vmaddfp, vmaddfp128 and vmaddcfp128 with a single rounding, honoring VSCR NJ.
  *
  * @param non_java The VSCR NJ bit. When clear a denormal operand and a denormal result are kept.
+ * The host flush bits must match it, as EnterVmxMode sets them.
  * @return a * b + c in each lane.
  */
 [[nodiscard]] inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c,
@@ -1476,21 +1462,10 @@ inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool
 }
 
 /**
- * Computes vnmsubfp and vnmsubfp128 with a single rounding.
- *
- * @param c The value subtracted from the product.
- * @return -(a * b - c) in each lane.
- */
-[[nodiscard]] inline simde__m128 NegativeMultiplySubtract(simde__m128 a, simde__m128 b,
-                                                          simde__m128 c) noexcept {
-  return detail::MultiplyAdd<true>(a, b, c, true);
-}
-
-/**
  * Computes vnmsubfp and vnmsubfp128 with a single rounding, honoring VSCR NJ.
  *
  * @param c The value subtracted from the product.
- * @param non_java The VSCR NJ bit. When clear a denormal operand and a denormal result are kept.
+ * @param non_java The VSCR NJ bit, as for MultiplyAdd.
  * @return -(a * b - c) in each lane.
  */
 [[nodiscard]] inline simde__m128 NegativeMultiplySubtract(simde__m128 a, simde__m128 b,
