@@ -191,7 +191,8 @@ bool XMAContext::Work() {
     const u8 pre_remaining = current_frame_remaining_subframes_;
 
     Decode(&data);
-    wrote_any |= (Consume(&output_rb, &data) > 0);
+    const bool wrote = Consume(&output_rb, &data) > 0;
+    wrote_any |= wrote;
 
     if (!drain_frame) {
       // apu.xma_drain_frame off: the kick ends when the input runs out, as before the fix.
@@ -207,7 +208,7 @@ bool XMAContext::Work() {
       break;
     }
     // A pass that neither moved the read position nor produced output would repeat forever.
-    if (pre_remaining == 0 && current_frame_remaining_subframes_ == 0 &&
+    if (!wrote && pre_remaining == 0 && current_frame_remaining_subframes_ == 0 &&
         data.input_buffer_read_offset == pre_offset && data.current_buffer == pre_buffer &&
         data.input_buffer_0_valid == pre_valid_0 && data.input_buffer_1_valid == pre_valid_1) {
       ++stats_.stalls;

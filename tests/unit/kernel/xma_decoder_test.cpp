@@ -859,6 +859,37 @@ REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", 
   }
 }
 
+REX_TEST_CASE("An XMA loop of one frame that ends early fills the output in one kick", "[kernel][xma]") {
+  StreamFixture f(true);
+  PutPacketHeader(f.Packet(0, 0), 0, 0, true, 3);
+  for (rex::u32 i = 0; i < 3; ++i) {
+    PutFrame(f.PacketData(0, 0), i * 2000, 2000, i < 2);
+  }
+  f.Start(1, 0, false, kHeaderBits, 4);
+  rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+  data.input_buffer_0_valid = 1;
+  data.current_buffer = 0;
+  data.input_buffer_read_offset = kHeaderBits;
+  data.loop_start = kHeaderBits;
+  data.loop_end = kHeaderBits;
+  data.loop_count = 255;
+  data.loop_subframe_end = 2;  // 3 of the 4 blocks.
+  data.subframe_decode_count = 4;
+  data.output_buffer_block_count = 16;
+  data.output_buffer_read_offset = 0;
+  data.output_buffer_write_offset = 0;
+  data.output_buffer_valid = 1;
+  data.Store(f.memory->TranslateVirtual<rex::u8*>(f.context));
+  KickAgain(f);  // The frames before the loop.
+  data = f.Data();
+  data.output_buffer_read_offset = data.output_buffer_write_offset;
+  data.Store(f.memory->TranslateVirtual<rex::u8*>(f.context));
+  const rex::u32 begin = data.output_buffer_write_offset;
+  KickAgain(f);
+  const rex::u32 blocks = (f.Data().output_buffer_write_offset + 16 - begin) % 16;
+  CHECK(blocks == 15);  // Frames of 3 blocks while there is room for 4.
+}
+
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
               "[kernel]") {
   rex::test::KernelFixture fixture;
