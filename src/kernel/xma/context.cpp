@@ -567,12 +567,16 @@ u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* da
   stats_.blocks_written += static_cast<u64>(subframes_to_write);
   DumpOutput(written, written_size, data);
 
-  const i8 headroom = (current_frame_remaining_subframes_ - subframes_to_write == 0)
+  current_frame_remaining_subframes_ -= subframes_to_write;
+  if (loop_frame_output_limit_ > 0 && raw_frame_read_offset + subframes_to_write >= loop_frame_output_limit_) {
+    // What lies past the limit is never output, so the frame ends here and not at the next call.
+    current_frame_remaining_subframes_ = 0;
+    loop_frame_output_limit_ = 0;
+  }
+  const i8 headroom = current_frame_remaining_subframes_ == 0
                           ? static_cast<i8>(data->output_buffer_padding)
                           : i8{0};
-
   remaining_subframe_blocks_in_output_buffer_ -= subframes_to_write + headroom;
-  current_frame_remaining_subframes_ -= subframes_to_write;
   return static_cast<u8>(subframes_to_write);
 }
 

@@ -822,6 +822,26 @@ REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", 
     }
     CHECK(f.Data().output_buffer_write_offset == 12);
   }
+  const auto in_two_kicks = [&](bool packets) {
+    f.Start(1, 0, false, kHeaderBits, 10);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    if (!packets) {
+      data.input_buffer_0_packet_count = 0;
+      data.subframe_decode_count = 4;
+      data.Store(guest);
+    }
+    KickAgain(f);
+    data = f.Data();
+    CHECK(data.output_buffer_write_offset == 0);
+    CHECK(data.output_buffer_valid == 0);  // Full.
+    data.output_buffer_valid = 1;          // The title has read it all.
+    data.Store(guest);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 2);
+  };
+  SECTION("in two kicks in a row, with room for a part at a time") { in_two_kicks(true); }
+  SECTION("in two kicks in a row, without packets") { in_two_kicks(false); }
   SECTION("never over output that the title has not read") {
     f.Start(1, 0, false, kHeaderBits, 11);
     REQUIRE(f.Data().output_buffer_write_offset == 8);
