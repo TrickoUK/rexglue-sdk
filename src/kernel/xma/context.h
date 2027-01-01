@@ -72,6 +72,7 @@ struct XMAContextStats {
   u64 no_input_stops = 0;    /**< error_status 4, a split frame with no next packet */
   u64 stalls = 0;            /**< Kicks that ended because decoding made no progress */
   u64 codec_reinits = 0;
+  u64 held_frames_released = 0; /**< Last frames output by a kick without input */
   u64 refused_kicks = 0;     /**< Kicks with an output offset outside the buffer */
   u32 sample_rate = 0;
   u32 channels = 0;
@@ -335,6 +336,11 @@ class XMAContext {
    * @param data The context data.
    */
   void Decode(XMA_CONTEXT_DATA* data);
+  /**
+   * Makes the frame held back for its successor ready for output, when the stream has none. The 192
+   * samples that would come from the next block are silence.
+   */
+  void ReleaseHeldFrame();
   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   void ClearLocked(XMA_CONTEXT_DATA* data);
@@ -428,6 +434,7 @@ class XMAContext {
   bool loop_start_skip_pending_ = false;
 
   bool carry_valid_ = false;
+  u8 carry_is_stereo_ = 0; /**< Channels of carry_frame_ less one */
   /**
    * Pending limit and skip belong to the frame being assembled,
    * so they apply one decode after the frame they belong to.

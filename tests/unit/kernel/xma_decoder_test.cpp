@@ -773,6 +773,54 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   CHECK(after.output_buffer_valid == 1);
 }
 
+namespace {
+
+// A kick of the title as the context stands.
+void KickAgain(StreamFixture& f) {
+  REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(f.context)));
+  f.decoder->BlockOnContext(f.context, false);
+}
+
+}  // namespace
+
+REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", "[kernel][xma]") {
+  StreamFixture f(true);
+  PutPacketHeader(f.Packet(0, 0), 0, 0, true, 3);
+  for (rex::u32 i = 0; i < 3; ++i) {
+    PutFrame(f.PacketData(0, 0), i * 2000, 2000, i < 2);
+  }
+  auto* guest = f.memory->TranslateVirtual<rex::u8*>(f.context);
+
+  SECTION("with room for all of it") {
+    f.Start(1, 0, false, kHeaderBits, 16);
+    REQUIRE(f.Data().input_buffer_0_valid == 0);
+    CHECK(f.Data().output_buffer_write_offset == 8);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 12);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 12);
+  }
+  SECTION("when the title reads the output in between") {
+    f.Start(1, 0, false, kHeaderBits, 11);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.output_buffer_read_offset = 8;
+    data.Store(guest);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 1);
+  }
+  SECTION("when the title took the input buffers away") {
+    f.Start(1, 0, false, kHeaderBits, 16);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.input_buffer_0_packet_count = 0;
+    data.Store(guest);
+    for (int i = 0; i < 6; ++i) {
+      KickAgain(f);
+    }
+    CHECK(f.Data().output_buffer_write_offset == 12);
+  }
+}
+
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
               "[kernel]") {
   rex::test::KernelFixture fixture;
