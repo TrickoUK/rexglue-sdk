@@ -337,10 +337,14 @@ class XMAContext {
    */
   void Decode(XMA_CONTEXT_DATA* data);
   /**
-   * Makes the frame held back for its successor ready for output, when the stream has none. The 192
-   * samples that would come from the next block are silence.
+   * Makes what can be output of the frame held back for its successor ready, for a kick without input.
+   * The first such kick gets the blocks that are complete without the next frame: if the stream goes
+   * on, it does so without a gap. The next one gets the rest, with silence for the 192 samples that
+   * would come from the next frame.
+   *
+   * @return True when there is something to output.
    */
-  void ReleaseHeldFrame();
+  bool ReleaseHeldFrame();
   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   void ClearLocked(XMA_CONTEXT_DATA* data);
@@ -435,6 +439,8 @@ class XMAContext {
 
   bool carry_valid_ = false;
   u8 carry_is_stereo_ = 0; /**< Channels of carry_frame_ less one */
+  u8 carry_output_ = 0;    /**< Blocks of the held frame that a kick without input has output */
+  bool finishes_held_frame_ = false; /**< This kick gets all of the held frame */
   /**
    * Pending limit and skip belong to the frame being assembled,
    * so they apply one decode after the frame they belong to.

@@ -140,8 +140,9 @@ struct GuestTextureLayout {
 
 /**
  * Calculates the guest memory layout of a texture, all zero when it has no texels. The mips of a texture
- * packed from level 0 have the strides of the base (REX_TEXTURE_MIP_RULES=0: their own). The console
- * was measured with 2D textures; 3D and stacked ones follow by inference.
+ * packed from level 0 have the strides of the base (REX_TEXTURE_MIP_RULES=0: their own). That rule was
+ * measured on the console with 2D textures; 3D and stacked ones follow by inference. Where the mips of
+ * stacked and 3D textures lie was measured with those.
  *
  * @param base_pitch_texels_div_32 Base level row pitch in texels divided by 32.
  * @param depth_or_array_size Depth for 3D textures, array size otherwise.

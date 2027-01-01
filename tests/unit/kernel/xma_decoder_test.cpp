@@ -796,6 +796,8 @@ REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", 
     REQUIRE(f.Data().input_buffer_0_valid == 0);
     CHECK(f.Data().output_buffer_write_offset == 8);
     KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 10);  // Complete without a next frame.
+    KickAgain(f);
     CHECK(f.Data().output_buffer_write_offset == 12);
     KickAgain(f);
     CHECK(f.Data().output_buffer_write_offset == 12);
@@ -806,6 +808,7 @@ REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", 
     rex::kernel::XMA_CONTEXT_DATA data = f.Data();
     data.output_buffer_read_offset = 8;
     data.Store(guest);
+    KickAgain(f);
     KickAgain(f);
     CHECK(f.Data().output_buffer_write_offset == 1);
   }
@@ -818,6 +821,21 @@ REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", 
       KickAgain(f);
     }
     CHECK(f.Data().output_buffer_write_offset == 12);
+  }
+  SECTION("never over output that the title has not read") {
+    f.Start(1, 0, false, kHeaderBits, 11);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    auto* output = f.memory->TranslatePhysical<rex::u8*>(f.Data().output_buffer_ptr);
+    const std::vector<rex::u8> unread(output, output + 8 * 256);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.input_buffer_0_packet_count = 0;
+    data.subframe_decode_count = 4;
+    data.Store(guest);
+    for (int i = 0; i < 6; ++i) {
+      KickAgain(f);
+    }
+    CHECK(f.Data().output_buffer_write_offset == 10);
+    CHECK(std::ranges::equal(unread, std::span(output, unread.size())));
   }
 }
 
@@ -1206,6 +1224,28 @@ REX_TEST_CASE("An XMA context has a decoder only while a stream uses it", "[kern
     CHECK(f.decoder->CountDecoders() == (lazy ? 1 : idle));
     f.decoder->ReleaseContext(voice.context);
     CHECK(f.decoder->CountDecoders() == idle);
+  }
+}
+
+REX_TEST_CASE("An XMA kick for room between two input buffers leaves no gap", "[kernel][xma]") {
+  for (const bool stereo : {false, true}) {
+    INFO("stereo " << stereo);
+    std::array<std::vector<rex::u8>, 2> sound;
+    for (const bool kicks : {false, true}) {
+      StreamFixture f(true);
+      const Voice voice = MakeVoice(f, 0, stereo);
+      PutNoisePacket(f.Packet(0, 0), stereo ? 1594 : 32, 2, 0, stereo);
+      PutNoisePacket(f.Packet(1, 0), stereo ? 1594 + 1000000 : 32, 2, 0, stereo);
+      Play(f, voice, 1);
+      if (kicks) {
+        REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
+        f.decoder->BlockOnContext(voice.context, false);
+      }
+      sound[kicks ? 1 : 0] = GoOn(f, voice);
+    }
+    CHECK(std::ranges::any_of(sound[0], [](rex::u8 b) { return b != 0; }));
+    const auto first = std::ranges::mismatch(sound[0], sound[1]).in1 - sound[0].begin();
+    CHECK(first == static_cast<std::ptrdiff_t>(sound[0].size()));  // The first byte that differs.
   }
 }
 

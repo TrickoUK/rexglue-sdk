@@ -147,16 +147,27 @@ bool XMAContext::Work() {
   // A kick without input is the title asking for what is left. A kick that only runs out of input is
   // not: a stream fed one buffer at a time would get a gap after each.
   const bool no_more_input = !data.IsAnyInputBufferValid();
+  // The title has had the first part of the held frame and brings nothing: the stream is over.
+  finishes_held_frame_ =
+      no_more_input && carry_output_ != 0 && current_frame_remaining_subframes_ == 0;
 
   if (data.IsConsumeOnlyContext()) {
-    if (no_more_input) {
-      ReleaseHeldFrame();
-    }
-    if (current_frame_remaining_subframes_ == 0) {
+    if (current_frame_remaining_subframes_ == 0 && !(no_more_input && ReleaseHeldFrame())) {
       return true;
     }
-    Consume(&output_rb, &data);
+    const i32 cut = loop_frame_output_limit_ != 0
+                        ? (4 << raw_frame_is_stereo_) - i32{loop_frame_output_limit_}
+                        : 0;
+    const i32 blocks = std::min(i32{current_frame_remaining_subframes_} - cut,
+                                std::max(1, static_cast<i32>(data.subframe_decode_count)));
+    if (blocks > remaining_subframe_blocks_in_output_buffer_) {
+      return true;
+    }
+    const bool wrote = Consume(&output_rb, &data) > 0;
     data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
+    if (wrote && output_rb.IsEmpty()) {
+      data.output_buffer_valid = 0;  // Full: equal offsets would read as empty.
+    }
     StoreContextMerged(data, initial_data, context_ptr);
     return true;
   }
@@ -180,9 +191,6 @@ bool XMAContext::Work() {
     const u8 pre_remaining = current_frame_remaining_subframes_;
 
     Decode(&data);
-    if (no_more_input) {
-      ReleaseHeldFrame();
-    }
     wrote_any |= (Consume(&output_rb, &data) > 0);
 
     if (!drain_frame) {
@@ -195,7 +203,7 @@ bool XMAContext::Work() {
     // Consume writes at most subframe_decode_count subframes a pass, so the pass that runs out of
     // input usually leaves part of the frame. Only a kick runs Work, so finish it now.
     if ((!data.IsAnyInputBufferValid() || data.error_status == 4) &&
-        current_frame_remaining_subframes_ == 0 && !(no_more_input && carry_valid_)) {
+        current_frame_remaining_subframes_ == 0 && !(no_more_input && ReleaseHeldFrame())) {
       break;
     }
     // A pass that neither moved the read position nor produced output would repeat forever.
@@ -271,6 +279,8 @@ void XMAContext::ResetDecoderState() {
   decoded_frame_.fill(0);
   carry_frame_.fill(0);
   carry_valid_ = false;
+  carry_output_ = 0;
+  finishes_held_frame_ = false;
   pending_output_limit_ = 0;
   pending_start_skip_ = 0;
   current_frame_remaining_subframes_ = 0;
@@ -832,12 +842,13 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
       raw_frame_is_stereo_ = static_cast<u8>(data->is_stereo);
       current_frame_remaining_subframes_ = 4 << data->is_stereo;
       loop_frame_output_limit_ = pending_output_limit_;
-      current_frame_remaining_subframes_ -=
-          std::min(pending_start_skip_, current_frame_remaining_subframes_);
+      current_frame_remaining_subframes_ -= std::min(std::max(pending_start_skip_, carry_output_),
+                                                     current_frame_remaining_subframes_);
     }
 
     std::memcpy(carry_frame_.data(), decoded_frame_.data() + pad_bytes, carry_bytes);
     carry_valid_ = true;
+    carry_output_ = 0;
     carry_is_stereo_ = static_cast<u8>(data->is_stereo);
     pending_output_limit_ = decoded_output_limit;
     pending_start_skip_ = decoded_start_skip;
@@ -896,9 +907,18 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
   data->input_buffer_read_offset = next_input_offset;
 }
 
-void XMAContext::ReleaseHeldFrame() {
+bool XMAContext::ReleaseHeldFrame() {
   if (!carry_valid_ || current_frame_remaining_subframes_ != 0) {
-    return;
+    return false;
+  }
+  const u8 total = 4 << carry_is_stereo_;
+  const u8 whole = 2 << carry_is_stereo_;  // Blocks that hold nothing of the next frame.
+  const u8 limit = pending_output_limit_ != 0 ? pending_output_limit_ : total;
+  const u8 begin = std::max(pending_start_skip_, carry_output_);
+  const u8 end = finishes_held_frame_ ? limit : std::min(limit, whole);
+  carry_output_ = std::max(carry_output_, end);
+  if (begin >= end) {
+    return false;
   }
   const size_t pad_bytes = size_t{kDecoderStartPadding} * kBytesPerSample << carry_is_stereo_;
   const size_t carry_bytes = (size_t{kBytesPerFrameChannel} << carry_is_stereo_) - pad_bytes;
@@ -906,12 +926,13 @@ void XMAContext::ReleaseHeldFrame() {
   std::memset(raw_frame_.data() + carry_bytes, 0, pad_bytes);
 
   raw_frame_is_stereo_ = carry_is_stereo_;
-  current_frame_remaining_subframes_ = 4 << carry_is_stereo_;
-  loop_frame_output_limit_ = pending_output_limit_;
-  current_frame_remaining_subframes_ -=
-      std::min(pending_start_skip_, current_frame_remaining_subframes_);
-  carry_valid_ = false;
-  ++stats_.held_frames_released;
+  current_frame_remaining_subframes_ = total - begin;
+  loop_frame_output_limit_ = end < total ? end : 0;
+  if (end == limit) {
+    carry_valid_ = false;
+    ++stats_.held_frames_released;
+  }
+  return true;
 }
 
 XMAContext::PacketRef XMAContext::GetStreamPacket(XMA_CONTEXT_DATA* data, u32 packet_index,
