@@ -773,6 +773,123 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   CHECK(after.output_buffer_valid == 1);
 }
 
+namespace {
+
+// A kick of the title as the context stands.
+void KickAgain(StreamFixture& f) {
+  REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(f.context)));
+  f.decoder->BlockOnContext(f.context, false);
+}
+
+}  // namespace
+
+REX_TEST_CASE("An XMA kick without input outputs the last frame of the stream", "[kernel][xma]") {
+  StreamFixture f(true);
+  PutPacketHeader(f.Packet(0, 0), 0, 0, true, 3);
+  for (rex::u32 i = 0; i < 3; ++i) {
+    PutFrame(f.PacketData(0, 0), i * 2000, 2000, i < 2);
+  }
+  auto* guest = f.memory->TranslateVirtual<rex::u8*>(f.context);
+
+  SECTION("with room for all of it") {
+    f.Start(1, 0, false, kHeaderBits, 16);
+    REQUIRE(f.Data().input_buffer_0_valid == 0);
+    CHECK(f.Data().output_buffer_write_offset == 8);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 10);  // Complete without a next frame.
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 12);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 12);
+  }
+  SECTION("when the title reads the output in between") {
+    f.Start(1, 0, false, kHeaderBits, 11);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.output_buffer_read_offset = 8;
+    data.Store(guest);
+    KickAgain(f);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 1);
+  }
+  SECTION("when the title took the input buffers away") {
+    f.Start(1, 0, false, kHeaderBits, 16);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.input_buffer_0_packet_count = 0;
+    data.Store(guest);
+    for (int i = 0; i < 6; ++i) {
+      KickAgain(f);
+    }
+    CHECK(f.Data().output_buffer_write_offset == 12);
+  }
+  const auto in_two_kicks = [&](bool packets) {
+    f.Start(1, 0, false, kHeaderBits, 10);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    if (!packets) {
+      data.input_buffer_0_packet_count = 0;
+      data.subframe_decode_count = 4;
+      data.Store(guest);
+    }
+    KickAgain(f);
+    data = f.Data();
+    CHECK(data.output_buffer_write_offset == 0);
+    CHECK(data.output_buffer_valid == 0);  // Full.
+    data.output_buffer_valid = 1;          // The title has read it all.
+    data.Store(guest);
+    KickAgain(f);
+    CHECK(f.Data().output_buffer_write_offset == 2);
+  };
+  SECTION("in two kicks in a row, with room for a part at a time") { in_two_kicks(true); }
+  SECTION("in two kicks in a row, without packets") { in_two_kicks(false); }
+  SECTION("never over output that the title has not read") {
+    f.Start(1, 0, false, kHeaderBits, 11);
+    REQUIRE(f.Data().output_buffer_write_offset == 8);
+    auto* output = f.memory->TranslatePhysical<rex::u8*>(f.Data().output_buffer_ptr);
+    const std::vector<rex::u8> unread(output, output + 8 * 256);
+    rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+    data.input_buffer_0_packet_count = 0;
+    data.subframe_decode_count = 4;
+    data.Store(guest);
+    for (int i = 0; i < 6; ++i) {
+      KickAgain(f);
+    }
+    CHECK(f.Data().output_buffer_write_offset == 10);
+    CHECK(std::ranges::equal(unread, std::span(output, unread.size())));
+  }
+}
+
+REX_TEST_CASE("An XMA loop of one frame that ends early fills the output in one kick", "[kernel][xma]") {
+  StreamFixture f(true);
+  PutPacketHeader(f.Packet(0, 0), 0, 0, true, 3);
+  for (rex::u32 i = 0; i < 3; ++i) {
+    PutFrame(f.PacketData(0, 0), i * 2000, 2000, i < 2);
+  }
+  f.Start(1, 0, false, kHeaderBits, 4);
+  rex::kernel::XMA_CONTEXT_DATA data = f.Data();
+  data.input_buffer_0_valid = 1;
+  data.current_buffer = 0;
+  data.input_buffer_read_offset = kHeaderBits;
+  data.loop_start = kHeaderBits;
+  data.loop_end = kHeaderBits;
+  data.loop_count = 255;
+  data.loop_subframe_end = 2;  // 3 of the 4 blocks.
+  data.subframe_decode_count = 4;
+  data.output_buffer_block_count = 16;
+  data.output_buffer_read_offset = 0;
+  data.output_buffer_write_offset = 0;
+  data.output_buffer_valid = 1;
+  data.Store(f.memory->TranslateVirtual<rex::u8*>(f.context));
+  KickAgain(f);  // The frames before the loop.
+  data = f.Data();
+  data.output_buffer_read_offset = data.output_buffer_write_offset;
+  data.Store(f.memory->TranslateVirtual<rex::u8*>(f.context));
+  const rex::u32 begin = data.output_buffer_write_offset;
+  KickAgain(f);
+  const rex::u32 blocks = (f.Data().output_buffer_write_offset + 16 - begin) % 16;
+  CHECK(blocks == 15);  // Frames of 3 blocks while there is room for 4.
+}
+
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
               "[kernel]") {
   rex::test::KernelFixture fixture;
@@ -1158,6 +1275,28 @@ REX_TEST_CASE("An XMA context has a decoder only while a stream uses it", "[kern
     CHECK(f.decoder->CountDecoders() == (lazy ? 1 : idle));
     f.decoder->ReleaseContext(voice.context);
     CHECK(f.decoder->CountDecoders() == idle);
+  }
+}
+
+REX_TEST_CASE("An XMA kick for room between two input buffers leaves no gap", "[kernel][xma]") {
+  for (const bool stereo : {false, true}) {
+    INFO("stereo " << stereo);
+    std::array<std::vector<rex::u8>, 2> sound;
+    for (const bool kicks : {false, true}) {
+      StreamFixture f(true);
+      const Voice voice = MakeVoice(f, 0, stereo);
+      PutNoisePacket(f.Packet(0, 0), stereo ? 1594 : 32, 2, 0, stereo);
+      PutNoisePacket(f.Packet(1, 0), stereo ? 1594 + 1000000 : 32, 2, 0, stereo);
+      Play(f, voice, 1);
+      if (kicks) {
+        REQUIRE(f.decoder->SignalContext(kKickBase, f.memory->GetPhysicalAddress(voice.context)));
+        f.decoder->BlockOnContext(voice.context, false);
+      }
+      sound[kicks ? 1 : 0] = GoOn(f, voice);
+    }
+    CHECK(std::ranges::any_of(sound[0], [](rex::u8 b) { return b != 0; }));
+    const auto first = std::ranges::mismatch(sound[0], sound[1]).in1 - sound[0].begin();
+    CHECK(first == static_cast<std::ptrdiff_t>(sound[0].size()));  // The first byte that differs.
   }
 }
 
