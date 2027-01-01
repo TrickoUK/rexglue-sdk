@@ -184,12 +184,10 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
       y_blocks = offset;
     }
     if (offset < 4) {
-      u32 log2_depth = rex::log2_ceil(depth);
-      if (log2_depth > 1 + packed_mip) {
-        z_blocks = (log2_depth - packed_mip) * 4;
-      } else {
-        z_blocks = 4;
-      }
+      // Levels past 1x1, which only a deep volume has, lie along Z.
+      x_blocks = 0;
+      y_blocks = 0;
+      z_blocks = 4u << (std::max(rex::log2_ceil(depth), mip) - mip);
     } else {
       z_blocks = 0;
     }
@@ -216,17 +214,19 @@ bool Use3DMipLevelDepth() {
 
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
-                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         u32 height_texels, u32 depth_or_array_size,
+                                         bool is_stacked, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level) {
   return GetGuestTextureLayout(dimension, base_pitch_texels_div_32, width_texels, height_texels,
-                               depth_or_array_size, is_tiled, format, has_packed_levels, has_base,
-                               max_level, TextureMipRulesEnabled());
+                               depth_or_array_size, is_stacked, is_tiled, format, has_packed_levels,
+                               has_base, max_level, TextureMipRulesEnabled());
 }
 
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
-                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         u32 height_texels, u32 depth_or_array_size,
+                                         bool is_stacked, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level, bool mip_rules) {
   GuestTextureLayout layout;
@@ -401,7 +401,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       if (dimension == xenos::DataDimension::k3D) {
         level_layout.array_layer_data_extent_bytes = GetTiledAddressUpperBound3D(
             level_layout.x_extent_blocks, level_layout.y_extent_blocks, level_layout.z_extent,
-            row_pitch_blocks_tile_aligned, level_layout.y_extent_blocks, bytes_per_block_log2);
+            row_pitch_blocks_tile_aligned, level_layout.z_layer_stride_block_rows,
+            bytes_per_block_log2);
       } else {
         level_layout.array_layer_data_extent_bytes =
             GetTiledAddressUpperBound2D(level_layout.x_extent_blocks, level_layout.y_extent_blocks,
@@ -421,7 +422,11 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       layout.mip_offsets_bytes[level] = mip_offset_bytes;
       layout.mips_total_extent_bytes = std::max(
           layout.mips_total_extent_bytes, mip_offset_bytes + level_layout.level_data_extent_bytes);
-      mip_offset_bytes += level_layout.array_layer_stride_bytes * layout.array_size;
+      // A stored level of a stack has room for a multiple of four layers, also with one layer.
+      const u32 stored_layers = is_stacked && dimension == xenos::DataDimension::k2DOrStacked
+                                    ? rex::RoundUpPow2(layout.array_size, xenos::kTextureTileDepth)
+                                    : layout.array_size;
+      mip_offset_bytes += level_layout.array_layer_stride_bytes * stored_layers;
     }
   }
 
